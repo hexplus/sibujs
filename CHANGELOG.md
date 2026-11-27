@@ -10,8 +10,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. One adoption fix for disabled options; everything else is
-  tooling and tests.
+- No API changes. One adoption fix for disabled options and one lifecycle
+  performance fix; everything else is tooling and tests.
 
 ### Fixed — adopting hydration no longer re-selects disabled options
 
@@ -21,6 +21,16 @@ an engine that leaves a drop-down whose options are all disabled with nothing
 selected (Chromium 159+) selected it, keeping it selected after `disabled`
 returned. `disabled` now stays on the server node through adoption, like
 `selected`, and is removed afterwards only when the client does not set it.
+
+### Fixed — moving or removing many rows with lifecycle hooks is linear
+
+The observer behind `onMount()` and `onUnmount()` checked every watched element
+each time an element with children was added or removed. A reorder reports each
+moved row as a removal, so moving 2,000 rows that had `onUnmount()` hooks ran
+about 4 million checks. A removed element that is back in the document by the
+time the observer runs is now skipped as a move, and the hooks inside a removed
+or added element are found by walking its children, or the watched set when that
+is smaller. Hooks still run once each, in the order they were registered.
 
 ### Changed — development toolchain
 
