@@ -1,0 +1,242 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { onMount, onUnmount } from "../../src/core/rendering/lifecycle";
+
+// Perf F4: the shared lifecycle observer copied and scanned every watched
+// element for each removed (or added) subtree it visited. A keyed reorder
+// reports every moved row as removed, so moving N watched rows cost N copies
+// of an N-entry set. These tests pin the work to the rows actually touched,
+// and the firing semantics the scan used to provide.
+
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+/** Counts `Node.isConnected` reads, the per-watcher check the scan performed. */
+function countConnectivityReads() {
+  const descriptor = Object.getOwnPropertyDescriptor(Node.prototype, "isConnected")!;
+  let reads = 0;
+  Object.defineProperty(Node.prototype, "isConnected", {
+    configurable: true,
+    get(this: Node) {
+      reads++;
+      return descriptor.get!.call(this);
+    },
+  });
+  return {
+    get reads() {
+      return reads;
+    },
+    restore: () => Object.defineProperty(Node.prototype, "isConnected", descriptor),
+  };
+}
+
+/** A connected list of `count` rows, each with a child element and an onUnmount hook. */
+function watchedRows(count: number, unmounted: string[] = []) {
+  const list = document.createElement("ul");
+  document.body.appendChild(list);
+  const rows: HTMLElement[] = [];
+  for (let i = 0; i < count; i++) {
+    const row = document.createElement("li");
+    row.appendChild(document.createElement("span"));
+    list.appendChild(row);
+    onUnmount(() => unmounted.push(`row${i}`), row);
+    rows.push(row);
+  }
+  return { list, rows };
+}
+
+/** `tag` with `children`, as a detached element. */
+function el(tag: string, ...children: Element[]): HTMLElement {
+  const node = document.createElement(tag);
+  for (const child of children) node.appendChild(child);
+  return node;
+}
+
+let probe: ReturnType<typeof countConnectivityReads> | null = null;
+
+beforeEach(async () => {
+  // Start every test with a quiet observer and empty watcher sets.
+  await tick();
+});
+
+afterEach(async () => {
+  probe?.restore();
+  probe = null;
+  document.body.replaceChildren();
+  await tick();
+  await tick();
+});
+
+describe("lifecycle observer work during bulk moves", () => {
+  it("does not visit every watcher for each moved row", async () => {
+    const N = 2000;
+    const unmounted: string[] = [];
+    const { list, rows } = watchedRows(N, unmounted);
+    await tick();
+
+    probe = countConnectivityReads();
+    for (let i = N - 1; i >= 0; i--) list.appendChild(rows[i]!);
+    await tick();
+    await tick();
+    const reads = probe.reads;
+    probe.restore();
+    probe = null;
+
+    // One check per moved row plus one periodic sweep over the watched set.
+    // The per-row scan read the flag for every watcher: about N × N times.
+    expect(reads).toBeLessThanOrEqual(3 * N);
+    expect(unmounted).toEqual([]);
+    expect(list.firstElementChild).toBe(rows[N - 1]);
+  });
+
+  it("does not visit every watcher for each removed row", async () => {
+    const N = 2000;
+    const unmounted: string[] = [];
+    const { rows } = watchedRows(N, unmounted);
+    await tick();
+
+    probe = countConnectivityReads();
+    for (const row of rows) row.remove();
+    await tick();
+    await tick();
+    const reads = probe.reads;
+    probe.restore();
+    probe = null;
+
+    expect(reads).toBeLessThanOrEqual(5 * N);
+    expect(unmounted).toHaveLength(N);
+  });
+
+  it("still unmounts a moved row once it is really removed", async () => {
+    const unmounted: string[] = [];
+    const { list, rows } = watchedRows(3, unmounted);
+    await tick();
+
+    list.appendChild(rows[0]!);
+    await tick();
+    await tick();
+    expect(unmounted).toEqual([]);
+
+    rows[0]!.remove();
+    await tick();
+    await tick();
+    expect(unmounted).toEqual(["row0"]);
+  });
+});
+
+describe("watched descendants of a removed subtree", () => {
+  /**
+   * A connected `root` holding `inner` elements registered in reverse document
+   * order, plus `extra` unrelated watched elements elsewhere in the document.
+   * More extras than subtree elements selects the subtree walk; none selects
+   * the scan of the watched set.
+   */
+  async function nested(inner: number, extra: number) {
+    const order: string[] = [];
+    const leaves = Array.from({ length: inner }, () => el("i"));
+    const root = el("section", el("div", ...leaves.slice(0, inner >> 1)), el("div", ...leaves.slice(inner >> 1)));
+    document.body.appendChild(root);
+    for (let i = 0; i < extra; i++) {
+      const other = el("p");
+      document.body.appendChild(other);
+      onUnmount(() => order.push("extra"), other);
+    }
+    for (let i = inner - 1; i >= 0; i--) {
+      onUnmount(() => order.push(`leaf${i}`), leaves[i]!);
+    }
+    await tick();
+    return { root, leaves, order };
+  }
+
+  const registrationOrder = (inner: number) => Array.from({ length: inner }, (_, i) => `leaf${inner - 1 - i}`);
+
+  it("unmounts them in registration order when the subtree is walked", async () => {
+    const { root, order } = await nested(6, 20);
+    root.remove();
+    await tick();
+    await tick();
+    expect(order).toEqual(registrationOrder(6));
+  });
+
+  it("unmounts them in registration order when the watched set is scanned", async () => {
+    const { root, order } = await nested(6, 0);
+    root.remove();
+    await tick();
+    await tick();
+    expect(order).toEqual(registrationOrder(6));
+  });
+
+  it("skips a descendant moved back into the document before the observer runs", async () => {
+    const { root, leaves, order } = await nested(4, 0);
+    root.remove();
+    document.body.appendChild(leaves[1]!);
+    await tick();
+    await tick();
+    expect(order).toEqual(["leaf3", "leaf2", "leaf0"]);
+    expect(leaves[1]!.isConnected).toBe(true);
+  });
+
+  it("skips a removed subtree that is connected again before the observer runs", async () => {
+    const { root, order } = await nested(4, 0);
+    root.remove();
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual([]);
+  });
+});
+
+describe("watched descendants of an added subtree", () => {
+  it("mounts them in registration order", async () => {
+    const order: string[] = [];
+    const leaves = [el("i"), el("i"), el("i"), el("i")];
+    const root = el("section", el("div", leaves[0]!, leaves[1]!), el("div", leaves[2]!, leaves[3]!));
+    for (const i of [2, 0, 3, 1]) {
+      onMount(() => {
+        order.push(`leaf${i}`);
+      }, leaves[i]!);
+    }
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    expect(order).toEqual(["leaf2", "leaf0", "leaf3", "leaf1"]);
+  });
+
+  it("does not mount a subtree that left the document before the observer ran", async () => {
+    const order: string[] = [];
+    const leaf = el("i");
+    const root = el("section", el("div", leaf));
+    onMount(() => {
+      order.push("leaf");
+    }, leaf);
+    await tick();
+
+    document.body.appendChild(root);
+    root.remove();
+    await tick();
+    expect(order).toEqual([]);
+
+    document.body.appendChild(root);
+    await tick();
+    expect(order).toEqual(["leaf"]);
+  });
+
+  it("does not mount a match that an earlier mount callback detached", async () => {
+    const order: string[] = [];
+    const first = el("i");
+    const second = el("i");
+    const root = el("section", el("div", first, second));
+    onMount(() => {
+      order.push("first");
+      second.remove();
+    }, first);
+    onMount(() => {
+      order.push("second");
+    }, second);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    expect(order).toEqual(["first"]);
+  });
+});

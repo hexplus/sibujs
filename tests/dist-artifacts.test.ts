@@ -446,6 +446,12 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // its children (~230 B raw, ~180 B gzip). Measured: raw ~113,710 B, gzip
     // ~39,940 B (+~1,130 B raw, +~480 B gzip).
     //
+    // Raw 114,200 B, gzip baseline 39,400 B for lifecycle observation: a
+    // removed subtree that is connected again is skipped, and watched
+    // descendants are found by walking the subtree while it is smaller than
+    // the watched set, then put back in registration order. Measured: raw
+    // ~114,190 B, gzip ~40,150 B (+~410 B raw, +~190 B gzip).
+    //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
     // on disk stays flat or shrinks. Level 9 keeps this deterministic, and the
@@ -453,8 +459,8 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // growth — it is far tighter than the 13% regression this guards against.
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
-    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(113_800);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_200 * 1.02));
+    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(114_200);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_400 * 1.02));
   });
 });
 
