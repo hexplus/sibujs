@@ -40,7 +40,11 @@ inserting 2,000 such rows one by one checks each row's hook once. Only when an
 `onMount()` callback inserts an element into the subtree being mounted are the
 rest of that subtree's hooks found by checking every element still waiting to
 mount, as before, so that elements the callback moved in run in order. A
-callback that changes text or removes elements does not trigger that check.
+callback that changes text or removes elements does not trigger that check. The
+check also runs for a subtree that was moved out of the body, such as into a
+shadow root, before the observer ran, since the changes made there can't be
+seen. The changes a callback makes still reach the observer in a later
+delivery, after the microtasks the callback queued before making them.
 
 Hooks still run once each, in the order they were registered, including for
 elements an `onMount()` callback moves while the observer runs. A subtree whose

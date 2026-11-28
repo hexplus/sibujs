@@ -376,6 +376,82 @@ describe("watched descendants of an added subtree", () => {
     expect(order).toEqual(["child", "late", "doomed unmounted"]);
   });
 
+  it("runs the microtasks a mount callback queued before an element it inserted mounts", async () => {
+    const order: string[] = [];
+    let ready = false;
+    const a = el("i");
+    const root = el("section", el("div", a));
+    const b = el("b");
+    onMount(() => {
+      queueMicrotask(() => {
+        ready = true;
+      });
+      document.body.append(b);
+    }, a);
+    onMount(() => {
+      order.push(`b ready=${ready}`);
+    }, b);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    // The insertion reaches the observer in a later delivery, as it natively
+    // would, after the microtask queued ahead of it.
+    expect(order).toEqual(["b ready=true"]);
+  });
+
+  it("keeps the unmount hook of an element a mount callback removed and a later microtask reinserted", async () => {
+    const order: string[] = [];
+    const x = el("p");
+    document.body.appendChild(x);
+    onUnmount(() => order.push("x unmounted"), x);
+    const a = el("i");
+    const root = el("section", el("div", a));
+    onMount(() => {
+      queueMicrotask(() => queueMicrotask(() => document.body.appendChild(x)));
+      x.remove();
+    }, a);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(x.isConnected).toBe(true);
+    expect(order).toEqual([]);
+  });
+
+  it("mounts an element a callback moved into a subtree now in a shadow root in registration order", async () => {
+    const order: string[] = [];
+    const host = el("div");
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    const a = el("i");
+    const b = el("i");
+    const c = el("i");
+    const root = el("section", el("div", a), el("div", c));
+    onMount(() => {
+      order.push("a");
+      root.appendChild(b);
+    }, a);
+    onMount(() => {
+      order.push("b");
+    }, b);
+    onMount(() => {
+      order.push("c");
+    }, c);
+    await tick();
+
+    // Reported as inserted into the body, but under a shadow root, which the
+    // body's observer can't see into, by the time it is delivered.
+    document.body.appendChild(root);
+    shadow.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["a", "b", "c"]);
+    expect(b.isConnected).toBe(true);
+  });
+
   it("mounts an element an earlier callback moved into the subtree in registration order", async () => {
     const order: string[] = [];
     const a = el("i");

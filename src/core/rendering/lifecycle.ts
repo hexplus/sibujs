@@ -231,38 +231,60 @@ function watchedInside(root: Element, watched: Set<Element>, order: WeakMap<Elem
   return found ?? NO_ELEMENTS;
 }
 
-// The observer batch being processed, or null outside the observer callback.
-let batch: MutationRecord[] | null = null;
+// The node the shared observer watches, document.body when it was created.
+let observedRoot: Node | null = null;
+
+// Records the DOM changes mount callbacks make while the observer runs, from
+// the first descendant match of a batch until the batch ends. A second
+// observer, whose records are only ever taken and dropped: taking the shared
+// observer's own records would handle a callback's changes in the current
+// delivery, ahead of the microtasks the callback queued before making them.
+let probe: MutationObserver | null = null;
+let probing = false;
+
+/** Starts the probe for this batch, or drops what it has recorded so far. */
+function startProbe(): void {
+  if (probing) {
+    probe!.takeRecords();
+    return;
+  }
+  probe ??= new MutationObserver(() => {});
+  probe.observe(observedRoot!, { childList: true, subtree: true });
+  probing = true;
+}
+
+function stopProbe(): void {
+  if (!probing) return;
+  probe!.disconnect();
+  probing = false;
+}
 
 /**
- * Moves the records that mount callbacks queued while running from the
- * observer to the end of the batch being processed, where they are handled in
- * the order they would have been delivered in. True when one of them inserted,
- * inside `root`, an element that is or may contain a pending mount watcher:
- * something a walk of `root` made before the callbacks ran did not see.
+ * True when a mount callback that just ran may have inserted, inside `root`,
+ * an element that is or holds a pending mount watcher: something a walk of
+ * `root` made before the callback ran did not see.
  *
  * Removals and moves out of `root` are not reported: a match that left is
  * caught by the containment check made before it fires.
  */
-function takeCallbackRecords(root: Element): boolean {
-  if (!batch || !sharedObserver) return false;
-  const queued = sharedObserver.takeRecords();
-  let inserted = false;
-  for (const record of queued) {
-    batch.push(record);
-    if (inserted) continue;
+function callbackInserted(root: Element): boolean {
+  const records = probe!.takeRecords();
+  // The probe sees only the observed tree. A subtree moved out of it before
+  // delivery, into a shadow root or outside the body, is answered
+  // conservatively.
+  if (!observedRoot!.contains(root)) return true;
+  for (const record of records) {
     const added = record.addedNodes;
     for (let i = 0; i < added.length; i++) {
       const node = added[i]!;
       if (node.nodeType !== 1 /* ELEMENT_NODE */) continue;
       const candidate = node as Element;
       if ((candidate.firstElementChild || watchedMountElements.has(candidate)) && root.contains(candidate)) {
-        inserted = true;
-        break;
+        return true;
       }
     }
   }
-  return inserted;
+  return false;
 }
 
 function visitAddedNode(node: Node): void {
@@ -272,18 +294,15 @@ function visitAddedNode(node: Node): void {
   // An added subtree that left the document again before the observer ran
   // mounts nothing: everything still inside it is disconnected with it.
   if (!el.isConnected) return;
-  if (watchedMountElements.has(el) && fireMount(el)) {
-    // The walk below starts after this callback, so it sees whatever the
-    // callback inserted; its records only need to keep their place.
-    takeCallbackRecords(el);
-    // The callback may have detached its own element, and the subtree with
-    // it: the descendants mount when it is inserted again.
-    if (!el.isConnected) return;
-  }
+  // The callback may detach its own element, and the subtree with it: the
+  // descendants mount when it is inserted again.
+  if (watchedMountElements.has(el) && fireMount(el) && !el.isConnected) return;
   // A leaf insertion can't contain any watched element.
   if (!el.firstElementChild || walkedAdded.has(el)) return;
   walkedAdded.add(el);
   const matches = watchedInside(el, watchedMountElements, mountOrder);
+  // The walk saw everything callbacks did before it; record what comes after.
+  if (matches.length > 0) startProbe();
   for (let i = 0; i < matches.length; i++) {
     const match = matches[i]!;
     // A match an earlier callback detached, or moved elsewhere in the
@@ -296,7 +315,7 @@ function visitAddedNode(node: Node): void {
     // among elements registered when the scan began, checking containment as
     // each comes up. No copy: fireMount() only deletes the entry the loop is
     // on, and nothing registers a mount watcher synchronously.
-    if (!takeCallbackRecords(el)) continue;
+    if (!callbackInserted(el)) continue;
     const after = mountOrder.get(match) ?? 0;
     const last = watchSeq;
     for (const watched of watchedMountElements) {
@@ -346,12 +365,8 @@ function fullSweep(): void {
 function ensureObserver(): void {
   if (sharedObserver || typeof document === "undefined") return;
   sharedObserver = new MutationObserver((mutations) => {
-    // Records mount callbacks queue are appended as they run (see
-    // takeCallbackRecords), so the loop reads the length on every pass.
-    batch = mutations;
     try {
-      for (let r = 0; r < mutations.length; r++) {
-        const m = mutations[r]!;
+      for (const m of mutations) {
         if (m.type !== "childList") continue;
         if (m.addedNodes.length > 0) {
           for (let i = 0; i < m.addedNodes.length; i++) {
@@ -365,7 +380,7 @@ function ensureObserver(): void {
         }
       }
     } finally {
-      batch = null;
+      stopProbe();
       // The caches hold only this batch's subtrees; keeping them would also
       // keep detached nodes alive.
       walkedAdded.clear();
@@ -379,7 +394,8 @@ function ensureObserver(): void {
     }
     maybeDisconnectObserver();
   });
-  sharedObserver.observe(document.body, { childList: true, subtree: true });
+  observedRoot = document.body;
+  sharedObserver.observe(observedRoot, { childList: true, subtree: true });
 }
 
 function maybeDisconnectObserver(): void {
