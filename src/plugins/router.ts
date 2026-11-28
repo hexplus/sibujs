@@ -626,6 +626,15 @@ class NavigationController {
   }
 }
 
+/** A parameterized route path compiled to a regex and its parameter names. */
+type CompiledPattern = { regex: RegExp; keys: string[] };
+
+/**
+ * A pattern route in match order. `compiled` is filled on first use and lives
+ * as long as the entry, which is dropped whenever the route table changes.
+ */
+type PatternEntry = { path: string; route: RouteDef; compiled: CompiledPattern | null };
+
 /**
  * Enhanced route matcher with trie optimization
  */
@@ -633,11 +642,13 @@ class RouteMatcher {
   private routeTrie = new Map<string, RouteDef>();
   private parentChain = new Map<string, RouteDef[]>();
   private namedRoutes = new Map<string, RouteDef>();
-  private compiledPatterns = new LRUCache<string, { regex: RegExp; keys: string[] }>(50);
   // Pattern routes (those with params/wildcards) ordered most-specific-first,
   // rebuilt lazily after any mutation. Static full paths are served by the
-  // exact-match map and excluded here.
-  private patternOrder: [string, RouteDef][] | null = null;
+  // exact-match map and excluded here. Each entry keeps its compiled pattern:
+  // a fixed-size cache smaller than the table evicted, at the start of every
+  // full scan, the patterns the end of the scan needed, so a miss recompiled
+  // every pattern route each time.
+  private patternOrder: PatternEntry[] | null = null;
 
   constructor(routes: RouteDef[]) {
     this.buildIndex(routes);
@@ -651,7 +662,7 @@ class RouteMatcher {
       .map((seg) => (seg.startsWith(":") ? 1 : seg.includes("*") ? 0 : 2));
   }
 
-  private getPatternOrder(): [string, RouteDef][] {
+  private getPatternOrder(): PatternEntry[] {
     if (this.patternOrder) return this.patternOrder;
     const patterns = [...this.routeTrie].filter(([p]) => p.includes(":") || p.includes("*"));
     // Stable sort: equal-specificity routes keep their registration order, so a
@@ -668,8 +679,8 @@ class RouteMatcher {
       }
       return 0;
     });
-    this.patternOrder = patterns;
-    return patterns;
+    this.patternOrder = patterns.map(([path, route]) => ({ path, route, compiled: null }));
+    return this.patternOrder;
   }
 
   private buildIndex(routes: RouteDef[], parentPath = "", ancestors: RouteDef[] = []): void {
@@ -711,10 +722,11 @@ class RouteMatcher {
 
     // Try pattern matching, most-specific-first so a broad param/wildcard
     // route can't shadow a more specific route that also matches.
-    for (const [routePath, route] of this.getPatternOrder()) {
-      const match = this.matchPattern(path, routePath);
+    for (const entry of this.getPatternOrder()) {
+      const match = this.matchPattern(path, entry);
       if (match) {
-        return { route, params: match.params, matched: this.parentChain.get(routePath) || [route] };
+        const { route } = entry;
+        return { route, params: match.params, matched: this.parentChain.get(entry.path) || [route] };
       }
     }
 
@@ -725,7 +737,8 @@ class RouteMatcher {
     return this.namedRoutes.get(name) || null;
   }
 
-  private matchPattern(path: string, routePath: string): { params: Params } | null {
+  private matchPattern(path: string, entry: PatternEntry): { params: Params } | null {
+    const routePath = entry.path;
     // Handle wildcard routes
     if (routePath === "*") {
       return { params: { pathMatch: path } };
@@ -738,12 +751,8 @@ class RouteMatcher {
       return null;
     }
 
-    // Get or compile pattern
-    let compiled = this.compiledPatterns.get(routePath);
-    if (!compiled) {
-      compiled = this.compileRoute(routePath);
-      this.compiledPatterns.set(routePath, compiled);
-    }
+    entry.compiled ??= this.compileRoute(routePath);
+    const compiled = entry.compiled;
 
     const match = path.match(compiled.regex);
     if (match) {
@@ -767,7 +776,7 @@ class RouteMatcher {
     return null;
   }
 
-  private compileRoute(routePath: string): { regex: RegExp; keys: string[] } {
+  private compileRoute(routePath: string): CompiledPattern {
     const keys: string[] = [];
 
     // Escape regex special characters in literal path segments
@@ -804,7 +813,6 @@ class RouteMatcher {
     this.routeTrie.clear();
     this.parentChain.clear();
     this.namedRoutes.clear();
-    this.compiledPatterns.clear();
     this.patternOrder = null;
     this.buildIndex(routes);
   }
@@ -825,7 +833,6 @@ class RouteMatcher {
   }
 
   removeRoute(path: string): void {
-    this.compiledPatterns.clear();
     this.patternOrder = null;
     const root = this.routeTrie.get(path);
     if (!root) return;
