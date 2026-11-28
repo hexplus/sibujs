@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { signal } from "../src/core/signals/signal";
+import { getSubscriberCount } from "../src/devtools/introspect";
 import { VirtualList } from "../src/ui/virtualList";
 
 describe("VirtualList", () => {
@@ -150,6 +151,54 @@ describe("VirtualList scrolling", () => {
     dispose(list);
     setRowHeight(20);
     expect(counts.renders - before).toBe(16);
+  });
+
+  describe("when construction throws", () => {
+    const reads = { count: 0 };
+
+    function failingList(rowHeight: () => number, fail: "renderItem" | "getter") {
+      return () =>
+        VirtualList({
+          items: () => [1, 2, 3],
+          get itemHeight() {
+            return rowHeight();
+          },
+          get containerHeight() {
+            // Read first while the container is built, then by the first
+            // render: only the render-time read fails.
+            if (fail === "getter" && (reads.count += 1) > 1) throw new Error("getter failed");
+            return 400;
+          },
+          renderItem: () => {
+            if (fail === "renderItem") throw new Error("render failed");
+            return document.createElement("div");
+          },
+        });
+    }
+
+    it.each(["renderItem", "getter"] as const)("releases its subscription to a reactive itemHeight (%s)", (fail) => {
+      const [rowHeight] = signal(20);
+      for (let attempt = 0; attempt < 3; attempt++) {
+        reads.count = 0;
+        expect(failingList(rowHeight, fail)).toThrow(fail === "renderItem" ? "render failed" : "getter failed");
+      }
+      expect(getSubscriberCount(rowHeight)).toBe(0);
+    });
+
+    it("keeps the subscription of a list that was built", () => {
+      const [rowHeight] = signal(20);
+      const list = VirtualList({
+        items: () => [1, 2, 3],
+        get itemHeight() {
+          return rowHeight();
+        },
+        containerHeight: 400,
+        renderItem: () => document.createElement("div"),
+      });
+      expect(getSubscriberCount(rowHeight)).toBeGreaterThan(0);
+      dispose(list);
+      expect(getSubscriberCount(rowHeight)).toBe(0);
+    });
   });
 
   it("still rebuilds the window when items() changes without scrolling", () => {

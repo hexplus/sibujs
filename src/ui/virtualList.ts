@@ -35,11 +35,6 @@ export interface VirtualListProps<T> {
 export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   const overscan = props.overscan ?? 3;
   const [scrollTop, setScrollTop] = signal(0);
-  // The window's first index, derived from the scroll offset AND the item
-  // height, so it follows a reactive `itemHeight` as well as scrolling. A
-  // scroll that stays within the same row derives the same index, which wakes
-  // nobody, so the window is only rebuilt when the rows it shows change.
-  const startIndex = derived(() => Math.max(0, Math.floor(scrollTop() / props.itemHeight) - overscan));
 
   const container = document.createElement("div");
   container.style.overflow = "auto";
@@ -61,6 +56,12 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   const onScroll = () => setScrollTop(container.scrollTop);
   container.addEventListener("scroll", onScroll);
   registerDisposer(container, () => container.removeEventListener("scroll", onScroll));
+
+  // The window's first index, derived from the scroll offset AND the item
+  // height, so it follows a reactive `itemHeight` as well as scrolling. A
+  // scroll that stays within the same row derives the same index, which wakes
+  // nobody, so the window is only rebuilt when the rows it shows change.
+  const startIndex = derived(() => Math.max(0, Math.floor(scrollTop() / props.itemHeight) - overscan));
   // A reactive `itemHeight` would otherwise keep the derived subscribed.
   registerDisposer(container, startIndex.dispose);
 
@@ -95,7 +96,17 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   // (e.g. when its parent unmounts) stops the items()/scrollTop() subscription
   // instead of leaking the binding and the whole subtree. Owning it by the
   // container lets an enclosing ErrorBoundary claim a later `renderItem` throw.
-  registerDisposer(container, domBinding(update, container));
+  //
+  // The first run happens here. If it throws (`renderItem()`, a props getter),
+  // the container is never returned, so nobody else could dispose it: release
+  // what it already holds (the derived's subscription, the listener, any rows
+  // rendered before the throw) and rethrow.
+  try {
+    registerDisposer(container, domBinding(update, container));
+  } catch (err) {
+    dispose(container);
+    throw err;
+  }
 
   return container;
 }
