@@ -106,6 +106,37 @@ describe("lifecycle observer work during bulk moves", () => {
     expect(unmounted).toHaveLength(N);
   });
 
+  it("does not visit every pending mount watcher for each inserted row", async () => {
+    const N = 2000;
+    const list = document.createElement("ul");
+    document.body.appendChild(list);
+    const rows: HTMLElement[] = [];
+    let mounted = 0;
+    for (let i = 0; i < N; i++) {
+      const child = el("span");
+      rows.push(el("li", child));
+      onMount(() => {
+        mounted++;
+        // A text change inserts no element, so it can't hide a watcher.
+        child.textContent = "ready";
+      }, child);
+    }
+    await tick();
+
+    probe = countConnectivityReads();
+    for (const row of rows) list.appendChild(row);
+    await tick();
+    await tick();
+    const reads = probe.reads;
+    probe.restore();
+    probe = null;
+
+    // Scanning the remaining watchers after each row's callback read the
+    // flag about N × N / 2 times.
+    expect(reads).toBeLessThanOrEqual(3 * N);
+    expect(mounted).toBe(N);
+  });
+
   it("queues one unmount check per watcher when a subtree is moved many times, then removed", async () => {
     const K = 200;
     const unmounted: string[] = [];
@@ -294,6 +325,55 @@ describe("watched descendants of an added subtree", () => {
     document.body.appendChild(root);
     await tick();
     expect(order).toEqual(["first"]);
+  });
+
+  it("waits for reinsertion when the subtree root's mount callback detaches it", async () => {
+    const order: string[] = [];
+    const child = el("i");
+    const root = el("section", el("div", child));
+    onMount(() => {
+      order.push("root");
+      root.remove();
+    }, root);
+    onMount(() => {
+      order.push(`child connected=${child.isConnected}`);
+    }, child);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["root"]);
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["root", "child connected=true"]);
+  });
+
+  it("handles the DOM changes a mount callback makes while the observer runs", async () => {
+    const order: string[] = [];
+    const doomed = el("p");
+    document.body.appendChild(doomed);
+    onUnmount(() => order.push("doomed unmounted"), doomed);
+    const child = el("i");
+    const root = el("section", child);
+    const late = el("b");
+    const lateRoot = el("div", late);
+    onMount(() => {
+      order.push("child");
+      doomed.remove();
+      document.body.appendChild(lateRoot);
+    }, child);
+    onMount(() => {
+      order.push("late");
+    }, late);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["child", "late", "doomed unmounted"]);
   });
 
   it("mounts an element an earlier callback moved into the subtree in registration order", async () => {

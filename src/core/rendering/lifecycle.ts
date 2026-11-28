@@ -231,6 +231,40 @@ function watchedInside(root: Element, watched: Set<Element>, order: WeakMap<Elem
   return found ?? NO_ELEMENTS;
 }
 
+// The observer batch being processed, or null outside the observer callback.
+let batch: MutationRecord[] | null = null;
+
+/**
+ * Moves the records that mount callbacks queued while running from the
+ * observer to the end of the batch being processed, where they are handled in
+ * the order they would have been delivered in. True when one of them inserted,
+ * inside `root`, an element that is or may contain a pending mount watcher:
+ * something a walk of `root` made before the callbacks ran did not see.
+ *
+ * Removals and moves out of `root` are not reported: a match that left is
+ * caught by the containment check made before it fires.
+ */
+function takeCallbackRecords(root: Element): boolean {
+  if (!batch || !sharedObserver) return false;
+  const queued = sharedObserver.takeRecords();
+  let inserted = false;
+  for (const record of queued) {
+    batch.push(record);
+    if (inserted) continue;
+    const added = record.addedNodes;
+    for (let i = 0; i < added.length; i++) {
+      const node = added[i]!;
+      if (node.nodeType !== 1 /* ELEMENT_NODE */) continue;
+      const candidate = node as Element;
+      if ((candidate.firstElementChild || watchedMountElements.has(candidate)) && root.contains(candidate)) {
+        inserted = true;
+        break;
+      }
+    }
+  }
+  return inserted;
+}
+
 function visitAddedNode(node: Node): void {
   if (watchedMountElements.size === 0) return;
   if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
@@ -238,27 +272,40 @@ function visitAddedNode(node: Node): void {
   // An added subtree that left the document again before the observer ran
   // mounts nothing: everything still inside it is disconnected with it.
   if (!el.isConnected) return;
-  if (watchedMountElements.has(el)) fireMount(el);
+  if (watchedMountElements.has(el) && fireMount(el)) {
+    // The walk below starts after this callback, so it sees whatever the
+    // callback inserted; its records only need to keep their place.
+    takeCallbackRecords(el);
+    // The callback may have detached its own element, and the subtree with
+    // it: the descendants mount when it is inserted again.
+    if (!el.isConnected) return;
+  }
   // A leaf insertion can't contain any watched element.
   if (!el.firstElementChild || walkedAdded.has(el)) return;
   walkedAdded.add(el);
-  // The walk is exact until a callback runs, so the first match fires from it.
-  const first = watchedInside(el, watchedMountElements, mountOrder)[0];
-  if (!first || !fireMount(first)) return;
-  // That callback may have moved watched elements into this subtree, where
-  // the walk never saw them, or out of it. Finish as a scan of the set: in
-  // registration order, among elements registered when the scan began,
-  // checking containment as each comes up. A match moved elsewhere in the
-  // document is left to the record of that move, so it mounts after the
-  // ancestors it now has. No copy: fireMount() only deletes the entry the
-  // loop is on, and nothing registers a mount watcher synchronously.
-  const after = mountOrder.get(first) ?? 0;
-  const last = watchSeq;
-  for (const watched of watchedMountElements) {
-    const seq = mountOrder.get(watched) ?? 0;
-    if (seq > after && seq <= last && watched !== el && watched.isConnected && el.contains(watched)) {
-      fireMount(watched);
+  const matches = watchedInside(el, watchedMountElements, mountOrder);
+  for (let i = 0; i < matches.length; i++) {
+    const match = matches[i]!;
+    // A match an earlier callback detached, or moved elsewhere in the
+    // document, is left to the record of that move: it mounts in its new
+    // place, after the ancestors it now has.
+    if (!match.isConnected || !el.contains(match) || !fireMount(match)) continue;
+    // The walk stays exact until a callback inserts into this subtree, which
+    // most callbacks never do. One that did may have moved in watched elements
+    // the walk never saw. Finish as a scan of the set: in registration order,
+    // among elements registered when the scan began, checking containment as
+    // each comes up. No copy: fireMount() only deletes the entry the loop is
+    // on, and nothing registers a mount watcher synchronously.
+    if (!takeCallbackRecords(el)) continue;
+    const after = mountOrder.get(match) ?? 0;
+    const last = watchSeq;
+    for (const watched of watchedMountElements) {
+      const seq = mountOrder.get(watched) ?? 0;
+      if (seq > after && seq <= last && watched !== el && watched.isConnected && el.contains(watched)) {
+        fireMount(watched);
+      }
     }
+    return;
   }
 }
 
@@ -299,8 +346,12 @@ function fullSweep(): void {
 function ensureObserver(): void {
   if (sharedObserver || typeof document === "undefined") return;
   sharedObserver = new MutationObserver((mutations) => {
+    // Records mount callbacks queue are appended as they run (see
+    // takeCallbackRecords), so the loop reads the length on every pass.
+    batch = mutations;
     try {
-      for (const m of mutations) {
+      for (let r = 0; r < mutations.length; r++) {
+        const m = mutations[r]!;
         if (m.type !== "childList") continue;
         if (m.addedNodes.length > 0) {
           for (let i = 0; i < m.addedNodes.length; i++) {
@@ -314,6 +365,7 @@ function ensureObserver(): void {
         }
       }
     } finally {
+      batch = null;
       // The caches hold only this batch's subtrees; keeping them would also
       // keep detached nodes alive.
       walkedAdded.clear();

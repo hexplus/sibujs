@@ -35,11 +35,17 @@ once, unless an `onMount()` callback runs in between, and each hook queues one
 unmount check, not one per move: moving a list of 200 watched rows 200 times and
 then removing it queued about 40,000 checks.
 
+Inserting many elements that each hold an `onMount()` hook is linear too:
+inserting 2,000 such rows one by one checks each row's hook once. Only when an
+`onMount()` callback inserts an element into the subtree being mounted are the
+rest of that subtree's hooks found by checking every element still waiting to
+mount, as before, so that elements the callback moved in run in order. A
+callback that changes text or removes elements does not trigger that check.
+
 Hooks still run once each, in the order they were registered, including for
-elements an `onMount()` callback moves while the observer runs. Once a callback
-has run for an element inside an inserted subtree, the rest of that subtree's
-`onMount()` hooks are found by checking every element still waiting to mount,
-as before, so that elements the callback moved in run in order.
+elements an `onMount()` callback moves while the observer runs. A subtree whose
+own `onMount()` callback detaches it mounts nothing inside it until it is
+inserted again.
 
 ### Changed — development toolchain
 

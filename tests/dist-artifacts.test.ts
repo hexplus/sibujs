@@ -446,14 +446,16 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // its children (~230 B raw, ~180 B gzip). Measured: raw ~113,710 B, gzip
     // ~39,940 B (+~1,130 B raw, +~480 B gzip).
     //
-    // Raw 114,600 B, gzip baseline 39,500 B for lifecycle observation: a
+    // Raw 115,000 B, gzip baseline 39,620 B for lifecycle observation: a
     // removed subtree that is connected again is skipped, watched descendants
     // are found by walking the subtree while it is smaller than the watched
     // set, then put back in registration order, each subtree is searched once
-    // per observer batch until a mount callback runs, a subtree's remaining
-    // mounts after a callback follow a scan of the set, and each element
-    // queues one unmount check at a time. Measured: raw ~114,500 B, gzip
-    // ~40,280 B (+~720 B raw, +~310 B gzip).
+    // per observer batch until a mount callback runs, records that mount
+    // callbacks queue are taken into the running batch, a subtree's remaining
+    // mounts follow a scan of the set only after a callback inserted into it,
+    // a subtree detached by its own mount callback mounts nothing, and each
+    // element queues one unmount check at a time. Measured: raw ~114,930 B,
+    // gzip ~40,390 B (+~1,150 B raw, +~420 B gzip).
     //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
@@ -462,8 +464,8 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // growth — it is far tighter than the 13% regression this guards against.
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
-    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(114_600);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_500 * 1.02));
+    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(115_000);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_620 * 1.02));
   });
 });
 
