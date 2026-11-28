@@ -118,6 +118,13 @@ const unmountWatchers = new WeakMap<Element, DisconnectCb[]>();
 // currently have watchers. Entries are removed once watchers fire/clear.
 const watchedMountElements = new Set<Element>();
 const watchedUnmountElements = new Set<Element>();
+// When each element joined its set. A subtree walk finds watched descendants
+// in document order; this puts them back in the order a scan of the set
+// yields, so callbacks run in registration order whichever path found them.
+let watchSeq = 0;
+const mountOrder = new WeakMap<Element, number>();
+const unmountOrder = new WeakMap<Element, number>();
+const NO_ELEMENTS: readonly Element[] = [];
 
 let sharedObserver: MutationObserver | null = null;
 // Fallback counter — every N mutations, do a full sweep to catch any
@@ -126,9 +133,17 @@ let sharedObserver: MutationObserver | null = null;
 let mutationCounter = 0;
 const FULL_SWEEP_INTERVAL = 256;
 
-function fireMount(el: Element): void {
+// Subtrees already searched in the current observer batch. A subtree appended
+// or removed several times before delivery is reported once per operation, and
+// searching it again would find what the first search found, as long as no
+// user code has run in between: see fireMount().
+const walkedAdded = new Set<Element>();
+const walkedRemoved = new Set<Element>();
+
+/** Runs `el`'s mount watchers; true when there were any to run. */
+function fireMount(el: Element): boolean {
   const cbs = mountWatchers.get(el);
-  if (!cbs) return;
+  if (!cbs) return false;
   mountWatchers.delete(el);
   watchedMountElements.delete(el);
   for (const cb of cbs) {
@@ -139,16 +154,28 @@ function fireMount(el: Element): void {
       /* already logged inside safeCall */
     }
   }
+  // Mount callbacks run synchronously inside the batch and may have moved
+  // watched elements into or out of a subtree already searched.
+  walkedAdded.clear();
+  walkedRemoved.clear();
+  return true;
 }
+
+// Elements with an unmount check already queued. One check settles them, so a
+// subtree moved many times and then removed queues one per watched element,
+// not one per removal record.
+const pendingUnmount = new Set<Element>();
 
 function fireUnmount(el: Element): void {
   const cbs = unmountWatchers.get(el);
-  if (!cbs) return;
+  if (!cbs || pendingUnmount.has(el)) return;
+  pendingUnmount.add(el);
   // Defer one microtask + re-check connection. A synchronous re-parent
   // (removeChild + appendChild in the same tick) would otherwise fire a
   // false unmount because the MutationObserver sees the removal before
   // observing the addition.
   queueMicrotask(() => {
+    pendingUnmount.delete(el);
     if (el.isConnected) return;
     const stillCbs = unmountWatchers.get(el);
     if (!stillCbs) return;
@@ -165,23 +192,139 @@ function fireUnmount(el: Element): void {
   });
 }
 
+/** The element after `node` in a pre-order walk of `root`'s descendants. */
+function nextElementInside(node: Element, root: Element): Element | null {
+  const child = node.firstElementChild;
+  if (child) return child;
+  let cur: Element | null = node;
+  while (cur && cur !== root) {
+    const sibling: Element | null = cur.nextElementSibling;
+    if (sibling) return sibling;
+    cur = cur.parentElement;
+  }
+  return null;
+}
+
+/**
+ * The members of `watched` strictly inside `root`, in registration order.
+ *
+ * Walks the subtree while it is no larger than the set, and scans the set once
+ * the subtree turns out larger, so the work per root is bounded by the smaller
+ * of the two. Copying and scanning the whole set for every visited root made a
+ * bulk move or removal cost O(records × watched elements).
+ */
+function watchedInside(root: Element, watched: Set<Element>, order: WeakMap<Element, number>): readonly Element[] {
+  let found: Element[] | null = null;
+  let budget = watched.size;
+  for (let node = root.firstElementChild; node; node = nextElementInside(node, root)) {
+    if (budget-- === 0) {
+      // A set scan already yields registration order.
+      found = null;
+      for (const el of watched) {
+        if (el !== root && root.contains(el)) (found ??= []).push(el);
+      }
+      return found ?? NO_ELEMENTS;
+    }
+    if (watched.has(node)) (found ??= []).push(node);
+  }
+  if (found && found.length > 1) found.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+  return found ?? NO_ELEMENTS;
+}
+
+// The node the shared observer watches, document.body when it was created.
+let observedRoot: Node | null = null;
+
+// Records the DOM changes mount callbacks make while the observer runs, from
+// the first descendant match of a batch until the batch ends. A second
+// observer, whose records are only ever taken and dropped: taking the shared
+// observer's own records would handle a callback's changes in the current
+// delivery, ahead of the microtasks the callback queued before making them.
+let probe: MutationObserver | null = null;
+let probing = false;
+
+/** Starts the probe for this batch, or drops what it has recorded so far. */
+function startProbe(): void {
+  if (probing) {
+    probe!.takeRecords();
+    return;
+  }
+  probe ??= new MutationObserver(() => {});
+  probe.observe(observedRoot!, { childList: true, subtree: true });
+  probing = true;
+}
+
+function stopProbe(): void {
+  if (!probing) return;
+  probe!.disconnect();
+  probing = false;
+}
+
+/**
+ * True when a mount callback that just ran may have inserted, inside `root`,
+ * an element that is or holds a pending mount watcher: something a walk of
+ * `root` made before the callback ran did not see.
+ *
+ * Removals and moves out of `root` are not reported: a match that left is
+ * caught by the containment check made before it fires.
+ */
+function callbackInserted(root: Element): boolean {
+  const records = probe!.takeRecords();
+  // The probe sees only the observed tree. A subtree moved out of it before
+  // delivery, into a shadow root or outside the body, is answered
+  // conservatively.
+  if (!observedRoot!.contains(root)) return true;
+  for (const record of records) {
+    const added = record.addedNodes;
+    for (let i = 0; i < added.length; i++) {
+      const node = added[i]!;
+      if (node.nodeType !== 1 /* ELEMENT_NODE */) continue;
+      const candidate = node as Element;
+      if ((candidate.firstElementChild || watchedMountElements.has(candidate)) && root.contains(candidate)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function visitAddedNode(node: Node): void {
   if (watchedMountElements.size === 0) return;
   if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
   const el = node as Element;
-  // Direct hit
-  if (watchedMountElements.has(el) && el.isConnected) {
-    fireMount(el);
-  }
-  // Descendants: only walk if the added node has children (a leaf insertion
-  // can't contain any watched element). For deep subtrees this is still
-  // O(M) on watched count, but skipping leaf nodes is the dominant win.
-  if (el.firstElementChild) {
-    for (const watched of Array.from(watchedMountElements)) {
-      if (watched !== el && watched.isConnected && el.contains(watched)) {
+  // An added subtree that left the document again before the observer ran
+  // mounts nothing: everything still inside it is disconnected with it.
+  if (!el.isConnected) return;
+  // The callback may detach its own element, and the subtree with it: the
+  // descendants mount when it is inserted again.
+  if (watchedMountElements.has(el) && fireMount(el) && !el.isConnected) return;
+  // A leaf insertion can't contain any watched element.
+  if (!el.firstElementChild || walkedAdded.has(el)) return;
+  walkedAdded.add(el);
+  const matches = watchedInside(el, watchedMountElements, mountOrder);
+  // The walk saw everything callbacks did before it; record what comes after.
+  if (matches.length > 0) startProbe();
+  for (let i = 0; i < matches.length; i++) {
+    const match = matches[i]!;
+    // A match an earlier callback detached, or moved elsewhere in the
+    // document, is left to the record of that move: it mounts in its new
+    // place, after the ancestors it now has.
+    if (!match.isConnected || !el.contains(match) || !fireMount(match)) continue;
+    // The walk stays exact until a callback inserts into this subtree, which
+    // most callbacks never do. One that did may have moved in watched elements
+    // the walk never saw. Finish as a scan of the set: in registration order,
+    // among elements registered when the scan began, checking containment as
+    // each comes up. No copy: fireMount() only deletes the entry the loop is
+    // on, and nothing registers a mount watcher synchronously.
+    if (!callbackInserted(el)) continue;
+    const after = mountOrder.get(match) ?? 0;
+    const last = watchSeq;
+    for (const watched of watchedMountElements) {
+      const seq = mountOrder.get(watched) ?? 0;
+      if (seq > after && seq <= last && watched !== el && watched.isConnected && el.contains(watched)) {
         fireMount(watched);
       }
     }
+    return;
   }
 }
 
@@ -189,14 +332,15 @@ function visitRemovedNode(node: Node): void {
   if (watchedUnmountElements.size === 0) return;
   if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
   const el = node as Element;
-  if (watchedUnmountElements.has(el) && !el.isConnected) {
-    fireUnmount(el);
-  }
-  if (el.firstElementChild) {
-    for (const watched of Array.from(watchedUnmountElements)) {
-      if (watched !== el && !watched.isConnected && el.contains(watched)) {
-        fireUnmount(watched);
-      }
+  // A removed subtree that is connected again by the time the observer runs
+  // was moved, not unmounted, and so was everything still inside it. Skipping
+  // it keeps a keyed reorder from visiting watchers once per moved row.
+  if (el.isConnected) return;
+  if (watchedUnmountElements.has(el)) fireUnmount(el);
+  if (el.firstElementChild && !walkedRemoved.has(el)) {
+    walkedRemoved.add(el);
+    for (const watched of watchedInside(el, watchedUnmountElements, unmountOrder)) {
+      fireUnmount(watched);
     }
   }
 }
@@ -212,28 +356,35 @@ function fullSweep(): void {
     }
   }
   /* v8 ignore stop */
-  if (watchedUnmountElements.size > 0) {
-    for (const el of Array.from(watchedUnmountElements)) {
-      if (!el.isConnected) fireUnmount(el);
-    }
+  // No copy: fireUnmount() only queues, so the set doesn't change mid-loop.
+  for (const el of watchedUnmountElements) {
+    if (!el.isConnected) fireUnmount(el);
   }
 }
 
 function ensureObserver(): void {
   if (sharedObserver || typeof document === "undefined") return;
   sharedObserver = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.type !== "childList") continue;
-      if (m.addedNodes.length > 0) {
-        for (let i = 0; i < m.addedNodes.length; i++) {
-          visitAddedNode(m.addedNodes[i]!);
+    try {
+      for (const m of mutations) {
+        if (m.type !== "childList") continue;
+        if (m.addedNodes.length > 0) {
+          for (let i = 0; i < m.addedNodes.length; i++) {
+            visitAddedNode(m.addedNodes[i]!);
+          }
+        }
+        if (m.removedNodes.length > 0) {
+          for (let i = 0; i < m.removedNodes.length; i++) {
+            visitRemovedNode(m.removedNodes[i]!);
+          }
         }
       }
-      if (m.removedNodes.length > 0) {
-        for (let i = 0; i < m.removedNodes.length; i++) {
-          visitRemovedNode(m.removedNodes[i]!);
-        }
-      }
+    } finally {
+      stopProbe();
+      // The caches hold only this batch's subtrees; keeping them would also
+      // keep detached nodes alive.
+      walkedAdded.clear();
+      walkedRemoved.clear();
     }
     // Periodic fallback in case descendant tracking missed something.
     mutationCounter += mutations.length;
@@ -243,7 +394,8 @@ function ensureObserver(): void {
     }
     maybeDisconnectObserver();
   });
-  sharedObserver.observe(document.body, { childList: true, subtree: true });
+  observedRoot = document.body;
+  sharedObserver.observe(observedRoot, { childList: true, subtree: true });
 }
 
 function maybeDisconnectObserver(): void {
@@ -260,6 +412,7 @@ function registerMountWatcher(element: Element, cb: ConnectCb): () => void {
   if (!list) {
     list = [];
     mountWatchers.set(element, list);
+    mountOrder.set(element, ++watchSeq);
   }
   list.push(cb);
   watchedMountElements.add(element);
@@ -283,6 +436,7 @@ function registerUnmountWatcher(element: Element, cb: DisconnectCb): () => void 
   if (!list) {
     list = [];
     unmountWatchers.set(element, list);
+    unmountOrder.set(element, ++watchSeq);
   }
   list.push(cb);
   watchedUnmountElements.add(element);

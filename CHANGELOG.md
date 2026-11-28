@@ -10,8 +10,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. One adoption fix for disabled options; everything else is
-  tooling and tests.
+- No API changes. One adoption fix for disabled options and one lifecycle
+  performance fix; everything else is tooling and tests.
 
 ### Fixed — adopting hydration no longer re-selects disabled options
 
@@ -21,6 +21,35 @@ an engine that leaves a drop-down whose options are all disabled with nothing
 selected (Chromium 159+) selected it, keeping it selected after `disabled`
 returned. `disabled` now stays on the server node through adoption, like
 `selected`, and is removed afterwards only when the client does not set it.
+
+### Fixed — moving or removing many rows with lifecycle hooks is linear
+
+The observer behind `onMount()` and `onUnmount()` checked every watched element
+each time an element with children was added or removed. A reorder reports each
+moved row as a removal, so moving 2,000 rows that had `onUnmount()` hooks ran
+about 4 million checks. A removed element that is back in the document by the
+time the observer runs is now skipped as a move, and the hooks inside a removed
+or added element are found by walking its children, or the watched set when that
+is smaller. An element moved several times before the observer runs is searched
+once, unless an `onMount()` callback runs in between, and each hook queues one
+unmount check, not one per move: moving a list of 200 watched rows 200 times and
+then removing it queued about 40,000 checks.
+
+Inserting many elements that each hold an `onMount()` hook is linear too:
+inserting 2,000 such rows one by one checks each row's hook once. Only when an
+`onMount()` callback inserts an element into the subtree being mounted are the
+rest of that subtree's hooks found by checking every element still waiting to
+mount, as before, so that elements the callback moved in run in order. A
+callback that changes text or removes elements does not trigger that check. The
+check also runs for a subtree that was moved out of the body, such as into a
+shadow root, before the observer ran, since the changes made there can't be
+seen. The changes a callback makes still reach the observer in a later
+delivery, after the microtasks the callback queued before making them.
+
+Hooks still run once each, in the order they were registered, including for
+elements an `onMount()` callback moves while the observer runs. A subtree whose
+own `onMount()` callback detaches it mounts nothing inside it until it is
+inserted again.
 
 ### Changed — development toolchain
 
