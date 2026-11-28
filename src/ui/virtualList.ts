@@ -21,8 +21,9 @@ export interface VirtualListProps<T> {
  * Scope — it virtualizes ONE axis:
  *   - vertical only, inside a container of fixed `containerHeight`;
  *   - every item has the same fixed `itemHeight`;
- *   - on each scroll or `items()` change the visible window is disposed and
- *     re-rendered through `renderItem` (no keyed reuse of item nodes);
+ *   - when a scroll changes the first row of the window, or `items()` changes,
+ *     the visible window is disposed and re-rendered through `renderItem` (no
+ *     keyed reuse of item nodes); a scroll within the same row renders nothing;
  *   - no horizontal virtualization, frozen rows/columns or sticky headers.
  *
  * Two-axis content (spreadsheets, large grids with frozen headers) needs its
@@ -31,7 +32,10 @@ export interface VirtualListProps<T> {
  */
 export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   const overscan = props.overscan ?? 3;
-  const [scrollTop, setScrollTop] = signal(0);
+  // The window's first index, not the raw scroll offset: a scroll that stays
+  // within the same row sets the same value, which notifies nobody, so the
+  // window is only rebuilt when the rows it shows change.
+  const [startIndex, setStartIndex] = signal(0);
 
   const container = document.createElement("div");
   container.style.overflow = "auto";
@@ -50,7 +54,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   spacer.appendChild(content);
   container.appendChild(spacer);
 
-  const onScroll = () => setScrollTop(container.scrollTop);
+  const onScroll = () => setStartIndex(Math.max(0, Math.floor(container.scrollTop / props.itemHeight) - overscan));
   container.addEventListener("scroll", onScroll);
   registerDisposer(container, () => container.removeEventListener("scroll", onScroll));
 
@@ -59,12 +63,11 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
     const totalHeight = items.length * props.itemHeight;
     spacer.style.height = `${totalHeight}px`;
 
-    const currentScroll = scrollTop();
-    const startIndex = Math.max(0, Math.floor(currentScroll / props.itemHeight) - overscan);
+    const first = startIndex();
     const visibleCount = Math.ceil(props.containerHeight / props.itemHeight) + 2 * overscan;
-    const endIndex = Math.min(items.length, startIndex + visibleCount);
+    const endIndex = Math.min(items.length, first + visibleCount);
 
-    content.style.top = `${startIndex * props.itemHeight}px`;
+    content.style.top = `${first * props.itemHeight}px`;
 
     // Clear and re-render visible items. Dispose the previous item nodes first —
     // `renderItem` may register reactive bindings/effects on them, and a bare
@@ -74,7 +77,7 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
       dispose(content.firstChild);
       content.removeChild(content.firstChild);
     }
-    for (let i = startIndex; i < endIndex; i++) {
+    for (let i = first; i < endIndex; i++) {
       const itemEl = props.renderItem(items[i], i);
       itemEl.style.height = `${props.itemHeight}px`;
       itemEl.style.boxSizing = "border-box";

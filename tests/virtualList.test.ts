@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { registerDisposer } from "../src/core/rendering/dispose";
+import { signal } from "../src/core/signals/signal";
 import { VirtualList } from "../src/ui/virtualList";
 
 describe("VirtualList", () => {
@@ -34,5 +36,84 @@ describe("VirtualList", () => {
     });
 
     expect(el.className).toBe("my-list");
+  });
+});
+
+describe("VirtualList scrolling", () => {
+  /**
+   * A 1,000-row list of 20 px rows in a 400 px container (26 rows with the
+   * default overscan), counting renders and item disposals.
+   */
+  function countingList(items: () => number[] = () => Array.from({ length: 1000 }, (_, i) => i)) {
+    const counts = { renders: 0, cleanups: 0 };
+    const list = VirtualList({
+      items,
+      itemHeight: 20,
+      containerHeight: 400,
+      renderItem: (item) => {
+        counts.renders++;
+        const row = document.createElement("div");
+        row.textContent = String(item);
+        registerDisposer(row, () => {
+          counts.cleanups++;
+        });
+        return row;
+      },
+    });
+    let offset = 0;
+    // jsdom does no layout, so the offset the scroll handler reads is stubbed.
+    Object.defineProperty(list, "scrollTop", { configurable: true, get: () => offset });
+    const scrollTo = (top: number) => {
+      offset = top;
+      list.dispatchEvent(new Event("scroll"));
+    };
+    const shown = () => Array.from(list.firstElementChild!.firstElementChild!.children, (row) => row.textContent);
+    return { list, counts, scrollTo, shown };
+  }
+
+  it("does not rebuild the window for scrolls within the same row", () => {
+    const { counts, scrollTo, shown } = countingList();
+    scrollTo(200);
+    const before = { ...counts };
+    const rows = shown();
+
+    for (let px = 201; px <= 210; px++) scrollTo(px);
+
+    expect(counts).toEqual(before);
+    expect(shown()).toEqual(rows);
+  });
+
+  it("rebuilds the window once the first visible row changes", () => {
+    const { list, counts, scrollTo, shown } = countingList();
+    scrollTo(200);
+    const before = { ...counts };
+
+    scrollTo(220);
+
+    expect(counts.renders - before.renders).toBe(26);
+    expect(counts.cleanups - before.cleanups).toBe(26);
+    expect(shown()[0]).toBe("8");
+    expect((list.firstElementChild!.firstElementChild as HTMLElement).style.top).toBe("160px");
+  });
+
+  it("does not rebuild the window for scrolls inside the leading overscan", () => {
+    const { counts, scrollTo } = countingList();
+    const before = { ...counts };
+
+    // Rows 0-2 fit in the overscan, so the window still starts at row 0.
+    for (const px of [1, 20, 59]) scrollTo(px);
+
+    expect(counts).toEqual(before);
+  });
+
+  it("still rebuilds the window when items() changes without scrolling", () => {
+    const [items, setItems] = signal(Array.from({ length: 1000 }, (_, i) => i));
+    const { counts, shown } = countingList(items);
+    const before = { ...counts };
+
+    setItems(Array.from({ length: 1000 }, (_, i) => i * 2));
+
+    expect(counts.renders - before.renders).toBe(26);
+    expect(shown()[1]).toBe("2");
   });
 });
