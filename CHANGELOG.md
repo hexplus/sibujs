@@ -10,8 +10,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. One adoption fix for disabled options and one lifecycle
-  performance fix; everything else is tooling and tests.
+- No API changes. One adoption fix for disabled options and two performance
+  fixes (lifecycle hooks and `VirtualList` scrolling); everything else is
+  tooling and tests.
 
 ### Fixed — adopting hydration no longer re-selects disabled options
 
@@ -50,6 +51,17 @@ Hooks still run once each, in the order they were registered, including for
 elements an `onMount()` callback moves while the observer runs. A subtree whose
 own `onMount()` callback detaches it mounts nothing inside it until it is
 inserted again.
+
+### Fixed — `VirtualList` no longer rebuilds its window for sub-row scrolls
+
+`VirtualList` disposed and re-rendered its whole visible window on every scroll
+event, even when the rows it shows stayed the same. With 20 px rows in a 400 px
+container, ten one-pixel scrolls ran 260 extra `renderItem` calls and 260 item
+cleanups. The window is now rebuilt only when a scroll changes its first row, or
+when `items()` changes; scrolling within a row, or within the leading overscan
+at the top of the list, renders nothing. A getter-backed `itemHeight` still
+moves the window when it changes: the first row is recomputed from the current
+scroll offset and the new height.
 
 ### Changed — development toolchain
 
