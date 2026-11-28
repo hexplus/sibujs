@@ -30,7 +30,12 @@ moved row as a removal, so moving 2,000 rows that had `onUnmount()` hooks ran
 about 4 million checks. A removed element that is back in the document by the
 time the observer runs is now skipped as a move, and the hooks inside a removed
 or added element are found by walking its children, or the watched set when that
-is smaller. Hooks still run once each, in the order they were registered.
+is smaller. An element moved several times before the observer runs is searched
+once, and each hook queues one unmount check, not one per move: moving a list of
+200 watched rows 200 times and then removing it queued about 40,000 checks.
+Hooks still run once each, in the order they were registered, and an `onMount()`
+callback that moves a later element elsewhere still sees that element mount in
+its new place, after its new parent.
 
 ### Changed — development toolchain
 

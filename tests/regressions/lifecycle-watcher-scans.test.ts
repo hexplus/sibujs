@@ -106,6 +106,35 @@ describe("lifecycle observer work during bulk moves", () => {
     expect(unmounted).toHaveLength(N);
   });
 
+  it("queues one unmount check per watcher when a subtree is moved many times, then removed", async () => {
+    const K = 200;
+    const unmounted: string[] = [];
+    const { list } = watchedRows(K, unmounted);
+    const elsewhere = document.createElement("div");
+    document.body.appendChild(elsewhere);
+    await tick();
+
+    const original = globalThis.queueMicrotask;
+    let queued = 0;
+    globalThis.queueMicrotask = (cb: VoidFunction) => {
+      queued++;
+      original(cb);
+    };
+    try {
+      for (let i = 0; i < K; i++) (i % 2 ? document.body : elsewhere).appendChild(list);
+      list.remove();
+      await tick();
+      await tick();
+    } finally {
+      globalThis.queueMicrotask = original;
+    }
+
+    // One per removal record per watcher before: about K × K.
+    expect(queued).toBeLessThanOrEqual(K);
+    expect(unmounted).toHaveLength(K);
+    expect(new Set(unmounted).size).toBe(K);
+  });
+
   it("still unmounts a moved row once it is really removed", async () => {
     const unmounted: string[] = [];
     const { list, rows } = watchedRows(3, unmounted);
@@ -238,5 +267,30 @@ describe("watched descendants of an added subtree", () => {
     document.body.appendChild(root);
     await tick();
     expect(order).toEqual(["first"]);
+  });
+
+  it("mounts a match an earlier callback moved into another subtree after its new parent", async () => {
+    const order: string[] = [];
+    const first = el("i");
+    const second = el("i");
+    const root = el("section", el("div", first, second));
+    const destination = el("aside");
+    onMount(() => {
+      order.push("first");
+      destination.appendChild(second);
+      document.body.appendChild(destination);
+    }, first);
+    onMount(() => {
+      order.push("second");
+    }, second);
+    onMount(() => {
+      order.push("destination");
+    }, destination);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["first", "destination", "second"]);
   });
 });
