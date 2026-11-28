@@ -204,6 +204,33 @@ describe("watched descendants of a removed subtree", () => {
     expect(leaves[1]!.isConnected).toBe(true);
   });
 
+  it("searches a removed subtree again after a mount callback moved a watcher into it", async () => {
+    const unmounted: string[] = [];
+    const a = el("div", el("span"));
+    const child = el("i");
+    const b = el("div", child);
+    document.body.append(a, b);
+    onUnmount(() => unmounted.push("child"), child);
+    const trigger = el("p");
+    onMount(() => {
+      a.append(child);
+    }, trigger);
+    await tick();
+
+    a.remove();
+    document.body.append(trigger);
+    document.body.append(a);
+    a.remove();
+    b.remove();
+    await tick();
+    await tick();
+
+    // a was searched before the callback moved child out of b, already
+    // detached, and into a; the later record for a has to search it again.
+    expect(child.parentNode).toBe(a);
+    expect(unmounted).toEqual(["child"]);
+  });
+
   it("skips a removed subtree that is connected again before the observer runs", async () => {
     const { root, order } = await nested(4, 0);
     root.remove();
@@ -267,6 +294,30 @@ describe("watched descendants of an added subtree", () => {
     document.body.appendChild(root);
     await tick();
     expect(order).toEqual(["first"]);
+  });
+
+  it("mounts an element an earlier callback moved into the subtree in registration order", async () => {
+    const order: string[] = [];
+    const a = el("i");
+    const b = el("i");
+    const c = el("i");
+    const root = el("section", el("div", a), el("div", c));
+    onMount(() => {
+      order.push("a");
+      root.appendChild(b);
+    }, a);
+    onMount(() => {
+      order.push("b");
+    }, b);
+    onMount(() => {
+      order.push("c");
+    }, c);
+    await tick();
+
+    document.body.appendChild(root);
+    await tick();
+    await tick();
+    expect(order).toEqual(["a", "b", "c"]);
   });
 
   it("mounts a match an earlier callback moved into another subtree after its new parent", async () => {
