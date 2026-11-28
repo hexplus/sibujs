@@ -10,9 +10,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. One adoption fix for disabled options and two performance
-  fixes (lifecycle hooks and `VirtualList` scrolling); everything else is
-  tooling and tests.
+- No API changes. One adoption fix for disabled options and three performance
+  fixes (lifecycle hooks, `VirtualList` scrolling and router pattern matching);
+  everything else is tooling and tests.
 
 ### Fixed — adopting hydration no longer re-selects disabled options
 
@@ -62,6 +62,18 @@ when `items()` changes; scrolling within a row, or within the leading overscan
 at the top of the list, renders nothing. A getter-backed `itemHeight` still
 moves the window when it changes: the first row is recomputed from the current
 scroll offset and the new height.
+
+### Fixed — the router compiles each route pattern once
+
+The router kept compiled parameterized route patterns in a 50-entry cache.
+With more than 50 pattern routes, a navigation to a path that matched none of
+them, or only one late in the specificity order, evicted the patterns at the
+start of the scan to make room for those at its end, and the next scan did the
+same: with 51 pattern routes, every such navigation recompiled 102 patterns, the
+route table being scanned twice per navigation. Each pattern route now keeps its
+compiled pattern for as long as the route table is unchanged, so it is compiled
+once; adding or removing a route compiles the patterns again on first use.
+Static paths were not affected.
 
 ### Changed — development toolchain
 

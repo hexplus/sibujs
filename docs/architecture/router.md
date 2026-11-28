@@ -178,7 +178,11 @@ Deterministic and side-effect free.
 Consequently `/users/new` always beats `/users/:id`, regardless of declaration
 order.
 
-Compiled path patterns are cached in a 50-entry LRU.
+Each entry of the pattern list keeps its compiled regex, built on first use, so
+a pattern is compiled once per route table: a route mutation drops the list,
+and its patterns are compiled again as lookups reach them. (A fixed 50-entry
+cache used to hold them; with more than 50 pattern routes, a full scan evicted
+the patterns it needed next and recompiled every one on each miss.)
 
 | Operation | Complexity |
 |---|---|
