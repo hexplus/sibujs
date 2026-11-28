@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { registerDisposer } from "../src/core/rendering/dispose";
+import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { signal } from "../src/core/signals/signal";
 import { VirtualList } from "../src/ui/virtualList";
 
@@ -104,6 +104,52 @@ describe("VirtualList scrolling", () => {
     for (const px of [1, 20, 59]) scrollTo(px);
 
     expect(counts).toEqual(before);
+  });
+
+  it("recomputes the window from the scroll offset when a getter-backed itemHeight changes", () => {
+    const [rowHeight, setRowHeight] = signal(20);
+    const counts = { renders: 0 };
+    const list = VirtualList({
+      items: () => Array.from({ length: 1000 }, (_, i) => i),
+      get itemHeight() {
+        return rowHeight();
+      },
+      containerHeight: 400,
+      renderItem: (item) => {
+        counts.renders++;
+        const row = document.createElement("div");
+        row.textContent = String(item);
+        return row;
+      },
+    });
+    let offset = 0;
+    Object.defineProperty(list, "scrollTop", { configurable: true, get: () => offset });
+    const content = list.firstElementChild!.firstElementChild as HTMLElement;
+    offset = 10_000;
+    list.dispatchEvent(new Event("scroll"));
+    expect(content.firstElementChild!.textContent).toBe("497");
+    const before = counts.renders;
+
+    setRowHeight(40);
+
+    // Row 250 is at the offset now: the window starts 3 rows of overscan above
+    // it, once, with ceil(400 / 40) + 6 rows. The index cached at 20 px (497)
+    // would put the window far below the viewport.
+    expect(content.firstElementChild!.textContent).toBe("247");
+    expect(content.style.top).toBe("9880px");
+    expect(counts.renders - before).toBe(16);
+
+    // Sub-row scrolls at the new height still render nothing.
+    for (let px = 10_001; px <= 10_010; px++) {
+      offset = px;
+      list.dispatchEvent(new Event("scroll"));
+    }
+    expect(counts.renders - before).toBe(16);
+
+    // Disposing the list releases its subscription to the height.
+    dispose(list);
+    setRowHeight(20);
+    expect(counts.renders - before).toBe(16);
   });
 
   it("still rebuilds the window when items() changes without scrolling", () => {

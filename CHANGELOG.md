@@ -59,7 +59,9 @@ event, even when the rows it shows stayed the same. With 20 px rows in a 400 px
 container, ten one-pixel scrolls ran 260 extra `renderItem` calls and 260 item
 cleanups. The window is now rebuilt only when a scroll changes its first row, or
 when `items()` changes; scrolling within a row, or within the leading overscan
-at the top of the list, renders nothing.
+at the top of the list, renders nothing. A getter-backed `itemHeight` still
+moves the window when it changes: the first row is recomputed from the current
+scroll offset and the new height.
 
 ### Changed — development toolchain
 

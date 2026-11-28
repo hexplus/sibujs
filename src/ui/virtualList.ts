@@ -1,4 +1,5 @@
 import { dispose, registerDisposer } from "../core/rendering/dispose";
+import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { domBinding } from "../reactivity/domBinding";
 
@@ -21,9 +22,10 @@ export interface VirtualListProps<T> {
  * Scope — it virtualizes ONE axis:
  *   - vertical only, inside a container of fixed `containerHeight`;
  *   - every item has the same fixed `itemHeight`;
- *   - when a scroll changes the first row of the window, or `items()` changes,
- *     the visible window is disposed and re-rendered through `renderItem` (no
- *     keyed reuse of item nodes); a scroll within the same row renders nothing;
+ *   - when a scroll changes the first row of the window, or `items()` (or a
+ *     getter-backed `itemHeight`) changes, the visible window is disposed and
+ *     re-rendered through `renderItem` (no keyed reuse of item nodes); a scroll
+ *     within the same row renders nothing;
  *   - no horizontal virtualization, frozen rows/columns or sticky headers.
  *
  * Two-axis content (spreadsheets, large grids with frozen headers) needs its
@@ -32,10 +34,12 @@ export interface VirtualListProps<T> {
  */
 export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   const overscan = props.overscan ?? 3;
-  // The window's first index, not the raw scroll offset: a scroll that stays
-  // within the same row sets the same value, which notifies nobody, so the
-  // window is only rebuilt when the rows it shows change.
-  const [startIndex, setStartIndex] = signal(0);
+  const [scrollTop, setScrollTop] = signal(0);
+  // The window's first index, derived from the scroll offset AND the item
+  // height, so it follows a reactive `itemHeight` as well as scrolling. A
+  // scroll that stays within the same row derives the same index, which wakes
+  // nobody, so the window is only rebuilt when the rows it shows change.
+  const startIndex = derived(() => Math.max(0, Math.floor(scrollTop() / props.itemHeight) - overscan));
 
   const container = document.createElement("div");
   container.style.overflow = "auto";
@@ -54,9 +58,11 @@ export function VirtualList<T>(props: VirtualListProps<T>): HTMLElement {
   spacer.appendChild(content);
   container.appendChild(spacer);
 
-  const onScroll = () => setStartIndex(Math.max(0, Math.floor(container.scrollTop / props.itemHeight) - overscan));
+  const onScroll = () => setScrollTop(container.scrollTop);
   container.addEventListener("scroll", onScroll);
   registerDisposer(container, () => container.removeEventListener("scroll", onScroll));
+  // A reactive `itemHeight` would otherwise keep the derived subscribed.
+  registerDisposer(container, startIndex.dispose);
 
   const update = () => {
     const items = props.items();
