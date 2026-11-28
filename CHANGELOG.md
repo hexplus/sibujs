@@ -100,6 +100,31 @@ style-sanitizer parity, CSS-policy, server-DOM byte-identity, devtools and
 a11y tests now compare longhands or read values back through the CSSOM. What
 each test proves is unchanged.
 
+### Changed — the benchmark measures the list workloads it names
+
+Three of the `npm run bench` list benchmarks repeated one update against
+whatever the previous run left behind. The clear benchmark cleared the 5,000
+rows once, during warmup, and then timed 50 clears of an empty list. The
+removal benchmark halved its input on every run, so after warmup it was
+filtering 500 rows, and soon a single row. The append benchmark kept the first
+1,000 rows and replaced the previous run's 1,000 appended rows, so it timed a
+removal as well as an append.
+
+Each list benchmark now restores its input before every sample, outside the
+timed interval, and checks afterwards that the sample did the expected work:
+the number of rows in the list, the number of rows rendered and, for reorders,
+the new first row. A sample that checks a different state stops the run with
+an error. The three corrected benchmarks have new names (`Append 1,000 rows to a
+fresh 1,000-row list`, `Remove every 2nd row of a fresh 2,000-row list`,
+`Clear a populated 5,000-row list`), so `bench:check` does not compare them with
+the old numbers until the baseline is recorded again. On a development laptop,
+clearing 5,000 rows now takes about 94 ms per sample, not 1 µs.
+
+`--json` and `--save` now write `{ environment, results }`: the commit, Node,
+OS, CPU, memory and jsdom version, plus each list benchmark's per-sample
+timings and median. `bench:check` still reads a baseline saved as a bare array,
+and compares medians when both runs have them.
+
 ---
 
 ## [4.15.3] — 2026-11-19

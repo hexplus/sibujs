@@ -69,6 +69,7 @@ const {
   mount,
   each,
   html,
+  dispose,
 } = await import("./dist/index.js");
 
 
@@ -111,11 +112,58 @@ function runBench(name, fn, { iterations = 1, warmup = 0 } = {}) {
   return { name, elapsed, iterations, perOp, opsPerSec };
 }
 
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+/**
+ * Times `run` once per sample. `setup` runs before every sample, warmups
+ * included, OUTSIDE the timed interval, and must put the fixture back into the
+ * same starting state; `verify` runs after every sample and throws when the
+ * sample did not do the expected work. `runBench` repeats one closure against
+ * whatever state the previous call left, which is only sound for workloads
+ * that leave their input unchanged.
+ *
+ * The result keeps the per-sample timings and their median, alongside the
+ * totals `runBench` reports.
+ */
+function runSampled(name, { setup, run, verify, iterations, warmup = 0 }) {
+  const samples = [];
+  for (let i = 0; i < warmup + iterations; i++) {
+    setup?.();
+    const start = performance.now();
+    run();
+    const dt = performance.now() - start;
+    verify?.();
+    if (i >= warmup) samples.push(dt);
+  }
+  const elapsed = samples.reduce((sum, dt) => sum + dt, 0);
+  return {
+    name,
+    elapsed,
+    iterations,
+    perOp: elapsed / iterations,
+    opsPerSec: (iterations / elapsed) * 1000,
+    median: median(samples),
+    samples,
+  };
+}
+
+/** Throws when a benchmark sample did not leave the expected state. */
+function expectEqual(what, actual, expected) {
+  if (actual !== expected) {
+    throw new Error(`bench: ${what} — expected ${fmt(expected)}, got ${fmt(actual)}`);
+  }
+}
+
 function printResult(r) {
   const opsStr = r.iterations > 1 ? `  ${DIM}${fmtOps(r.opsPerSec)}${RESET}` : "";
+  const medianStr = r.median === undefined ? "" : `, median ${fmtTime(r.median)}`;
   console.log(
     `  ${GREEN}✓${RESET} ${r.name.padEnd(44)} ${CYAN}${fmtTime(r.elapsed).padStart(10)}${RESET}` +
-      `  ${DIM}(${fmt(r.iterations)} iters, ${fmtTime(r.perOp)}/op)${RESET}${opsStr}`
+      `  ${DIM}(${fmt(r.iterations)} iters, ${fmtTime(r.perOp)}/op${medianStr})${RESET}${opsStr}`
   );
 }
 
@@ -576,10 +624,16 @@ section("9. List Rendering & Diffing (each)");
   const container = document.createElement("div");
   document.body.appendChild(container);
 
-  const [getItems, setItems] = signal(
-    Array.from({ length: 1000 }, (_, i) => ({ id: i, label: `Item ${i}` }))
-  );
+  // Every sample starts from the same input, restored by its `setup` outside
+  // the timed interval: repeating one closure against the previous sample's
+  // output timed a clear of an empty list, removals from an ever-shorter list
+  // and an append that also removed the previous sample's rows. `rows(n, from)`
+  // builds n rows keyed from `from`; restoring the same array keeps those rows'
+  // nodes, so a reset only undoes what the sample changed.
+  const rows = (n, from) => Array.from({ length: n }, (_, i) => ({ id: from + i, label: `Item ${i}` }));
 
+  const [getItems, setItems] = signal([]);
+  let renders = 0;
   const list = ul({
     nodes: [
       each(
@@ -587,7 +641,10 @@ section("9. List Rendering & Diffing (each)");
         // `item` is a reactive getter — read it (`item().label`) instead of
         // treating it as a plain object, so each <li> actually renders content
         // and the per-row item-getter path is exercised.
-        (item) => li({ nodes: [() => item().label] }),
+        (item) => {
+          renders++;
+          return li({ nodes: [() => item().label] });
+        },
         { key: (item) => item.id }
       ),
     ],
@@ -596,72 +653,131 @@ section("9. List Rendering & Diffing (each)");
   mount(list, container);
   await new Promise((r) => setTimeout(r, 10));
 
-  // Append items
-  results.push(
-    runBench("Append 1,000 items to 1,000-item list", () => {
-      setItems((prev) => [
-        ...prev.slice(0, 1000),
-        ...Array.from({ length: 1000 }, (_, i) => ({
-          id: 10000 + i + Math.random() * 100000,
-          label: `New ${i}`,
-        })),
-      ]);
-    }, { iterations: 50, warmup: 2 })
-  );
-  printResult(results.at(-1));
+  // Rows rendered since the last reset, so a sample can assert its own work.
+  let rendersAtStart = 0;
+  const reset = (items) => {
+    setItems(items);
+    rendersAtStart = renders;
+  };
+  const expectRows = (name, count, rendered) => {
+    expectEqual(`${name}: rows in the list`, list.children.length, count);
+    expectEqual(`${name}: rows rendered`, renders - rendersAtStart, rendered);
+  };
+  const expectFirst = (name, items) => {
+    expectEqual(`${name}: first row`, list.firstElementChild?.textContent, items[0].label);
+  };
 
-  // Reverse the list
-  setItems(Array.from({ length: 1000 }, (_, i) => ({ id: i, label: `Item ${i}` })));
-  await new Promise((r) => setTimeout(r, 10));
+  // Append to a fresh 1,000-row list: new keys every sample, never reused.
+  {
+    const name = "Append 1,000 rows to a fresh 1,000-row list";
+    const base = rows(1000, 0);
+    let nextKey = 1_000_000;
+    let target;
+    results.push(
+      runSampled(name, {
+        setup: () => {
+          reset(base);
+          target = [...base, ...rows(1000, nextKey)];
+          nextKey += 1000;
+        },
+        run: () => setItems(target),
+        verify: () => expectRows(name, 2000, 1000),
+        iterations: 50,
+        warmup: 2,
+      })
+    );
+    printResult(results.at(-1));
+  }
 
-  results.push(
-    runBench("Reverse 1,000-item list", () => {
-      setItems((prev) => [...prev].reverse());
-    }, { iterations: 100, warmup: 5 })
-  );
-  printResult(results.at(-1));
+  // Reverse: each sample flips the list to the other order.
+  {
+    const name = "Reverse 1,000-item list";
+    const forward = rows(1000, 10_000);
+    const backward = [...forward].reverse();
+    reset(forward);
+    let target;
+    results.push(
+      runSampled(name, {
+        setup: () => {
+          target = getItems() === forward ? backward : forward;
+          rendersAtStart = renders;
+        },
+        run: () => setItems(target),
+        verify: () => {
+          expectRows(name, 1000, 0);
+          expectFirst(name, target);
+        },
+        iterations: 100,
+        warmup: 5,
+      })
+    );
+    printResult(results.at(-1));
+  }
 
-  // Remove every other item
-  setItems(Array.from({ length: 2000 }, (_, i) => ({ id: i + 50000, label: `Item ${i}` })));
-  await new Promise((r) => setTimeout(r, 10));
+  // Remove every other row of a fresh 2,000-row list.
+  {
+    const name = "Remove every 2nd row of a fresh 2,000-row list";
+    const base = rows(2000, 50_000);
+    const kept = base.filter((_, i) => i % 2 === 0);
+    results.push(
+      runSampled(name, {
+        setup: () => reset(base),
+        run: () => setItems(kept),
+        verify: () => expectRows(name, 1000, 0),
+        iterations: 50,
+        warmup: 2,
+      })
+    );
+    printResult(results.at(-1));
+  }
 
-  results.push(
-    runBench("Remove every 2nd item from 2,000-item list", () => {
-      setItems((prev) => prev.filter((_, i) => i % 2 === 0));
-    }, { iterations: 50, warmup: 2 })
-  );
-  printResult(results.at(-1));
+  // Shuffle: a new random order of the same 1,000 rows each sample, computed
+  // in setup so the timing covers the reconciliation only.
+  {
+    const name = "Shuffle 1,000-item list (random reorder)";
+    reset(rows(1000, 90_000));
+    let target;
+    results.push(
+      runSampled(name, {
+        setup: () => {
+          target = [...getItems()];
+          for (let i = target.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [target[i], target[j]] = [target[j], target[i]];
+          }
+          rendersAtStart = renders;
+        },
+        run: () => setItems(target),
+        verify: () => {
+          expectRows(name, 1000, 0);
+          expectFirst(name, target);
+        },
+        iterations: 100,
+        warmup: 5,
+      })
+    );
+    printResult(results.at(-1));
+  }
 
-  // Shuffle
-  setItems(Array.from({ length: 1000 }, (_, i) => ({ id: i + 90000, label: `Item ${i}` })));
-  await new Promise((r) => setTimeout(r, 10));
+  // Clear a list repopulated with 5,000 rows before every sample.
+  {
+    const name = "Clear a populated 5,000-row list";
+    const base = rows(5000, 200_000);
+    const empty = [];
+    results.push(
+      runSampled(name, {
+        setup: () => reset(base),
+        run: () => setItems(empty),
+        verify: () => expectRows(name, 0, 0),
+        iterations: 20,
+        warmup: 2,
+      })
+    );
+    printResult(results.at(-1));
+  }
 
-  results.push(
-    runBench("Shuffle 1,000-item list (random reorder)", () => {
-      setItems((prev) => {
-        const copy = [...prev];
-        for (let i = copy.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [copy[i], copy[j]] = [copy[j], copy[i]];
-        }
-        return copy;
-      });
-    }, { iterations: 100, warmup: 5 })
-  );
-  printResult(results.at(-1));
-
-  // Clear the entire list
-  setItems(Array.from({ length: 5000 }, (_, i) => ({ id: i + 200000, label: `Item ${i}` })));
-  await new Promise((r) => setTimeout(r, 10));
-
-  results.push(
-    runBench("Clear 5,000-item list", () => {
-      setItems([]);
-    }, { iterations: 50, warmup: 2 })
-  );
-  printResult(results.at(-1));
-
-  container.innerHTML = "";
+  dispose(list);
+  container.remove();
 }
 
 // ─── 10. Deep diamond dependency graph ───────────────────────────────────────
@@ -865,31 +981,67 @@ console.log(`  Total: ${CYAN}${fmtTime(totalMs)}${RESET}  (${results.length} ben
 // ─── JSON output & baseline comparison ───────────────────────────────────────
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { execSync } from "node:child_process";
+import os from "node:os";
 
 const BASELINE_FILE = "bench-baseline.json";
 const jsonFlag = process.argv.includes("--json");
 const saveFlag = process.argv.includes("--save");
 const compareFlag = process.argv.includes("--compare");
 
-const jsonResults = results.map(r => ({
+const round = (n, digits) => Math.round(n * 10 ** digits) / 10 ** digits;
+
+/** Where these numbers came from: timings mean nothing without the host. */
+function environment() {
+  let commit = null;
+  try {
+    commit = execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  } catch {
+    // Not a git checkout.
+  }
+  let jsdomVersion = null;
+  try {
+    jsdomVersion = JSON.parse(readFileSync(new URL("./node_modules/jsdom/package.json", import.meta.url), "utf-8")).version;
+  } catch {
+    // jsdom resolved from elsewhere.
+  }
+  return {
+    recordedAt: new Date().toISOString(),
+    commit,
+    node: process.version,
+    os: `${os.platform()} ${os.release()} ${os.arch()}`,
+    cpu: os.cpus()[0]?.model ?? null,
+    cpuCount: os.cpus().length,
+    totalMemGB: round(os.totalmem() / 1024 ** 3, 1),
+    jsdom: jsdomVersion,
+  };
+}
+
+const jsonResults = results.map((r) => ({
   name: r.name.trim(),
-  elapsed: Math.round(r.elapsed * 100) / 100,
+  elapsed: round(r.elapsed, 2),
   iterations: r.iterations,
-  perOp: Math.round(r.perOp * 1000) / 1000,
+  perOp: round(r.perOp, 3),
   opsPerSec: Math.round(r.opsPerSec),
+  // Benchmarks timed per sample keep every sample, so a reader can judge the
+  // spread instead of trusting one mean.
+  ...(r.samples && { median: round(r.median, 3), samples: r.samples.map((dt) => round(dt, 3)) }),
 }));
+const report = { environment: environment(), results: jsonResults };
 
 if (jsonFlag) {
-  console.log(JSON.stringify(jsonResults, null, 2));
+  console.log(JSON.stringify(report, null, 2));
 }
 
 if (saveFlag) {
-  writeFileSync(BASELINE_FILE, JSON.stringify(jsonResults, null, 2));
+  writeFileSync(BASELINE_FILE, JSON.stringify(report, null, 2));
   console.log(`${GREEN}✓${RESET} Baseline saved to ${BASELINE_FILE}`);
 }
 
 if (compareFlag && existsSync(BASELINE_FILE)) {
-  const baseline = JSON.parse(readFileSync(BASELINE_FILE, "utf-8"));
+  const saved = JSON.parse(readFileSync(BASELINE_FILE, "utf-8"));
+  // Baselines saved before the environment was recorded are a bare array.
+  const baseline = Array.isArray(saved) ? saved : saved.results;
   const RED = "\x1b[31m";
 
   console.log(`\n${BOLD}${YELLOW}── Regression Check ${"─".repeat(45)}${RESET}`);
@@ -899,12 +1051,14 @@ if (compareFlag && existsSync(BASELINE_FILE)) {
     const base = baseline.find(b => b.name === current.name);
     if (!base) continue;
 
-    const ratio = current.perOp / base.perOp;
+    // The median when both runs kept samples: one slow sample moves a mean.
+    const useMedian = current.median !== undefined && base.median !== undefined;
+    const ratio = useMedian ? current.median / base.median : current.perOp / base.perOp;
     const pctChange = ((ratio - 1) * 100).toFixed(1);
 
     if (ratio > 1.2) {
       // >20% slower = regression
-      console.log(`  ${RED}✗${RESET} ${current.name.padEnd(44)} ${RED}+${pctChange}% slower${RESET}  (${fmtTime(base.perOp)} → ${fmtTime(current.perOp)})`);
+      console.log(`  ${RED}✗${RESET} ${current.name.padEnd(44)} ${RED}+${pctChange}% slower${RESET}  (${fmtTime(useMedian ? base.median : base.perOp)} → ${fmtTime(useMedian ? current.median : current.perOp)})`);
       regressions++;
     } else if (ratio < 0.8) {
       // >20% faster = improvement
