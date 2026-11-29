@@ -6,6 +6,68 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [4.15.5] — 2026-11-29
+
+### Upgrade notes
+
+- No API changes. Five fixes: lifecycle hooks inside shadow roots, `mount()`
+  and SSR serialization of nodes from another realm, aliases of routes added
+  with `addRoute()`, and cancelling a streamed render.
+
+### Fixed — lifecycle hooks run inside shadow roots
+
+The observer behind `onMount()` and `onUnmount()` watched only
+`document.body`, which sees nothing inside a shadow root, and its searches of
+inserted and removed subtrees stopped at shadow boundaries. An element inserted
+later into a connected shadow root could miss its `onMount()`, and one removed
+from a shadow root could miss its `onUnmount()` and the cleanup its `onMount()`
+returned, unless the periodic full check happened to run after 256 observed
+changes.
+
+The observer now also watches the shadow roots a hooked element is in when its
+hook is registered, the ones it is moved into, and the open ones inside
+inserted subtrees, and the searches enter open shadow roots, nested ones
+included. While an `onMount()` waits on an element in a detached tree, which may
+be inserted into any shadow root, every open shadow root in the document is
+watched too: one scan of the document serves all such hooks until an insertion
+the observer did not search. A closed shadow root is found only from an element
+already inside it.
+
+### Fixed — `mount()` accepts nodes from another realm
+
+`mount()` recognized nodes with this realm's `Node` and `DocumentFragment`
+constructors. In development it rejected a valid node created in an iframe. In
+production it did not recognize a fragment from an iframe as a fragment, so it
+appended it without tracking its children, and `unmount()` — seeing the emptied
+fragment — left them mounted. Nodes and fragments are now recognized by
+`nodeType`, as `KeepAlive` already did: a foreign fragment's children are
+tracked and removed by `unmount()` like a local one's.
+
+### Fixed — SSR keeps the markup of nodes from another realm
+
+`renderToString()` and `renderToStream()` recognized HTML elements with this
+realm's `HTMLElement`. An element created in an iframe was not SVG or MathML
+either, so it was serialized as its escaped text: `<div class="box"><b>Hi</b></div>`
+came out as `Hi`. A fragment from an iframe was reduced the same way. HTML
+elements are now recognized by their namespace and fragments by `nodeType`, and
+go through the same attribute and element policy as local nodes.
+
+### Fixed — routes added with `addRoute()` match their aliases
+
+`addRoute()` indexed the new route's path, name and children but not its
+`alias`, which the routes passed to `createRouter()` have always had indexed.
+After `addRoute({ path: "/about", alias: "/info", component: About })`, `/info`
+matched nothing. A route added at runtime is now indexed exactly like an
+initial one, aliases included, and `removeRoute()` removes them with it.
+
+### Fixed — cancelling a streamed render settles the pending read
+
+When the reader of `renderToReadableStream()` cancelled while the render was
+waiting for a Suspense boundary, the render stopped, but the stream's pending
+pull kept waiting for a chunk that would never come, holding the render's
+channel for as long as the stream was kept alive. Cancelling now ends that
+wait, and the pull settles without touching the closed stream.
+
 ## [4.15.4] — 2026-11-28
 
 ### Upgrade notes

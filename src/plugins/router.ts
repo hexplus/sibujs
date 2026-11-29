@@ -819,17 +819,10 @@ class RouteMatcher {
 
   addRoute(route: RouteDef, parentPath = ""): void {
     this.patternOrder = null;
-    const fullPath = parentPath + route.path;
-    const parentAncestors = this.parentChain.get(parentPath) || [];
-    const chain = [...parentAncestors, route];
-    this.routeTrie.set(fullPath, route);
-    this.parentChain.set(fullPath, chain);
-    if (route.name) {
-      this.namedRoutes.set(route.name, route);
-    }
-    if (route.children?.length) {
-      this.buildIndex(route.children, fullPath, chain);
-    }
+    // Indexed exactly as an initial route is — path, name, aliases and
+    // children. Indexing only the path and children left a runtime route's
+    // aliases unmatched.
+    this.buildIndex([route], parentPath, this.parentChain.get(parentPath) || []);
   }
 
   removeRoute(path: string): void {
