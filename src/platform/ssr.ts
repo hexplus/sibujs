@@ -200,6 +200,7 @@ function getAttributeOf(el: Element, name: string): string | null {
 
 // ─── Foreign content (SVG, MathML) ──────────────────────────────────────────
 
+const HTML_NS = "http://www.w3.org/1999/xhtml";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
@@ -653,10 +654,13 @@ function serializeNode(
   // Comment node — escape every comment-terminator form.
   if (node.nodeType === 8) return `<!--${safeCommentText(node.textContent || "")}-->`;
 
+  // An HTML element is recognized by its namespace, not `instanceof
+  // HTMLElement`: an element built in another realm (an iframe) fails this
+  // realm's constructors and was reduced to its text, losing its tags.
   let foreign = false;
-  if (!(node instanceof HTMLElement)) {
-    const ns = node.nodeType === 1 ? (node as Element).namespaceURI : null;
-    if (ns !== SVG_NS && ns !== MATHML_NS) return escapeHtml(node.textContent || "");
+  const elementNs = node.nodeType === 1 ? (node as Element).namespaceURI : null;
+  if (elementNs !== HTML_NS) {
+    if (elementNs !== SVG_NS && elementNs !== MATHML_NS) return escapeHtml(node.textContent || "");
     foreign = true;
   }
   const element = node as Element;
@@ -744,7 +748,9 @@ function renderNodeToString(
   depth: number,
   selection?: SelectionSnapshot,
 ): string {
-  if (element instanceof DocumentFragment) {
+  // `nodeType`, not `instanceof DocumentFragment`: a fragment from another
+  // realm is a fragment too.
+  if (element.nodeType === 11) {
     let prevText = false;
     return Array.from(element.childNodes)
       .map((child) => {
@@ -1215,7 +1221,8 @@ async function* streamNode(
   context: ParseContext,
   selection?: SelectionSnapshot,
 ): AsyncGenerator<string> {
-  if (element instanceof DocumentFragment) {
+  // Recognized by `nodeType`, as in `renderNodeToString`.
+  if (element.nodeType === 11) {
     for (const child of Array.from(element.childNodes)) {
       try {
         yield* streamNode(child, context, selection);

@@ -13,8 +13,8 @@ import type { Component } from "./types";
  * the error reaches the caller, so a failed mount leaves nothing subscribed.
  * A pre-built node belongs to its caller and is never rolled back.
  *
- * A `DocumentFragment` root (from `Fragment()`) empties itself into the
- * container, so the mount tracks the range it filled instead: `unmount()`
+ * A `DocumentFragment` root (from `Fragment()`, or built in another realm such
+ * as an iframe) empties itself into the container, so the mount tracks the range it filled instead: `unmount()`
  * disposes and removes everything in that range, including nodes a reactive
  * child rendered after mounting.
  *
@@ -34,8 +34,13 @@ export function mount(
     );
   }
 
+  // Nodes and fragments are recognized by `nodeType`, not `instanceof`: one
+  // built in another realm (an iframe) fails this realm's constructors, which
+  // rejected a valid node in development and, in production, appended a
+  // foreign fragment untracked, so `unmount()` left its children behind.
   devAssert(
-    typeof component === "function" || component instanceof Node,
+    typeof component === "function" ||
+      (typeof component === "object" && component !== null && typeof component.nodeType === "number"),
     "mount: first argument must be a component function or a DOM Node.",
   );
 
@@ -43,7 +48,7 @@ export function mount(
   const startTime = now();
   let range: { start: Comment; end: Comment } | null = null;
   const attach = (built: Node): void => {
-    if (built instanceof DocumentFragment) {
+    if (built.nodeType === 11) {
       const start = document.createComment("");
       const end = document.createComment("");
       built.insertBefore(start, built.firstChild);

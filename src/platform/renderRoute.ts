@@ -28,6 +28,7 @@
 import { DEV } from "../core/dev";
 import { assertRequestIsolation, getRequestStore, runInSSRContext } from "../core/ssr-context";
 import { createRouter, route as currentRoute, Route, type RouteDef, type RouterOptions } from "../plugins/router";
+import { normalizeRouterBase } from "../plugins/routerBase";
 import { collectServerHead } from "./serverHead";
 import { assembleDocument, type DocumentOptions } from "./ssr";
 import { type AsyncRenderOptions, DEFAULT_SETTLE_TIMEOUT, type RenderResult, renderToStringAsync } from "./ssrAsync";
@@ -227,7 +228,10 @@ export function renderRoute(
       const { result, redirectStatus, redirectBy } = router.initialOutcome;
       const committed = currentRoute();
       const matched = committed.matched;
-      const base = options.router?.base ?? "";
+      // Normalized as the router normalizes it: prepended as configured, a base
+      // of "/" made the redirect `Location: //next`, which leaves for the host
+      // `next`.
+      const base = normalizeRouterBase(options.router?.base);
       const head = () => collectServerHead();
 
       if (result && !result.success) {

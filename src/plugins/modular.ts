@@ -21,6 +21,11 @@ export function createModuleRegistry() {
   // the factory ran, so a factory resolving its own module started a fresh
   // stack and recursed until the call stack overflowed.
   const resolving: string[] = [];
+  // Bumped by reset(). A resolution caches its value only if no reset happened
+  // while it ran: a factory calling reset() (directly, or through code it runs)
+  // used to have its module marked loaded again the moment it returned, so the
+  // next resolve() served a value from before the reset.
+  let generation = 0;
 
   /**
    * Resolve a module, detecting circular dependencies through both declared
@@ -37,12 +42,15 @@ export function createModuleRegistry() {
       return entry.value;
     }
 
-    // Circular dependency detection
-    if (entry.state === "resolving") {
+    // Circular dependency detection. The stack as well as the state: a reset()
+    // made during this resolution marks the modules in progress "unloaded"
+    // while they are still on the stack.
+    if (entry.state === "resolving" || resolving.includes(name)) {
       const cycle = [...resolving.slice(resolving.indexOf(name)), name].join(" -> ");
       throw new Error(`[ModuleRegistry] Circular dependency detected: ${cycle}`);
     }
 
+    const started = generation;
     entry.state = "resolving";
     resolving.push(name);
     try {
@@ -51,9 +59,13 @@ export function createModuleRegistry() {
         resolveInternal(dep);
       }
       // Initialize the module
-      entry.value = entry.factory();
+      const value = entry.factory();
+      // Reset meanwhile: this caller gets its value, but nothing is cached —
+      // the module stays as reset() left it.
+      if (generation !== started) return value;
+      entry.value = value;
       entry.state = "loaded";
-      return entry.value;
+      return value;
     } catch (err) {
       // A failed initialization (including a detected cycle) leaves the module
       // resolvable again rather than stuck in "resolving".
@@ -112,8 +124,13 @@ export function createModuleRegistry() {
       return result;
     },
 
-    /** Reset all loaded modules back to unloaded state (useful for testing) */
+    /**
+     * Reset all loaded modules back to unloaded state (useful for testing).
+     * Resolutions in progress — a factory that calls `reset()` — return their
+     * value to their caller but do not cache it.
+     */
     reset(): void {
+      generation++;
       for (const entry of modules.values()) {
         entry.state = "unloaded";
         entry.value = undefined;

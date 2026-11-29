@@ -6,6 +6,284 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [4.15.5] — 2026-11-29
+
+### Upgrade notes
+
+- No API changes. Twenty-one fixes: lifecycle hooks inside shadow roots, `mount()`
+  and SSR serialization of nodes from another realm, aliases of routes added
+  with `addRoute()`, cancelling a streamed render, a failed adopting
+  hydration, `worker().loading()` with several posts in flight, a worker pool
+  whose workers fail to start, a failed `createMicroApp().mount()`, a
+  router `base` of `"/"` or with a trailing slash, a route that clears its
+  title during SSR, a module registry reset from inside a factory, a key
+  change while an `infiniteQuery()` is disabled, `offlineStore()` instances on
+  one database pushing the same changes, `immediate: false` on a
+  source-driven `resource()`, `stream()` reconnection, a streamed `Suspense`
+  whose `nodes()` throws, a `reactiveArray()` sort whose comparator throws,
+  `resize()` once its target is gone, `pointerLock()` on an element in an
+  iframe, and `pointerLock().request()` in browsers with only the event-based
+  API.
+- **Behavior change — `stream()` no longer lets the browser reconnect on its
+  own.** A dropped Server-Sent Events connection now ends with `status()`
+  `"closed"` unless `autoReconnect: true` is set. A stream that relied on the
+  browser's built-in retry should set `autoReconnect: true` (and, if needed, a
+  higher `maxReconnects`).
+- The default CDN global grows by about 940 B raw, 390 B gzip, almost all of it
+  for lifecycle hooks in shadow roots.
+
+### Fixed — lifecycle hooks run inside shadow roots
+
+The observer behind `onMount()` and `onUnmount()` watched only
+`document.body`, which sees nothing inside a shadow root, and its searches of
+inserted and removed subtrees stopped at shadow boundaries. An element inserted
+later into a connected shadow root could miss its `onMount()`, and one removed
+from a shadow root could miss its `onUnmount()` and the cleanup its `onMount()`
+returned, unless the periodic full check happened to run after 256 observed
+changes.
+
+The observer now also watches the shadow roots a hooked element is in when its
+hook is registered, the ones it is moved into, and the open ones inside
+inserted subtrees, and the searches enter open shadow roots, nested ones
+included. While an `onMount()` waits on an element in a detached tree, which may
+be inserted into any shadow root, every open shadow root in the document is
+watched too: one scan of the document serves all such hooks until an insertion
+the observer did not search. A closed shadow root is found only from an element
+already inside it; once found, it is reached from its host as well, so removing
+the host (or an ancestor of it) runs the hooks of the elements inside it.
+
+### Fixed — `mount()` accepts nodes from another realm
+
+`mount()` recognized nodes with this realm's `Node` and `DocumentFragment`
+constructors. In development it rejected a valid node created in an iframe. In
+production it did not recognize a fragment from an iframe as a fragment, so it
+appended it without tracking its children, and `unmount()` — seeing the emptied
+fragment — left them mounted. Nodes and fragments are now recognized by
+`nodeType`, as `KeepAlive` already did: a foreign fragment's children are
+tracked and removed by `unmount()` like a local one's.
+
+### Fixed — SSR keeps the markup of nodes from another realm
+
+`renderToString()` and `renderToStream()` recognized HTML elements with this
+realm's `HTMLElement`. An element created in an iframe was not SVG or MathML
+either, so it was serialized as its escaped text: `<div class="box"><b>Hi</b></div>`
+came out as `Hi`. A fragment from an iframe was reduced the same way. HTML
+elements are now recognized by their namespace and fragments by `nodeType`, and
+go through the same attribute and element policy as local nodes.
+
+### Fixed — routes added with `addRoute()` match their aliases
+
+`addRoute()` indexed the new route's path, name and children but not its
+`alias`, which the routes passed to `createRouter()` have always had indexed.
+After `addRoute({ path: "/about", alias: "/info", component: About })`, `/info`
+matched nothing. A route added at runtime is now indexed exactly like an
+initial one, aliases included, and `removeRoute()` removes them with it.
+
+### Fixed — cancelling a streamed render settles the pending read
+
+When the reader of `renderToReadableStream()` cancelled while the render was
+waiting for a Suspense boundary, the render stopped, but the stream's pending
+pull kept waiting for a chunk that would never come, holding the render's
+channel for as long as the stream was kept alive. Cancelling now ends that
+wait, and the pull settles without touching the closed stream.
+
+### Fixed — a failed adopting hydration leaves the server markup intact
+
+Adopting hydration strips each server element's `data-sibu-h` id and most of
+its attributes as soon as the client claims it, and swaps server text for the
+client's. When the component threw after claiming an element,
+`hydrate(App, root, { strategy: "adopt" })` rejected with the page
+half-adopted: attributes missing, text swapped, the bindings and listeners the
+client had attached to the claimed elements still live, and the ids a retry
+needs gone.
+
+A hydration that fails — in the component, or later, such as in an
+`onMismatch` callback — now releases the bindings it created and the listeners
+it added to server elements, and puts the server markup back: each claimed
+element's attributes, ids included; split text; every server node in its
+place, with the client's nodes removed; and the form controls' live state.
+They are the same nodes, and attributes or nodes that did not change are not
+touched, so nothing reloads. A retry adopts the markup as if the first attempt
+had not run.
+
+### Fixed — `worker().loading()` stays true until every post is answered
+
+`worker()` set `loading` on each `post()` and cleared it on any reply, so after
+`post(a)` and `post(b)`, the reply to `a` reported "not loading" while `b` was
+still running, and replies arriving out of order did the same. `worker()` now
+counts the posts awaiting a reply: `result` is still the latest reply, and
+`loading` stays true until each post has had one. A post that fails to clone is
+not counted, an extra reply does not make the count negative, and `terminate()`
+or a worker error clears it.
+
+### Fixed — a worker pool no longer hangs on workers that fail to start
+
+`createWorkerPool()` listened for a worker's errors only while it had a task in
+flight. A worker whose script failed to load or parse before the first
+`execute()` — an object method passed as the worker function, for one, whose
+method syntax is not valid in the generated `self.onmessage = …` — went
+unnoticed, and the tasks later posted to it never settled. One that failed with
+a task in flight rejected that task, and the next task queued behind it was
+posted to the dead worker and never settled either.
+
+Each worker's listeners are now attached when it is created, and its script
+reports when it has run. A worker that fails before then is terminated and
+dropped from the pool: the tasks given to it, which it never ran, move to the
+remaining workers, and once none remains, pending and later tasks reject with
+the startup error. An error after a worker started still rejects only the task
+it was running, and the worker stays in the pool.
+
+The workers share one `blob:` URL for their script, which the pool used to
+revoke at the first event from any of them. Workers load in parallel, so that
+could revoke the URL before the others had loaded it and fail them too; it is
+now revoked once every worker has started or failed.
+
+### Fixed — a failed `createMicroApp().mount()` releases what it built
+
+`createMicroApp().mount()` called the component factory directly. A factory
+that created reactive bindings and then threw left the previous mount in place,
+as intended, but the failed attempt's bindings stayed subscribed — to nodes that
+were never installed. The factory now runs as a render transaction, as it does
+for the root `mount()`: when it throws, the bindings and listeners it created
+are released, and the previous mount stays.
+
+### Fixed — the router `base` is normalized: no `//` redirects, no missed routes
+
+The router used `base` as configured. `renderRoute()` prepended it to a
+redirect's target, so with `base: "/"` a redirect to `/next` returned
+`Location: //next`, which a browser reads as a network-path reference — the
+visitor left for the host `next`, and a redirect to `/example.com/path` for
+`example.com`. In the browser, a history router with `base: "/app/"` compared
+`/app/users/1` with the prefix `/app//`, so it was not stripped and matched no
+route, and history writes produced `/app//about`; with `base: "/"` they wrote
+`//about`, which `pushState` refuses.
+
+The base is now normalized once — one leading slash, no trailing one, `"/"` as
+no base — and that form is used to read incoming URLs, to write history and to
+build redirect locations, so a base joined to a path always leaves exactly one
+leading slash. `"/app"`, `"/app/"` and `"app"` are the same base.
+
+### Fixed — a route that clears its title leaves no stale title in SSR
+
+A route `head` with `title: null` clears the title a parent route or the router
+defaults set, and the client router honors it. On the server, the route's head
+layer reported that `null` as "no title from this layer", so a title an earlier
+head layer set stayed in the rendered page. The layer now reports a title the
+defaults or the matched routes declare and that resolves to nothing (an
+explicit `null`, or a getter returning nothing) as cleared. A route chain that
+declares no title still leaves the title to the other layers.
+
+### Fixed — `createModuleRegistry().reset()` is not undone by a running factory
+
+`reset()` returned every module to unloaded, but a resolution in progress
+marked its module loaded as soon as its factory returned. A factory that called
+`reset()` therefore had its value cached again, and the next `resolve()` served
+it despite the reset. A resolution now caches its value only if no reset
+happened while it ran; the caller still receives the value. A module still
+being resolved also keeps counting as in progress after a reset, so a factory
+that resets and then resolves its own module reports the cycle instead of
+recursing until the stack overflows.
+
+### Fixed — `infiniteQuery()` drops the old key's pages while disabled
+
+A key change clears an `infiniteQuery()`'s pages and restarts pagination from
+`initialPageParam`, but only while the query was enabled. After pages loaded for
+key `a`, turning `enabled` off and changing the key to `b` left `pages()` and
+`data()` returning key `a`'s pages. A key change while disabled now clears the
+pages, the page params and the error at once, and abandons a page fetch still
+running for the old key — its page is not appended and the fetching flags come
+down. The first page for the new key loads when `enabled` turns on. Turning
+`enabled` off with the key unchanged still keeps the pages.
+
+### Fixed — `offlineStore()` instances on one database push a change once
+
+Stores opened with the same database name share its queue of unpushed changes,
+but each guarded only against overlapping its own syncs. Two of them — two
+tabs, or two stores in one app, typically both auto-syncing when the browser
+comes back online — could each read the queue and push it before either
+removed what it pushed, so the adapter received the same changes twice.
+
+The syncs of all stores on one database now run one at a time: across tabs and
+workers through the Web Locks API, with a lock named after the database, and
+within the page where that API is missing. A sync that waits its turn reports
+`isSyncing()` and reads the queue after the previous one removed what it
+pushed. Stores on different databases do not wait for each other. Without Web
+Locks, stores in different tabs can still overlap, and a push is retried after
+a failure, so the `SyncAdapter.push` documentation now asks for pushes that are
+safe to apply twice.
+
+### Fixed — `resource(source, fetcher, { immediate: false })` waits for a change
+
+`immediate: false` was read only by a `resource()` without a source; one with a
+source fetched its first value on creation regardless. With a source, the
+option now skips the fetch for the source's first value: `loading()` stays
+false and `data()` keeps `initialValue` until the source changes, which
+fetches as before. `refetch()` fetches the current source value at any time.
+
+### Fixed — `stream()` reports a dropped connection and follows its reconnect options
+
+`stream()` acted on an EventSource error only once the browser had given up
+(`readyState` `CLOSED`). On a network error the browser keeps the connection
+`CONNECTING` and retries by itself, so `status()` stayed `"open"` through the
+outage, and those retries ignored `autoReconnect` and `maxReconnects`: they ran
+with reconnection off, and without limit.
+
+Every connection error now closes the EventSource, so reconnecting is the
+stream's decision alone. Without `autoReconnect` the stream is `"closed"`. With
+it, `status()` reads `"connecting"` while the stream waits and reconnects with
+its own backoff (`reconnectBaseMs` to `reconnectMaxMs`), and after
+`maxReconnects` failed attempts in a row it is `"closed"`; a successful
+connection resets the count.
+
+### Fixed — a streamed `Suspense` whose `nodes()` throws no longer holds the stream open
+
+When a `Suspense` boundary's `nodes()` threw, the boundary released its
+pending state and sent the error to the nearest `ErrorBoundary`, but never told
+a streaming render it was finished. With an `ErrorBoundary` handling the error,
+`renderToReadableStream()` had nothing left to send yet kept waiting for that
+boundary until its timeout. The boundary now reports itself finished on that
+path, as it already did when inserting its content failed.
+
+### Fixed — a throwing comparator leaves a `reactiveArray()` untouched
+
+`reactiveArray()`'s `sort()` sorted its array in place and notified only once
+the sort finished. A comparator that threw midway could leave the array partly
+reordered — the language allows it, and engines that sort in place do — while
+the cached snapshot and every subscriber kept the old order, until another
+mutation exposed the half-sorted state. `sort()` now sorts a copy and commits it
+only when the sort completes, as `array()` and `reactiveArray()`'s `map()`
+already did: a throwing comparator changes nothing.
+
+### Fixed — `resize()` reports 0 × 0 once its target is gone
+
+When `resize()`'s target became `null`, it stopped observing the element but
+left `width()` and `height()` at that element's last size, so a layout driven by
+them kept using the measurements of an element that was no longer there. Both
+now return to `0` while the target is `null`, and a new target is measured as
+before.
+
+### Fixed — `pointerLock()` follows the lock into an iframe
+
+`pointerLock().request(element)` asked the element for the lock, but the
+controller listened for `pointerlockchange` and read the locked element on the
+page's own document, and `exit()` released the lock there. For an element in an
+iframe, the lock and its events belong to the iframe's document, so `locked()`
+stayed `false` after a granted request and `exit()` addressed a document with
+no lock. The controller now also listens on the document of each element it is
+asked to lock, reports `locked()` from whichever document holds the lock, and
+exits through that document; `dispose()` removes every listener.
+
+### Fixed — `pointerLock().request()` waits for the browser's answer everywhere
+
+Browsers with only the older event-based Pointer Lock API return nothing from
+`requestPointerLock()` and report the outcome later, as `pointerlockchange` or
+`pointerlockerror`. `request()` turned that empty return into an already
+resolved promise, so `await lock.request(el)` finished — as if granted — even
+when the browser was about to refuse. On those browsers `request()` now resolves
+when the element's document reports the lock on that element, and rejects on
+`pointerlockerror`. Browsers that return a promise are answered by it, as
+before.
+
 ## [4.15.4] — 2026-11-28
 
 ### Upgrade notes

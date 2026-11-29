@@ -192,8 +192,101 @@ function fireUnmount(el: Element): void {
   });
 }
 
-/** The element after `node` in a pre-order walk of `root`'s descendants. */
-function nextElementInside(node: Element, root: Element): Element | null {
+// ─── Shadow roots ───────────────────────────────────────────────────────────
+// An observer on the body sees nothing inside a shadow root, so a watched
+// element inserted into or removed from one went unnoticed. The shared
+// observer also observes every shadow root that holds, or may come to hold, a
+// watched element, and the subtree walks below enter open shadow roots.
+//
+// Which roots: the ones a watched element sits in when it is registered, the
+// ones a moved element lands in, the open ones inside inserted subtrees, and —
+// for an element waiting to mount in a detached tree, which may later be
+// inserted into any shadow root — every open shadow root in the document. A
+// closed shadow root is found only from inside, through `getRootNode()`; once
+// found, walks reach it from its host too (`shadowRootOf`).
+
+const OBSERVE_OPTIONS: MutationObserverInit = { childList: true, subtree: true };
+
+// Shadow roots the current observer watches. `disconnect()` drops every
+// registration at once, so the set is replaced then, never iterated.
+let observedShadowRoots = new WeakSet<Node>();
+// Set once any shadow root is found. Until then containment checks skip the
+// shadow-including path.
+let shadowDomSeen = false;
+// True while every open shadow root under the body is observed: set by a
+// document scan, cleared when an inserted element goes unwalked.
+let shadowRootsCurrent = false;
+// Whether the last `watchedInside()` walk entered a shadow root, or could not
+// tell. The probe observes only the body.
+let walkCrossedShadow = false;
+
+/** `node` is a shadow root, from any realm. A plain fragment has no `host`. */
+function isShadowRoot(node: Node): node is ShadowRoot {
+  return node.nodeType === 11 && !!(node as ShadowRoot).host;
+}
+
+// Every shadow root found so far, by host. A closed root is invisible from its
+// host (`host.shadowRoot` is null), so a walk of a removed or inserted host
+// skipped it: removing the host of a closed root holding a watched element ran
+// none of its unmount hooks. A root once found from inside stays reachable
+// from its host here. Weak, and kept across observer restarts: it is knowledge
+// of the DOM, not an observer registration.
+const shadowRootsByHost = new WeakMap<Element, ShadowRoot>();
+
+/** `el`'s shadow root: an open one, or a closed one found earlier from inside. */
+function shadowRootOf(el: Element): ShadowRoot | null {
+  return el.shadowRoot ?? shadowRootsByHost.get(el) ?? null;
+}
+
+function observeShadowRoot(root: ShadowRoot): void {
+  shadowDomSeen = true;
+  shadowRootsByHost.set(root.host, root);
+  if (!sharedObserver || observedShadowRoots.has(root)) return;
+  sharedObserver.observe(root, OBSERVE_OPTIONS);
+  observedShadowRoots.add(root);
+}
+
+/** Observes every shadow root `node` is nested in, and returns the outermost root: the document when connected. */
+function observeRootsOf(node: Node): Node {
+  let root = node.getRootNode();
+  while (isShadowRoot(root)) {
+    observeShadowRoot(root);
+    root = root.host.getRootNode();
+  }
+  return root;
+}
+
+/** Observes every open shadow root under the body, nested ones included. */
+function scanShadowRoots(): void {
+  shadowRootsCurrent = true;
+  const body = observedRoot as Element;
+  const scopes: (Element | ShadowRoot)[] = [];
+  const bodyShadow = shadowRootOf(body);
+  if (bodyShadow) scopes.push(bodyShadow);
+  for (let scope: Element | ShadowRoot | undefined = body; scope; scope = scopes.pop()) {
+    if (scope !== body) observeShadowRoot(scope as ShadowRoot);
+    for (let n = scope.firstElementChild; n; n = nextElementInside(n, scope)) {
+      const shadow = shadowRootOf(n);
+      if (shadow) scopes.push(shadow);
+    }
+  }
+}
+
+/**
+ * `node` is `root` or inside it, a node in a shadow tree counting as inside its
+ * host: `Node.contains()` stops at shadow boundaries.
+ */
+function containsComposed(root: Node, node: Node): boolean {
+  if (root.contains(node)) return true;
+  if (!shadowDomSeen) return false;
+  for (let top = node.getRootNode(); isShadowRoot(top); top = top.host.getRootNode()) {
+    if (root.contains(top.host)) return true;
+  }
+  return false;
+}
+
+/** The element after `node` in a pre-order walk of `root`'s descendants (a shadow root's included). */
+function nextElementInside(node: Element, root: Node): Element | null {
   const child = node.firstElementChild;
   if (child) return child;
   let cur: Element | null = node;
@@ -212,20 +305,47 @@ function nextElementInside(node: Element, root: Element): Element | null {
  * the subtree turns out larger, so the work per root is bounded by the smaller
  * of the two. Copying and scanning the whole set for every visited root made a
  * bulk move or removal cost O(records × watched elements).
+ *
+ * The walk enters open shadow roots, and with `observe` (an inserted, connected
+ * subtree) observes them. A walk cut short by the scan leaves the shadow roots
+ * it did not reach unobserved, so the document's are no longer all known.
  */
-function watchedInside(root: Element, watched: Set<Element>, order: WeakMap<Element, number>): readonly Element[] {
+function watchedInside(
+  root: Element,
+  watched: Set<Element>,
+  order: WeakMap<Element, number>,
+  observe: boolean,
+): readonly Element[] {
   let found: Element[] | null = null;
   let budget = watched.size;
-  for (let node = root.firstElementChild; node; node = nextElementInside(node, root)) {
-    if (budget-- === 0) {
-      // A set scan already yields registration order.
-      found = null;
-      for (const el of watched) {
-        if (el !== root && root.contains(el)) (found ??= []).push(el);
+  walkCrossedShadow = false;
+  // Shadow roots met on the way, walked after the tree hosting them; their
+  // order does not matter, since the matches are sorted below.
+  const shadows: ShadowRoot[] = [];
+  const rootShadow = shadowRootOf(root);
+  if (rootShadow) shadows.push(rootShadow);
+  let scope: Element | ShadowRoot = root;
+  for (;;) {
+    for (let node = scope.firstElementChild; node; node = nextElementInside(node, scope)) {
+      if (budget-- === 0) {
+        // A set scan already yields registration order.
+        found = null;
+        for (const el of watched) {
+          if (el !== root && containsComposed(root, el)) (found ??= []).push(el);
+        }
+        walkCrossedShadow = shadowDomSeen;
+        if (observe) shadowRootsCurrent = false;
+        return found ?? NO_ELEMENTS;
       }
-      return found ?? NO_ELEMENTS;
+      if (watched.has(node)) (found ??= []).push(node);
+      const shadow = shadowRootOf(node);
+      if (shadow) shadows.push(shadow);
     }
-    if (watched.has(node)) (found ??= []).push(node);
+    const next = shadows.pop();
+    if (!next) break;
+    walkCrossedShadow = true;
+    if (observe) observeShadowRoot(next);
+    scope = next;
   }
   if (found && found.length > 1) found.sort((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
   return found ?? NO_ELEMENTS;
@@ -288,8 +408,12 @@ function callbackInserted(root: Element): boolean {
 }
 
 function visitAddedNode(node: Node): void {
-  if (watchedMountElements.size === 0) return;
   if (node.nodeType !== 1 /* ELEMENT_NODE */) return;
+  if (watchedMountElements.size === 0) {
+    // Not walked, so a shadow root inside it goes unobserved.
+    shadowRootsCurrent = false;
+    return;
+  }
   const el = node as Element;
   // An added subtree that left the document again before the observer ran
   // mounts nothing: everything still inside it is disconnected with it.
@@ -297,10 +421,14 @@ function visitAddedNode(node: Node): void {
   // The callback may detach its own element, and the subtree with it: the
   // descendants mount when it is inserted again.
   if (watchedMountElements.has(el) && fireMount(el) && !el.isConnected) return;
-  // A leaf insertion can't contain any watched element.
-  if (!el.firstElementChild || walkedAdded.has(el)) return;
+  // A leaf insertion can't contain any watched element, unless it hosts a
+  // shadow root.
+  if ((!el.firstElementChild && !shadowRootOf(el)) || walkedAdded.has(el)) return;
   walkedAdded.add(el);
-  const matches = watchedInside(el, watchedMountElements, mountOrder);
+  const matches = watchedInside(el, watchedMountElements, mountOrder, true);
+  // The probe sees only the body; changes a callback makes in a shadow root
+  // this subtree holds are answered conservatively, like a subtree outside it.
+  const crossed = walkCrossedShadow;
   // The walk saw everything callbacks did before it; record what comes after.
   if (matches.length > 0) startProbe();
   for (let i = 0; i < matches.length; i++) {
@@ -308,19 +436,19 @@ function visitAddedNode(node: Node): void {
     // A match an earlier callback detached, or moved elsewhere in the
     // document, is left to the record of that move: it mounts in its new
     // place, after the ancestors it now has.
-    if (!match.isConnected || !el.contains(match) || !fireMount(match)) continue;
+    if (!match.isConnected || !containsComposed(el, match) || !fireMount(match)) continue;
     // The walk stays exact until a callback inserts into this subtree, which
     // most callbacks never do. One that did may have moved in watched elements
     // the walk never saw. Finish as a scan of the set: in registration order,
     // among elements registered when the scan began, checking containment as
     // each comes up. No copy: fireMount() only deletes the entry the loop is
     // on, and nothing registers a mount watcher synchronously.
-    if (!callbackInserted(el)) continue;
+    if (!callbackInserted(el) && !crossed) continue;
     const after = mountOrder.get(match) ?? 0;
     const last = watchSeq;
     for (const watched of watchedMountElements) {
       const seq = mountOrder.get(watched) ?? 0;
-      if (seq > after && seq <= last && watched !== el && watched.isConnected && el.contains(watched)) {
+      if (seq > after && seq <= last && watched !== el && watched.isConnected && containsComposed(el, watched)) {
         fireMount(watched);
       }
     }
@@ -334,12 +462,17 @@ function visitRemovedNode(node: Node): void {
   const el = node as Element;
   // A removed subtree that is connected again by the time the observer runs
   // was moved, not unmounted, and so was everything still inside it. Skipping
-  // it keeps a keyed reorder from visiting watchers once per moved row.
-  if (el.isConnected) return;
+  // it keeps a keyed reorder from visiting watchers once per moved row. It may
+  // have moved into a shadow root not yet observed, where its removal would
+  // otherwise go unseen.
+  if (el.isConnected) {
+    observeRootsOf(el);
+    return;
+  }
   if (watchedUnmountElements.has(el)) fireUnmount(el);
-  if (el.firstElementChild && !walkedRemoved.has(el)) {
+  if ((el.firstElementChild || shadowRootOf(el)) && !walkedRemoved.has(el)) {
     walkedRemoved.add(el);
-    for (const watched of watchedInside(el, watchedUnmountElements, unmountOrder)) {
+    for (const watched of watchedInside(el, watchedUnmountElements, unmountOrder, false)) {
       fireUnmount(watched);
     }
   }
@@ -395,7 +528,7 @@ function ensureObserver(): void {
     maybeDisconnectObserver();
   });
   observedRoot = document.body;
-  sharedObserver.observe(observedRoot, { childList: true, subtree: true });
+  sharedObserver.observe(observedRoot, OBSERVE_OPTIONS);
 }
 
 function maybeDisconnectObserver(): void {
@@ -404,6 +537,9 @@ function maybeDisconnectObserver(): void {
     sharedObserver.disconnect();
     sharedObserver = null;
     mutationCounter = 0;
+    // `disconnect()` dropped the shadow roots too.
+    observedShadowRoots = new WeakSet();
+    shadowRootsCurrent = false;
   }
 }
 
@@ -417,6 +553,13 @@ function registerMountWatcher(element: Element, cb: ConnectCb): () => void {
   list.push(cb);
   watchedMountElements.add(element);
   ensureObserver();
+  // The element waits in a detached tree, possibly inside a detached host's
+  // shadow root. Wherever that tree is inserted later — any shadow root in the
+  // document included — must be observed. One scan serves every registration
+  // until an insertion goes unwalked.
+  if (sharedObserver && observeRootsOf(element).nodeType !== 9 /* DOCUMENT_NODE */ && !shadowRootsCurrent) {
+    scanShadowRoots();
+  }
   return () => {
     const cbs = mountWatchers.get(element);
     if (cbs) {
@@ -441,6 +584,9 @@ function registerUnmountWatcher(element: Element, cb: DisconnectCb): () => void 
   list.push(cb);
   watchedUnmountElements.add(element);
   ensureObserver();
+  // The element is connected: observe the shadow roots it sits in, so its
+  // removal from one is seen.
+  if (sharedObserver) observeRootsOf(element);
   return () => {
     const cbs = unmountWatchers.get(element);
     if (cbs) {

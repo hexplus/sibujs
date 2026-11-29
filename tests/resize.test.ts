@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resize } from "../src/browser/resize";
+import { signal } from "../src/core/signals/signal";
 
 describe("resize", () => {
   let observerCallback: ResizeObserverCallback;
@@ -55,6 +56,38 @@ describe("resize", () => {
     const { width, height } = resize(() => null);
     expect(width()).toBe(0);
     expect(height()).toBe(0);
+  });
+
+  it("resets to 0 × 0 when the target becomes null, and measures again when it returns", () => {
+    const el = document.createElement("div");
+    const [target, setTarget] = signal<HTMLElement | null>(el);
+    const { width, height, dispose } = resize(target);
+    observerCallback([{ contentRect: { width: 300, height: 200 } } as ResizeObserverEntry], {} as ResizeObserver);
+    expect([width(), height()]).toEqual([300, 200]);
+
+    setTarget(null);
+    expect(disconnected).toBe(true);
+    expect([width(), height()]).toEqual([0, 0]);
+
+    setTarget(el);
+    expect(observedElements).toContain(el);
+    observerCallback([{ contentRect: { width: 120, height: 80 } } as ResizeObserverEntry], {} as ResizeObserver);
+    expect([width(), height()]).toEqual([120, 80]);
+    dispose();
+  });
+
+  it("resets when a ref target is cleared", () => {
+    const ref = { current: document.createElement("div") as HTMLElement | null };
+    const [tick, setTick] = signal(0);
+    const { width, dispose } = resize(() => {
+      tick();
+      return ref.current;
+    });
+    observerCallback([{ contentRect: { width: 50, height: 50 } } as ResizeObserverEntry], {} as ResizeObserver);
+    ref.current = null;
+    setTick(1);
+    expect(width()).toBe(0);
+    dispose();
   });
 
   it("cleans up on dispose", () => {

@@ -56,7 +56,11 @@ export interface ResourceOptions<T> {
   initialValue?: T;
   /** Retry options for failed fetches */
   retry?: RetryOptions;
-  /** Whether to fetch immediately on creation. Default: true */
+  /**
+   * Whether to fetch immediately on creation. Default: true. With a source,
+   * `false` skips only the fetch for the source's first value; each later
+   * change of the source fetches, and `refetch()` always does.
+   */
   immediate?: boolean;
   /** Called when a fetch starts */
   onStart?: () => void;
@@ -268,8 +272,11 @@ export function resource<T, S = void>(
   if (source) {
     // Auto-refetch when source changes. Runs on the server too (`server`), so
     // a server render fetches and awaits the first value. A transferred value
-    // stands in for the first fetch.
-    let skipFirst = hydrated;
+    // stands in for the first fetch, and `immediate: false` skips it — the
+    // source is still read, so its later changes fetch. That option used to be
+    // read only without a source, so a source-driven resource always fetched
+    // on creation.
+    let skipFirst = hydrated || options.immediate === false;
     effectCleanup = effect(
       () => {
         const sourceValue = (source as () => S)();

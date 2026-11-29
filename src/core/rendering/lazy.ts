@@ -572,8 +572,12 @@ export function Suspense({ nodes, fallback }: SuspenseProps): HTMLDivElement {
       const errorObj = err instanceof Error ? err : new Error(String(err));
       // No content and no error view: the readiness is released, nothing
       // joins an enter for it. The fallback stays; the error goes to the
-      // nearest boundary.
+      // nearest boundary. A streaming render stops waiting for this boundary
+      // too, as when the insertion fails: nothing is pending any more, and an
+      // ErrorBoundary that handles the error used to leave the stream open
+      // until its timeout.
       ready.cancel();
+      boundary?.done();
       dispatchPropagate(container, errorObj);
       return;
     }

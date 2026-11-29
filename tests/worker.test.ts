@@ -142,6 +142,54 @@ describe("worker", () => {
     expect(revokedUrls).toContain(createdUrls[0]);
   });
 
+  it("stays loading until every post has been answered", () => {
+    const w = worker(() => {});
+    w.post("a");
+    w.post("b");
+    instances[0].emitMessage("reply a");
+    // B is still running: A's reply is the latest result, not the end.
+    expect(w.result()).toBe("reply a");
+    expect(w.loading()).toBe(true);
+    instances[0].emitMessage("reply b");
+    expect(w.result()).toBe("reply b");
+    expect(w.loading()).toBe(false);
+  });
+
+  it("stays loading until every post has been answered when replies arrive out of order", () => {
+    const w = worker(() => {});
+    w.post(1);
+    w.post(2);
+    w.post(3);
+    instances[0].emitMessage("third");
+    instances[0].emitMessage("first");
+    expect(w.loading()).toBe(true);
+    instances[0].emitMessage("second");
+    expect(w.loading()).toBe(false);
+    expect(w.result()).toBe("second");
+  });
+
+  it("does not count a post that failed to clone, nor an extra reply", () => {
+    const w = worker(() => {});
+    w.post(1);
+    w.post(uncloneable as unknown as number);
+    instances[0].emitMessage("one");
+    expect(w.loading()).toBe(false);
+    // An unsolicited reply never leaves the count negative.
+    instances[0].emitMessage("extra");
+    w.post(2);
+    expect(w.loading()).toBe(true);
+    instances[0].emitMessage("two");
+    expect(w.loading()).toBe(false);
+  });
+
+  it("forgets outstanding posts on terminate", () => {
+    const w = worker(() => {});
+    w.post(1);
+    w.post(2);
+    w.terminate();
+    expect(w.loading()).toBe(false);
+  });
+
   it("handles an error event by setting error and terminating", () => {
     const w = worker(() => {});
     w.post(1);
@@ -317,6 +365,16 @@ describe("workerFn", () => {
 // ---------------------------------------------------------------------------
 // createWorkerPool
 // ---------------------------------------------------------------------------
+/** A pool, and the message its workers' script posts once it has run. */
+function poolWithReadyToken(size: number) {
+  const blobSpy = vi.spyOn(globalThis, "Blob");
+  const pool = createWorkerPool<number, number>(() => {}, size);
+  const source = (blobSpy.mock.calls[0][0] as string[])[0];
+  const ready = JSON.parse(/self\.postMessage\(("[^"]+")\);$/.exec(source)![1]) as string;
+  blobSpy.mockRestore();
+  return { pool, ready };
+}
+
 describe("createWorkerPool", () => {
   it("creates poolSize workers", () => {
     createWorkerPool(() => {}, 3);
@@ -364,6 +422,68 @@ describe("createWorkerPool", () => {
     await expect(p).rejects.toThrow("pool-error");
   });
 
+  it("rejects a later task when every worker failed to start before the first execute()", async () => {
+    const pool = createWorkerPool<number, number>(() => {}, 2);
+    // A script that does not parse fails each worker before any task.
+    instances[0].emitError("SyntaxError: unexpected token");
+    instances[1].emitError("SyntaxError: unexpected token");
+    await expect(pool.execute(1)).rejects.toThrow("SyntaxError");
+    expect(instances.every((w) => w.posted.length === 0)).toBe(true);
+    expect(instances.every((w) => w.terminated)).toBe(true);
+  });
+
+  it("sends tasks only to the workers that started", async () => {
+    const pool = createWorkerPool<number, number>(() => {}, 2);
+    instances[0].emitError("load failed");
+    const p1 = pool.execute(1);
+    const p2 = pool.execute(2);
+    expect(instances[0].posted).toEqual([]);
+    expect(instances[1].posted).toEqual([1]);
+    instances[1].emitMessage(10);
+    await expect(p1).resolves.toBe(10);
+    expect(instances[1].posted).toEqual([1, 2]);
+    instances[1].emitMessage(20);
+    await expect(p2).resolves.toBe(20);
+  });
+
+  it("moves the tasks of a worker that fails to start to the others", async () => {
+    const pool = createWorkerPool<number, number>(() => {}, 2);
+    const p1 = pool.execute(1); // worker 0, posted before its script ran
+    const p2 = pool.execute(2); // worker 1
+    const p3 = pool.execute(3); // queued on worker 0
+    instances[0].emitError("load failed");
+    // Worker 1 takes both, one at a time.
+    instances[1].emitMessage(20);
+    await expect(p2).resolves.toBe(20);
+    instances[1].emitMessage(10);
+    await expect(p1).resolves.toBe(10);
+    instances[1].emitMessage(30);
+    await expect(p3).resolves.toBe(30);
+    expect(instances[1].posted).toEqual([2, 1, 3]);
+  });
+
+  it("treats an error after the worker started as the running task's failure", async () => {
+    const { pool, ready } = poolWithReadyToken(1);
+    instances[0].emitMessage(ready);
+    const p1 = pool.execute(1);
+    const p2 = pool.execute(2);
+    instances[0].emitError("task threw");
+    await expect(p1).rejects.toThrow("task threw");
+    // The worker stays in the pool and runs the next task.
+    expect(instances[0].terminated).toBe(false);
+    expect(instances[0].posted).toEqual([1, 2]);
+    instances[0].emitMessage(20);
+    await expect(p2).resolves.toBe(20);
+  });
+
+  it("does not hand the ready message to a task", async () => {
+    const { pool, ready } = poolWithReadyToken(1);
+    const p = pool.execute(1);
+    instances[0].emitMessage(ready);
+    instances[0].emitMessage(10);
+    await expect(p).resolves.toBe(10);
+  });
+
   it("rejects a task that cannot be cloned and advances the slot's queue", async () => {
     const pool = createWorkerPool<unknown, string>(() => {}, 1);
     const invalid = pool.execute(uncloneable);
@@ -391,6 +511,22 @@ describe("createWorkerPool", () => {
 
     instances[0].emitMessage("last");
     await expect(last).resolves.toBe("last");
+  });
+
+  it("keeps the shared blob URL until every worker has started or failed", async () => {
+    // Workers load in parallel: the first one's ready message or startup error
+    // says nothing about whether the others have loaded the URL yet.
+    const { ready } = poolWithReadyToken(3);
+    const url = createdUrls[0];
+    instances[0].emitMessage(ready);
+    instances[1].emitError("load failed");
+    expect(revokedUrls).not.toContain(url);
+    instances[2].emitMessage(ready);
+    expect(revokedUrls.filter((u) => u === url)).toHaveLength(1);
+    // Later errors and replies revoke nothing more.
+    instances[0].emitError("task threw");
+    instances[2].emitMessage("reply");
+    expect(revokedUrls.filter((u) => u === url)).toHaveLength(1);
   });
 
   it("revokes the shared blob URL only once across workers", async () => {

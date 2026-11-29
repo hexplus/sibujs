@@ -31,6 +31,7 @@
 
 import { DEV } from "../core/dev";
 import { type AdoptScope, type AdoptSink, inAdoptScope, inScope } from "../core/rendering/adoptScope";
+import { dispose, withDisposerRollback } from "../core/rendering/dispose";
 import { beginHydration, inHydration } from "../core/rendering/hydrationHooks";
 import { resolveAttributeValue } from "../utils/sanitize";
 import { describeNodePath } from "./ssrAsync";
@@ -231,6 +232,17 @@ function isDirty(el: Element): boolean {
   return false;
 }
 
+/** An attribute of a server element before its claim, with the value it had. */
+type SavedAttribute = [Attr, string];
+/** A form control and its live state: checked, value, or selected options. */
+type SavedControl = [Element, boolean | string | HTMLOptionElement[]];
+type AddedListener = [
+  Element,
+  string,
+  EventListenerOrEventListenerObject,
+  boolean | AddEventListenerOptions | undefined,
+];
+
 class AdoptSession implements AdoptSink {
   readonly byId = new Map<string, Element>();
   readonly server = new WeakSet<Node>();
@@ -255,6 +267,20 @@ class AdoptSession implements AdoptSink {
   readonly checks = new Map<HTMLInputElement, boolean>();
   /** Form controls whose state differed from their markup when the session started: the user's. */
   readonly dirty = new Set<Element>();
+  /**
+   * What a failed session puts back (see `rollback`): the child list of every
+   * server node that had children when the session started, each claimed
+   * element's attributes as they were before its claim (the `Attr` nodes
+   * themselves, so no name is re-validated, with their values), the original
+   * data of each server text node split apart, and every form control's live
+   * state.
+   */
+  private readonly childLists = new Map<Node, Node[]>();
+  private readonly attributes = new Map<Element, SavedAttribute[]>();
+  private readonly texts = new Map<Text, string>();
+  private readonly controls: SavedControl[] = [];
+  /** Listeners the client added to claimed elements during the session. */
+  readonly listeners: AddedListener[] = [];
   created = 0;
   removed = 0;
   /** AdoptSink: numbering and claiming are on for the length of the session. */
@@ -268,12 +294,14 @@ class AdoptSession implements AdoptSink {
     readonly options: AdoptOptions,
   ) {
     const walk = (node: Node) => {
+      if (node.firstChild) this.childLists.set(node, Array.from(node.childNodes));
       for (let child = node.firstChild; child; child = child.nextSibling) {
         this.server.add(child);
         if (child.nodeType === 1) {
           const id = (child as Element).getAttribute(ADOPT_ID_ATTR);
           if (id !== null && !this.byId.has(id)) this.byId.set(id, child as Element);
           const tag = (child as Element).localName;
+          if (tag === "select" || tag === "input" || tag === "textarea") this.recordControl(child as Element);
           if ((tag === "select" || tag === "input" || tag === "textarea") && isDirty(child as Element)) {
             this.dirty.add(child as Element);
             if (tag === "select") {
@@ -353,7 +381,26 @@ class AdoptSession implements AdoptSink {
     return null;
   }
 
+  /** Record a form control's live state, for `rollback`. */
+  private recordControl(el: Element): void {
+    if (el.localName === "select") {
+      this.controls.push([el, selectedOptions(el as HTMLSelectElement)]);
+      return;
+    }
+    const input = el as HTMLInputElement;
+    if (el.localName === "input" && (input.type === "checkbox" || input.type === "radio")) {
+      this.controls.push([el, input.checked]);
+    } else if (input.type !== "file") {
+      // A file input's value cannot be set, and the client cannot change it.
+      this.controls.push([el, input.value]);
+    }
+  }
+
   private claim(el: Element): void {
+    this.attributes.set(
+      el,
+      Array.from(el.attributes, (attr) => [attr, attr.value]),
+    );
     el.removeAttribute(ADOPT_ID_ATTR);
     const keep = STICKY[el.localName] ?? [];
     const sticky = new Set<string>();
@@ -442,6 +489,17 @@ class AdoptSession implements AdoptSink {
         note(name);
         return removeAttribute.call(this, name);
       };
+      // Listeners are not disposers: a failed session removes the ones the
+      // client added to this server element itself (see `rollback`).
+      own.addEventListener = function (
+        this: Element,
+        type: string,
+        listener: EventListenerOrEventListenerObject | null,
+        options?: boolean | AddEventListenerOptions,
+      ) {
+        if (listener) session.listeners.push([this, type, listener, options]);
+        return EventTarget.prototype.addEventListener.call(this, type, listener, options);
+      };
       // An option's or optgroup's `disabled` is written through the IDL
       // property (see `BOOLEAN_IDL_ATTRS`), which reflects to the attribute
       // without passing `setAttribute`: note that write as well, or the sticky
@@ -512,6 +570,7 @@ class AdoptSession implements AdoptSink {
         const clientText = (child as Text).data;
         if (clientText !== "" && serverText.data !== clientText && serverText.data.startsWith(clientText)) {
           // The parser merged adjacent text nodes; split the server's back apart.
+          if (!this.texts.has(serverText)) this.texts.set(serverText, serverText.data);
           serverText.data = serverText.data.slice(clientText.length);
           nativeInsert(parent, child, serverText);
           return child;
@@ -604,11 +663,69 @@ class AdoptSession implements AdoptSink {
         "getAttribute",
         "setAttribute",
         "removeAttribute",
+        "addEventListener",
         "value",
         "checked",
         "disabled",
       ]) {
         if (Object.hasOwn(own, key)) delete own[key];
+      }
+    }
+  }
+
+  /**
+   * Undo what the session did to the server markup, for a hydration that
+   * failed: the instance overrides, every claimed element's attributes (the
+   * adoption ids included, so a retry can adopt again), split text, the server
+   * nodes' places — client nodes are removed, replaced or moved server nodes go
+   * back — the form controls' live state, and the listeners the client added to
+   * claimed elements. Unchanged attributes and nodes already in place are left
+   * alone, so nothing reloads.
+   *
+   * Taken from what the session recorded, not from a log of the client's
+   * writes: those reach the claimed elements through any DOM API.
+   */
+  rollback(): void {
+    this.restore();
+    for (const [el, type, listener, options] of this.listeners) el.removeEventListener(type, listener, options);
+    this.listeners.length = 0;
+    for (const [el, saved] of this.attributes) {
+      const keep = new Set<Attr>();
+      for (const [attr] of saved) keep.add(attr);
+      for (const attr of Array.from(el.attributes)) if (!keep.has(attr)) el.removeAttributeNode(attr);
+      for (const [attr, value] of saved) {
+        if (attr.value !== value) attr.value = value;
+        if (attr.ownerElement !== el) el.setAttributeNode(attr);
+      }
+    }
+    for (const [text, data] of this.texts) if (text.data !== data) text.data = data;
+    for (const [parent, saved] of this.childLists) {
+      const keep = new Set(saved);
+      for (let child = parent.firstChild; child; ) {
+        const next = child.nextSibling;
+        if (!keep.has(child)) parent.removeChild(child);
+        child = next;
+      }
+      let cur = parent.firstChild;
+      for (const node of saved) {
+        if (node === cur) cur = cur.nextSibling;
+        else nativeInsert(parent, node, cur);
+      }
+    }
+    // A claimed element the server rendered empty holds only client nodes.
+    for (const el of this.claimed.keys()) {
+      if (!this.childLists.has(el)) while (el.firstChild) el.removeChild(el.firstChild);
+    }
+    // Unchecked first: checking a radio last unchecks the rest of its group.
+    for (const [el, state] of this.controls) {
+      if (state === false && (el as HTMLInputElement).checked) (el as HTMLInputElement).checked = false;
+    }
+    for (const [el, state] of this.controls) {
+      if (Array.isArray(state)) restoreSelection(el as HTMLSelectElement, state);
+      else if (state === true) {
+        if (!(el as HTMLInputElement).checked) (el as HTMLInputElement).checked = true;
+      } else if (typeof state === "string" && (el as HTMLInputElement).value !== state) {
+        (el as HTMLInputElement).value = state;
       }
     }
   }
@@ -807,8 +924,11 @@ export async function hydrateAdopt(
   session.h = hydration;
   const rootScope: AdoptScope = { p: "", n: 0, s: session };
   let replacedRoot = false;
+  let tree: Node | null = null;
   try {
-    const tree = inHydration(hydration, () => inScope(rootScope, component));
+    // A render transaction: a component that throws releases the bindings and
+    // listeners it attached, on claimed server elements as on fresh ones.
+    tree = inHydration(hydration, () => inScope(rootScope, () => withDisposerRollback(component)));
     // The root: in place when it was claimed; otherwise placed at the start.
     if (tree.parentNode !== container) {
       if (tree.nodeType === 1 && !session.claimed.has(tree as Element)) {
@@ -820,7 +940,8 @@ export async function hydrateAdopt(
           );
         }
       }
-      inScope(rootScope, () => session.place(container, tree));
+      const built = tree;
+      inScope(rootScope, () => session.place(container, built));
     }
 
     // Deferred first renders run in microtasks; lazy chunks and route loads
@@ -848,6 +969,19 @@ export async function hydrateAdopt(
       });
     }
     session.finish();
+  } catch (err) {
+    // A failed hydration leaves the server markup as it found it: claims had
+    // already stripped attributes and adoption ids and swapped nodes, so the
+    // page was left half-adopted and a retry could no longer adopt. A tree that
+    // was built (a later step threw, such as an `onMismatch` callback) is
+    // released first.
+    session.restore();
+    if (tree) {
+      dispose(tree);
+      for (const child of Array.from(container.childNodes)) dispose(child);
+    }
+    session.rollback();
+    throw err;
   } finally {
     // A build that threw must not leave instance overrides behind, nor its
     // session open.

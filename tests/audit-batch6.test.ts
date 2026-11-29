@@ -366,10 +366,19 @@ describe("pointerLock request promise", () => {
     await expect(result).rejects.toBe(failure);
   });
 
-  it("normalizes a legacy void-returning implementation", async () => {
+  it("answers a legacy void-returning implementation from its pointerlockchange", async () => {
+    // The event-based API reports the grant later; resolving the undefined
+    // return at once announced a lock the browser could still refuse.
     const el = { requestPointerLock: vi.fn(() => undefined) } as unknown as Element;
-    await expect(pointerLock().request(el)).resolves.toBeUndefined();
+    const request = pointerLock().request(el);
     expect(el.requestPointerLock).toHaveBeenCalled();
+    Object.defineProperty(document, "pointerLockElement", { configurable: true, get: () => el });
+    try {
+      document.dispatchEvent(new Event("pointerlockchange"));
+      await expect(request).resolves.toBeUndefined();
+    } finally {
+      delete (document as unknown as Record<string, unknown>).pointerLockElement;
+    }
   });
 
   it("resolves without doing anything when the element does not support pointer lock", async () => {

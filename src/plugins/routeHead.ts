@@ -384,14 +384,23 @@ function tagToHTML(t: ResolvedHeadTag): string {
 }
 
 /**
- * The head a committed route contributes to a server render: its title (when
- * it resolves one) and each tag as HTML keyed for deduplication.
+ * The head a committed route contributes to a server render: its title (`null`
+ * when a declared title resolves to nothing, which clears an earlier layer's;
+ * `undefined` when none is declared) and each tag as HTML keyed for
+ * deduplication.
  * @internal
  */
 export function serverHeadLayer(route: RouteContext, defaults: RouterHeadOptions | undefined): ServerHeadLayer {
   const head = resolveRouteHead(route, defaults);
+  // A title that resolves to nothing is `null` — "clear it" — when the defaults
+  // or the matched routes declare one (an explicit `null`, or a getter with
+  // nothing to say), and `undefined` — "not this layer's" — when none does.
+  // Turning every `null` into `undefined` let a cleared title fall back to an
+  // earlier layer's in the rendered page.
+  const declared =
+    defaults?.title !== undefined || route.matched.some((r) => (r as { head?: RouteHead }).head?.title !== undefined);
   return {
-    title: head.title ?? undefined,
+    title: head.title ?? (declared ? null : undefined),
     tags: head.tags.map((t) => ({ key: t.key, html: tagToHTML(t) })).filter((t) => t.html !== ""),
   };
 }

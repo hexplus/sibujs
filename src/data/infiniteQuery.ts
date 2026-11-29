@@ -32,7 +32,8 @@ export interface InfiniteQueryOptions<TData, TPageParam = number> {
    *
    * A function is reactive: while it returns `false` the query stays idle, and
    * each time it turns `true` the query loads from `initialPageParam`, as a key
-   * change does.
+   * change does. A key change while disabled still clears the pages and
+   * restarts pagination at once; only the fetch waits until it turns `true`.
    */
   enabled?: boolean | (() => boolean);
   /** Retry options */
@@ -204,8 +205,16 @@ export function infiniteQuery<TData, TPageParam = number>(
     return promise;
   }
 
+  // The key the pages belong to, for telling a key change from an `enabled`
+  // flip. `hasKey` is false until the first run.
+  let currentKey: string | undefined;
+  let hasKey = false;
+
   const effectCleanup = effect(() => {
-    resolveKey();
+    const nextKey = resolveKey();
+    const keyChanged = hasKey && nextKey !== currentKey;
+    currentKey = nextKey;
+    hasKey = true;
     if (isEnabled()) {
       abortController?.abort();
       batch(() => {
@@ -214,6 +223,26 @@ export function infiniteQuery<TData, TPageParam = number>(
         setPrevPageParam(undefined);
       });
       fetchPage(initialPageParam, "initial");
+    } else if (keyChanged) {
+      // Disabled, but the key changed: the pages, the params and the error
+      // describe the previous key, so they go now — only the fetch waits for
+      // `enabled`. Skipping this left the previous key's pages in `pages()`. A
+      // fetch still running for that key is abandoned (aborted, and its run
+      // invalidated in case the fetcher ignores the signal), so it cannot
+      // append its page or keep the fetching flags raised.
+      runId++;
+      abortController?.abort();
+      abortController = null;
+      inFlight = null;
+      batch(() => {
+        setPages([]);
+        setNextPageParam(initialPageParam);
+        setPrevPageParam(undefined);
+        setError(undefined);
+        setIsFetching(false);
+        setIsFetchingNext(false);
+        setIsFetchingPrev(false);
+      });
     }
   });
 

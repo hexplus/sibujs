@@ -134,13 +134,24 @@ function createChannel() {
     },
     /** Called on cancel, so a renderer waiting for a boundary stops at once. */
     onCancel: null as (() => void) | null,
+    /**
+     * Stops the channel: the renderer's pending `push()` returns, and so does
+     * a `take()` waiting for a chunk, as done. Leaving that `take()` waiting
+     * (for a Suspense boundary, say) kept the reader's pull pending, holding
+     * the channel for as long as the stream was kept alive.
+     */
     cancel(): void {
       cancelled = true;
+      chunks.length = 0;
       taken?.();
+      taken = null;
+      arrived?.();
+      arrived = null;
       this.onCancel?.();
     },
     async take(): Promise<{ value?: string; done: boolean }> {
       for (;;) {
+        if (cancelled) return { done: true };
         if (chunks.length > 0) {
           const value = chunks.shift() as string;
           const release = taken;
@@ -403,6 +414,8 @@ export function streamPage(input: () => Node, options: StreamRenderOptions = {})
   return new ReadableStream<string>({
     async pull(controller) {
       const { value, done } = await channel.take();
+      // A cancelled stream is already closed: the controller takes nothing more.
+      if (channel.cancelled) return;
       if (done) controller.close();
       else controller.enqueue(value as string);
     },
