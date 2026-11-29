@@ -124,6 +124,31 @@ describe("streaming: unclaimed errors after the shell", () => {
     expect(chunks[0]).toContain("shell text");
   });
 
+  it("finishes at once when an ErrorBoundary handles a Suspense whose nodes() throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const App = () =>
+      section([
+        p("shell text"),
+        ErrorBoundary({ fallback: (err: Error) => p({ class: "recovered" }, `recovered: ${err.message}`) }, () =>
+          div([
+            Suspense({
+              nodes: () => {
+                throw new Error("nodes failed");
+              },
+              fallback: () => p("loading part"),
+            }),
+          ]),
+        ),
+      ]);
+    const started = Date.now();
+    // The stream used to stay open until this deadline, waiting for a
+    // boundary with nothing pending.
+    const { chunks, error } = await readAll(renderToReadableStream(App, { document: false, timeout: 5_000 }));
+    expect(error).toBeNull();
+    expect(chunks.join("")).toContain("shell text");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
   it("fails the stream for an error raised while the consumer pauses between chunks", async () => {
     const chunk = deferred<{ default: () => Element }>();
     const slow = deferred<{ default: () => Element }>();

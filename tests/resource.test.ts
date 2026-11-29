@@ -248,6 +248,40 @@ describe("resource", () => {
       expect(seenPrev[1]).toBe(10);
       r.dispose();
     });
+
+    it("skips only the first fetch with immediate: false, and fetches on later source changes", async () => {
+      const [id, setId] = signal(1);
+      const fetcher = vi.fn(async (currentId: number) => `data-${currentId}`);
+      const r = resource(id, fetcher, { immediate: false, initialValue: "none" });
+
+      expect(r.loading()).toBe(false);
+      await tick();
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(r.data()).toBe("none");
+
+      setId(2);
+      await tick();
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(fetcher.mock.calls[0][0]).toBe(2);
+      expect(r.data()).toBe("data-2");
+
+      await r.refetch();
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      r.dispose();
+    });
+
+    it("fetches the current source value on refetch() before the source ever changed", async () => {
+      const [id] = signal(5);
+      const fetcher = vi.fn(async (currentId: number) => currentId * 2);
+      const r = resource(id, fetcher, { immediate: false });
+      await tick();
+      expect(fetcher).not.toHaveBeenCalled();
+
+      await r.refetch();
+      expect(fetcher).toHaveBeenCalledWith(5, expect.anything());
+      expect(r.data()).toBe(10);
+      r.dispose();
+    });
   });
 
   describe("stale-response / race handling", () => {

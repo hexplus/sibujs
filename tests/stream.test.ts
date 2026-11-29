@@ -134,4 +134,66 @@ describe("stream", () => {
     expect(MockEventSource.instances.length).toBe(1); // no reconnect fired
     vi.useRealTimers();
   });
+  describe("a recoverable error (the browser would retry: readyState CONNECTING)", () => {
+    function dropConnection(es: MockEventSource) {
+      es.readyState = MockEventSource.CONNECTING;
+      es.onerror?.({} as Event);
+    }
+
+    it("closes the EventSource and reports closed without autoReconnect", () => {
+      vi.useFakeTimers();
+      const { status } = stream("http://localhost/events");
+      const es = MockEventSource.instances[0];
+      es.simulateOpen();
+      dropConnection(es);
+      // Not left "open", and the native retry is stopped.
+      expect(status()).toBe("closed");
+      expect(es.close).toHaveBeenCalled();
+      vi.advanceTimersByTime(60_000);
+      expect(MockEventSource.instances).toHaveLength(1);
+      vi.useRealTimers();
+    });
+
+    it("reports connecting and reconnects with the stream's own backoff when autoReconnect is on", () => {
+      vi.useFakeTimers();
+      const { status } = stream("http://localhost/events", {
+        autoReconnect: true,
+        reconnectBaseMs: 100,
+        reconnectMaxMs: 100,
+      });
+      const first = MockEventSource.instances[0];
+      first.simulateOpen();
+      dropConnection(first);
+      expect(status()).toBe("connecting");
+      expect(first.close).toHaveBeenCalled();
+      expect(MockEventSource.instances).toHaveLength(1);
+
+      vi.advanceTimersByTime(100);
+      expect(MockEventSource.instances).toHaveLength(2);
+      MockEventSource.instances[1].simulateOpen();
+      expect(status()).toBe("open");
+      vi.useRealTimers();
+    });
+
+    it("stops after maxReconnects failed attempts in a row", () => {
+      vi.useFakeTimers();
+      const { status } = stream("http://localhost/events", {
+        autoReconnect: true,
+        maxReconnects: 2,
+        reconnectBaseMs: 10,
+        reconnectMaxMs: 10,
+      });
+      for (let i = 0; i < 2; i++) {
+        dropConnection(MockEventSource.instances[i]);
+        expect(status()).toBe("connecting");
+        vi.advanceTimersByTime(10);
+      }
+      expect(MockEventSource.instances).toHaveLength(3);
+      dropConnection(MockEventSource.instances[2]);
+      expect(status()).toBe("closed");
+      vi.advanceTimersByTime(1000);
+      expect(MockEventSource.instances).toHaveLength(3);
+      vi.useRealTimers();
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ArrayActions, array, reactiveArray } from "../../src/core/signals/array";
 import { effect } from "../../src/core/signals/effect";
 
@@ -241,5 +241,49 @@ describe("reactiveArray transforms during reentrant writes (audit F9)", () => {
     );
 
     expect(items()).toEqual([1, 2]);
+  });
+});
+
+describe("reactiveArray sort commits all or nothing", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("a comparator that throws midway leaves the array, its snapshot and subscribers untouched", () => {
+    // The spec lets a sort whose comparator throws leave the array partly
+    // reordered, and engines that sort in place do. V8 sorts a copy and writes
+    // back only at the end, so that engine is simulated: the receiver is
+    // reordered first, then the comparator runs and throws.
+    const nativeSort = Array.prototype.sort;
+    vi.spyOn(Array.prototype, "sort").mockImplementation(function (this: unknown[], compare) {
+      this.reverse();
+      return nativeSort.call(this, (a, b) => {
+        if (compare) compare(a, b);
+        throw boom;
+      });
+    });
+    const initial = [1, 2, 3, 4];
+    const [items, actions] = reactiveArray(initial);
+    const before = items();
+    const runs = countRuns(items);
+
+    expect(() => actions.sort((a, b) => b - a)).toThrow(boom);
+    vi.restoreAllMocks();
+
+    expect(items()).toBe(before);
+    expect(runs.runs).toBe(1);
+    // A later mutation exposes no partial reorder.
+    actions.push(5);
+    expect(items()).toEqual([1, 2, 3, 4, 5]);
+    runs.stop();
+  });
+
+  it("still sorts and notifies once when the comparator succeeds", () => {
+    const [items, actions] = reactiveArray([3, 1, 2]);
+    const runs = countRuns(items);
+    actions.sort((a, b) => a - b);
+    expect(items()).toEqual([1, 2, 3]);
+    expect(runs.runs).toBe(2);
+    runs.stop();
   });
 });

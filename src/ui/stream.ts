@@ -16,6 +16,14 @@ function validateSseUrl(raw: string): string | null {
  * stream provides reactive Server-Sent Events (SSE) integration.
  * Wraps the EventSource API with reactive state for data, event name, and connection status.
  *
+ * Reconnection is the stream's own: any connection error closes the
+ * EventSource, so the browser's built-in retry never runs. Without
+ * `autoReconnect` (the default) the stream then stays `"closed"`. With it,
+ * `status()` reads `"connecting"` while the stream waits and reconnects, with
+ * exponential backoff from `reconnectBaseMs` up to `reconnectMaxMs`, for at
+ * most `maxReconnects` attempts in a row (a successful connection resets the
+ * count), after which it is `"closed"`.
+ *
  * Security: the URL is passed through `sanitizeUrl()` — `javascript:`,
  * `data:`, `vbscript:`, and `blob:` URIs are refused and the stream
  * stays in `"closed"` state.
@@ -99,24 +107,29 @@ export function stream(
     };
 
     instance.onerror = () => {
-      if (!live() || instance.readyState !== EventSource.CLOSED) return;
+      if (!live()) return;
+      // Every error ends this EventSource, the recoverable kind included. On a
+      // network error the browser keeps it CONNECTING and retries on its own;
+      // that state used to be ignored, so `status()` stayed "open" through the
+      // outage and the native retries ran regardless of `autoReconnect` and
+      // `maxReconnects`. Reconnecting is this stream's decision alone.
       detach(instance);
       source = null;
+      instance.close();
+      const retry = autoReconnect && attempts < maxReconnects;
       const generation = closeGeneration;
-      setStatus("closed");
+      setStatus(retry ? "connecting" : "closed");
       // A subscriber that closed or disposed the stream during that publication
       // must not get a reconnect timer installed behind its back.
-      if (disposed || generation !== closeGeneration) return;
-      if (autoReconnect && attempts < maxReconnects) {
-        // Exponential backoff with jitter, capped at reconnectMaxMs.
-        const delay = Math.min(maxMs, baseMs * 2 ** attempts);
-        const jittered = delay * (0.5 + Math.random() * 0.5);
-        attempts++;
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = null;
-          connect();
-        }, jittered);
-      }
+      if (!retry || disposed || generation !== closeGeneration) return;
+      // Exponential backoff with jitter, capped at reconnectMaxMs.
+      const delay = Math.min(maxMs, baseMs * 2 ** attempts);
+      const jittered = delay * (0.5 + Math.random() * 0.5);
+      attempts++;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, jittered);
     };
   }
 

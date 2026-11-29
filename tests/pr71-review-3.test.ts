@@ -129,26 +129,33 @@ describe("stream reentrant disposal", () => {
     return first;
   };
 
-  it("dispose from a 'connecting' subscriber during reconnection constructs no replacement", () => {
+  // An error with a reconnect ahead publishes "connecting" (the stream waits to
+  // reconnect); one with none publishes "closed".
+  const openFirst = () => {
+    const first = MockEventSource.instances[0];
+    first.readyState = MockEventSource.OPEN;
+    first.onopen?.(new Event("open"));
+  };
+
+  it("dispose from a 'connecting' subscriber during onerror constructs no replacement", () => {
     const s = stream("/events", { autoReconnect: true, reconnectBaseMs: 1, reconnectMaxMs: 1 });
-    let reconnecting = false;
+    openFirst();
     const stop = effect(() => {
-      // Read status unconditionally so the effect stays subscribed.
-      const status = s.status();
-      if (reconnecting && status === "connecting") s.dispose();
+      if (s.status() === "connecting") s.dispose();
     });
     failFirst();
-    reconnecting = true;
-    vi.advanceTimersByTime(10);
 
-    expect(MockEventSource.instances).toHaveLength(1);
-    expect(s.status()).toBe("closed");
     expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(100);
+    expect(MockEventSource.instances).toHaveLength(1);
+    expect(MockEventSource.instances.every((source) => source.closed || source.readyState === 2)).toBe(true);
+    expect(s.status()).toBe("closed");
     stop();
   });
 
   it("dispose from a 'closed' subscriber during onerror installs no reconnect timer", () => {
-    const s = stream("/events", { autoReconnect: true, reconnectBaseMs: 1, reconnectMaxMs: 1 });
+    const s = stream("/events", { autoReconnect: true, maxReconnects: 0 });
+    openFirst();
     const stop = effect(() => {
       if (s.status() === "closed") s.dispose();
     });
@@ -157,18 +164,19 @@ describe("stream reentrant disposal", () => {
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(100);
     expect(MockEventSource.instances).toHaveLength(1);
-    expect(MockEventSource.instances.every((source) => source.closed || source.readyState === 2)).toBe(true);
     stop();
   });
 
-  it("close() from a 'closed' subscriber also stops reconnection", () => {
+  it("close() from a 'connecting' subscriber also stops reconnection", () => {
     const s = stream("/events", { autoReconnect: true, reconnectBaseMs: 1, reconnectMaxMs: 1 });
+    openFirst();
     const stop = effect(() => {
-      if (s.status() === "closed") s.close();
+      if (s.status() === "connecting") s.close();
     });
     failFirst();
     vi.advanceTimersByTime(100);
     expect(MockEventSource.instances).toHaveLength(1);
+    expect(s.status()).toBe("closed");
     s.dispose();
     stop();
   });

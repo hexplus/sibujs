@@ -313,7 +313,13 @@ export function reactiveArray<T>(initial: T[] = []): [Accessor<readonly T[]>, Ar
 
     sort(compareFn?: (a: T, b: T) => number) {
       if (data.length <= 1) return;
-      data.sort(compareFn);
+      // All or nothing, as in `array()`: a copy is sorted and committed only
+      // once the sort finished. Sorting `data` in place let a comparator that
+      // threw midway leave it partly reordered with no notification, so the
+      // cached snapshot and every subscriber kept the old order while `data`
+      // held another.
+      const sorted = data.slice().sort(compareFn);
+      data = sorted;
       notify();
     },
 

@@ -10,15 +10,23 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Fourteen fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Eighteen fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
   with `addRoute()`, cancelling a streamed render, a failed adopting
   hydration, `worker().loading()` with several posts in flight, a worker pool
   whose workers fail to start, a failed `createMicroApp().mount()`, a
   router `base` of `"/"` or with a trailing slash, a route that clears its
   title during SSR, a module registry reset from inside a factory, a key
-  change while an `infiniteQuery()` is disabled, and `offlineStore()`
-  instances on one database pushing the same changes.
+  change while an `infiniteQuery()` is disabled, `offlineStore()` instances on
+  one database pushing the same changes, `immediate: false` on a
+  source-driven `resource()`, `stream()` reconnection, a streamed `Suspense`
+  whose `nodes()` throws, and a `reactiveArray()` sort whose comparator
+  throws.
+- **Behavior change — `stream()` no longer lets the browser reconnect on its
+  own.** A dropped Server-Sent Events connection now ends with `status()`
+  `"closed"` unless `autoReconnect: true` is set. A stream that relied on the
+  browser's built-in retry should set `autoReconnect: true` (and, if needed, a
+  higher `maxReconnects`).
 - The default CDN global grows by about 880 B raw, 350 B gzip (lifecycle hooks
   in shadow roots).
 
@@ -195,6 +203,48 @@ pushed. Stores on different databases do not wait for each other. Without Web
 Locks, stores in different tabs can still overlap, and a push is retried after
 a failure, so the `SyncAdapter.push` documentation now asks for pushes that are
 safe to apply twice.
+
+### Fixed — `resource(source, fetcher, { immediate: false })` waits for a change
+
+`immediate: false` was read only by a `resource()` without a source; one with a
+source fetched its first value on creation regardless. With a source, the
+option now skips the fetch for the source's first value: `loading()` stays
+false and `data()` keeps `initialValue` until the source changes, which
+fetches as before. `refetch()` fetches the current source value at any time.
+
+### Fixed — `stream()` reports a dropped connection and follows its reconnect options
+
+`stream()` acted on an EventSource error only once the browser had given up
+(`readyState` `CLOSED`). On a network error the browser keeps the connection
+`CONNECTING` and retries by itself, so `status()` stayed `"open"` through the
+outage, and those retries ignored `autoReconnect` and `maxReconnects`: they ran
+with reconnection off, and without limit.
+
+Every connection error now closes the EventSource, so reconnecting is the
+stream's decision alone. Without `autoReconnect` the stream is `"closed"`. With
+it, `status()` reads `"connecting"` while the stream waits and reconnects with
+its own backoff (`reconnectBaseMs` to `reconnectMaxMs`), and after
+`maxReconnects` failed attempts in a row it is `"closed"`; a successful
+connection resets the count.
+
+### Fixed — a streamed `Suspense` whose `nodes()` throws no longer holds the stream open
+
+When a `Suspense` boundary's `nodes()` threw, the boundary released its
+pending state and sent the error to the nearest `ErrorBoundary`, but never told
+a streaming render it was finished. With an `ErrorBoundary` handling the error,
+`renderToReadableStream()` had nothing left to send yet kept waiting for that
+boundary until its timeout. The boundary now reports itself finished on that
+path, as it already did when inserting its content failed.
+
+### Fixed — a throwing comparator leaves a `reactiveArray()` untouched
+
+`reactiveArray()`'s `sort()` sorted its array in place and notified only once
+the sort finished. A comparator that threw midway could leave the array partly
+reordered — the language allows it, and engines that sort in place do — while
+the cached snapshot and every subscriber kept the old order, until another
+mutation exposed the half-sorted state. `sort()` now sorts a copy and commits it
+only when the sort completes, as `array()` and `reactiveArray()`'s `map()`
+already did: a throwing comparator changes nothing.
 
 ## [4.15.4] — 2026-11-28
 
