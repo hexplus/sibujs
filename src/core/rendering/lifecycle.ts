@@ -202,7 +202,8 @@ function fireUnmount(el: Element): void {
 // ones a moved element lands in, the open ones inside inserted subtrees, and —
 // for an element waiting to mount in a detached tree, which may later be
 // inserted into any shadow root — every open shadow root in the document. A
-// closed shadow root is found only from inside, through `getRootNode()`.
+// closed shadow root is found only from inside, through `getRootNode()`; once
+// found, walks reach it from its host too (`shadowRootOf`).
 
 const OBSERVE_OPTIONS: MutationObserverInit = { childList: true, subtree: true };
 
@@ -224,8 +225,22 @@ function isShadowRoot(node: Node): node is ShadowRoot {
   return node.nodeType === 11 && !!(node as ShadowRoot).host;
 }
 
+// Every shadow root found so far, by host. A closed root is invisible from its
+// host (`host.shadowRoot` is null), so a walk of a removed or inserted host
+// skipped it: removing the host of a closed root holding a watched element ran
+// none of its unmount hooks. A root once found from inside stays reachable
+// from its host here. Weak, and kept across observer restarts: it is knowledge
+// of the DOM, not an observer registration.
+const shadowRootsByHost = new WeakMap<Element, ShadowRoot>();
+
+/** `el`'s shadow root: an open one, or a closed one found earlier from inside. */
+function shadowRootOf(el: Element): ShadowRoot | null {
+  return el.shadowRoot ?? shadowRootsByHost.get(el) ?? null;
+}
+
 function observeShadowRoot(root: ShadowRoot): void {
   shadowDomSeen = true;
+  shadowRootsByHost.set(root.host, root);
   if (!sharedObserver || observedShadowRoots.has(root)) return;
   sharedObserver.observe(root, OBSERVE_OPTIONS);
   observedShadowRoots.add(root);
@@ -246,11 +261,12 @@ function scanShadowRoots(): void {
   shadowRootsCurrent = true;
   const body = observedRoot as Element;
   const scopes: (Element | ShadowRoot)[] = [];
-  if (body.shadowRoot) scopes.push(body.shadowRoot);
+  const bodyShadow = shadowRootOf(body);
+  if (bodyShadow) scopes.push(bodyShadow);
   for (let scope: Element | ShadowRoot | undefined = body; scope; scope = scopes.pop()) {
     if (scope !== body) observeShadowRoot(scope as ShadowRoot);
     for (let n = scope.firstElementChild; n; n = nextElementInside(n, scope)) {
-      const shadow = n.shadowRoot;
+      const shadow = shadowRootOf(n);
       if (shadow) scopes.push(shadow);
     }
   }
@@ -306,7 +322,8 @@ function watchedInside(
   // Shadow roots met on the way, walked after the tree hosting them; their
   // order does not matter, since the matches are sorted below.
   const shadows: ShadowRoot[] = [];
-  if (root.shadowRoot) shadows.push(root.shadowRoot);
+  const rootShadow = shadowRootOf(root);
+  if (rootShadow) shadows.push(rootShadow);
   let scope: Element | ShadowRoot = root;
   for (;;) {
     for (let node = scope.firstElementChild; node; node = nextElementInside(node, scope)) {
@@ -321,7 +338,7 @@ function watchedInside(
         return found ?? NO_ELEMENTS;
       }
       if (watched.has(node)) (found ??= []).push(node);
-      const shadow = node.shadowRoot;
+      const shadow = shadowRootOf(node);
       if (shadow) shadows.push(shadow);
     }
     const next = shadows.pop();
@@ -406,7 +423,7 @@ function visitAddedNode(node: Node): void {
   if (watchedMountElements.has(el) && fireMount(el) && !el.isConnected) return;
   // A leaf insertion can't contain any watched element, unless it hosts a
   // shadow root.
-  if ((!el.firstElementChild && !el.shadowRoot) || walkedAdded.has(el)) return;
+  if ((!el.firstElementChild && !shadowRootOf(el)) || walkedAdded.has(el)) return;
   walkedAdded.add(el);
   const matches = watchedInside(el, watchedMountElements, mountOrder, true);
   // The probe sees only the body; changes a callback makes in a shadow root
@@ -453,7 +470,7 @@ function visitRemovedNode(node: Node): void {
     return;
   }
   if (watchedUnmountElements.has(el)) fireUnmount(el);
-  if ((el.firstElementChild || el.shadowRoot) && !walkedRemoved.has(el)) {
+  if ((el.firstElementChild || shadowRootOf(el)) && !walkedRemoved.has(el)) {
     walkedRemoved.add(el);
     for (const watched of watchedInside(el, watchedUnmountElements, unmountOrder, false)) {
       fireUnmount(watched);

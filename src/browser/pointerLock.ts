@@ -21,7 +21,9 @@ export function pointerLock(): {
   /**
    * Request pointer lock on `element`. Resolves once the browser grants it and
    * rejects with the browser's own error (e.g. missing user activation), so the
-   * failure can be caught and shown. Resolves without doing anything when the
+   * failure can be caught and shown. A browser with only the older event-based
+   * API is answered by its `pointerlockchange` (granted) or `pointerlockerror`
+   * (refused, rejecting with a generic error). Resolves without doing anything when the
    * element has no Pointer Lock support (e.g. iOS Safari) or during SSR, so a
    * fire-and-forget `onclick: () => lock.request(el)` never raises an unhandled
    * rejection there; check `locked()` to see whether the lock took effect.
@@ -77,14 +79,48 @@ export function pointerLock(): {
     lastDocument = doc;
     // Modern browsers return a promise that rejects on refusal; discarding it
     // turned permission failures into unhandled rejections nobody could catch.
-    // Older implementations return undefined, and some throw synchronously —
-    // both are normalized into this one promise.
+    // Older implementations return undefined and report the outcome later, as
+    // `pointerlockchange` (granted) or `pointerlockerror` (refused) on the
+    // element's document; some throw synchronously. All three settle this one
+    // promise. Resolving an undefined return at once announced a lock the
+    // browser could still refuse.
+    let resolveOutcome: () => void = () => {};
+    let rejectOutcome: (err: Error) => void = () => {};
+    const outcome = new Promise<void>((resolve, reject) => {
+      resolveOutcome = resolve;
+      rejectOutcome = reject;
+    });
+    const stopListening = (): void => {
+      doc.removeEventListener("pointerlockchange", onChange);
+      doc.removeEventListener("pointerlockerror", onError);
+    };
+    // Another element's lock changing is not this request's answer.
+    const onChange = (): void => {
+      if (doc.pointerLockElement !== element) return;
+      stopListening();
+      resolveOutcome();
+    };
+    const onError = (): void => {
+      stopListening();
+      rejectOutcome(new Error("[pointerLock] the browser refused the pointer lock request"));
+    };
+    // Listening before the call: an implementation may answer synchronously.
+    doc.addEventListener("pointerlockchange", onChange);
+    doc.addEventListener("pointerlockerror", onError);
+    let result: unknown;
     try {
-      const result = (element.requestPointerLock as () => unknown)();
-      return Promise.resolve(result).then(() => undefined);
+      result = (element.requestPointerLock as () => unknown)();
     } catch (err) {
+      stopListening();
       return Promise.reject(err);
     }
+    if (result !== null && typeof result === "object" && typeof (result as PromiseLike<unknown>).then === "function") {
+      // The promise is the answer; the events are not needed.
+      stopListening();
+      return Promise.resolve(result as PromiseLike<unknown>).then(() => undefined);
+    }
+    if (doc.pointerLockElement === element) onChange();
+    return outcome;
   }
 
   function exit() {

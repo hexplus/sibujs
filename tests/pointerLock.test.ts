@@ -66,23 +66,27 @@ describe("pointerLock", () => {
     /** A document of its own, like an iframe's, with its own lock state and listeners. */
     function frameDocument() {
       const listeners: EventListener[] = [];
+      const errorListeners: EventListener[] = [];
+      const listFor = (event: string) => (event === "pointerlockerror" ? errorListeners : listeners);
       const doc = {
         pointerLockElement: null as Element | null,
         exitPointerLock: vi.fn(() => {
           doc.pointerLockElement = null;
-          for (const h of listeners) h({} as Event);
+          for (const h of [...listeners]) h({} as Event);
         }),
-        addEventListener: vi.fn((_event: string, h: EventListener) => listeners.push(h)),
-        removeEventListener: vi.fn((_event: string, h: EventListener) => {
-          listeners.splice(listeners.indexOf(h), 1);
+        addEventListener: vi.fn((event: string, h: EventListener) => listFor(event).push(h)),
+        removeEventListener: vi.fn((event: string, h: EventListener) => {
+          const list = listFor(event);
+          if (list.includes(h)) list.splice(list.indexOf(h), 1);
         }),
         listeners,
+        errorListeners,
       };
       const element = {
         ownerDocument: doc,
         requestPointerLock: vi.fn(() => {
           doc.pointerLockElement = element as unknown as Element;
-          for (const h of listeners) h({} as Event);
+          for (const h of [...listeners]) h({} as Event);
         }),
       };
       return { doc, element: element as unknown as Element };
@@ -126,6 +130,60 @@ describe("pointerLock", () => {
       pl.dispose();
       expect(handlers["pointerlockchange"]?.length ?? 0).toBe(0);
       expect(frame.doc.listeners).toHaveLength(0);
+      expect(frame.doc.errorListeners).toHaveLength(0);
+    });
+  });
+
+  describe("a browser with only the event-based API (requestPointerLock returns undefined)", () => {
+    const fire = (event: string) => {
+      for (const h of [...(handlers[event] || [])]) h({} as Event);
+    };
+    const settled = async (promise: Promise<unknown>) => {
+      let state = "pending";
+      promise.then(
+        () => (state = "resolved"),
+        () => (state = "rejected"),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      return state;
+    };
+
+    it("stays pending until pointerlockchange grants the lock to the element", async () => {
+      const pl = pointerLock();
+      const el = { requestPointerLock: vi.fn() } as unknown as Element;
+      const request = pl.request(el);
+      expect(await settled(request)).toBe("pending");
+
+      // Another element's lock is not this request's answer.
+      pointerLockElement = { tagName: "OTHER" } as unknown as Element;
+      fire("pointerlockchange");
+      expect(await settled(request)).toBe("pending");
+
+      pointerLockElement = el;
+      fire("pointerlockchange");
+      await expect(request).resolves.toBeUndefined();
+      expect(pl.locked()).toBe(true);
+    });
+
+    it("rejects on pointerlockerror and stops listening", async () => {
+      const pl = pointerLock();
+      const el = { requestPointerLock: vi.fn() } as unknown as Element;
+      const request = pl.request(el);
+      fire("pointerlockerror");
+      await expect(request).rejects.toThrow("refused");
+      expect(handlers.pointerlockerror ?? []).toHaveLength(0);
+      // Only the controller's own listener is left.
+      expect(handlers.pointerlockchange).toHaveLength(1);
+      pl.dispose();
+    });
+
+    it("uses the returned promise where there is one, without the events", async () => {
+      const pl = pointerLock();
+      const refusal = new Error("NotAllowedError");
+      const el = { requestPointerLock: vi.fn(() => Promise.reject(refusal)) } as unknown as Element;
+      await expect(pl.request(el)).rejects.toBe(refusal);
+      expect(handlers.pointerlockerror ?? []).toHaveLength(0);
     });
   });
 });

@@ -10,7 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Twenty fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Twenty-one fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
   with `addRoute()`, cancelling a streamed render, a failed adopting
   hydration, `worker().loading()` with several posts in flight, a worker pool
@@ -21,15 +21,16 @@ This project follows [Semantic Versioning](https://semver.org/).
   one database pushing the same changes, `immediate: false` on a
   source-driven `resource()`, `stream()` reconnection, a streamed `Suspense`
   whose `nodes()` throws, a `reactiveArray()` sort whose comparator throws,
-  `resize()` once its target is gone, and `pointerLock()` on an element in an
-  iframe.
+  `resize()` once its target is gone, `pointerLock()` on an element in an
+  iframe, and `pointerLock().request()` in browsers with only the event-based
+  API.
 - **Behavior change — `stream()` no longer lets the browser reconnect on its
   own.** A dropped Server-Sent Events connection now ends with `status()`
   `"closed"` unless `autoReconnect: true` is set. A stream that relied on the
   browser's built-in retry should set `autoReconnect: true` (and, if needed, a
   higher `maxReconnects`).
-- The default CDN global grows by about 880 B raw, 350 B gzip (lifecycle hooks
-  in shadow roots).
+- The default CDN global grows by about 940 B raw, 390 B gzip, almost all of it
+  for lifecycle hooks in shadow roots.
 
 ### Fixed — lifecycle hooks run inside shadow roots
 
@@ -48,7 +49,8 @@ included. While an `onMount()` waits on an element in a detached tree, which may
 be inserted into any shadow root, every open shadow root in the document is
 watched too: one scan of the document serves all such hooks until an insertion
 the observer did not search. A closed shadow root is found only from an element
-already inside it.
+already inside it; once found, it is reached from its host as well, so removing
+the host (or an ancestor of it) runs the hooks of the elements inside it.
 
 ### Fixed — `mount()` accepts nodes from another realm
 
@@ -265,6 +267,17 @@ stayed `false` after a granted request and `exit()` addressed a document with
 no lock. The controller now also listens on the document of each element it is
 asked to lock, reports `locked()` from whichever document holds the lock, and
 exits through that document; `dispose()` removes every listener.
+
+### Fixed — `pointerLock().request()` waits for the browser's answer everywhere
+
+Browsers with only the older event-based Pointer Lock API return nothing from
+`requestPointerLock()` and report the outcome later, as `pointerlockchange` or
+`pointerlockerror`. `request()` turned that empty return into an already
+resolved promise, so `await lock.request(el)` finished — as if granted — even
+when the browser was about to refuse. On those browsers `request()` now resolves
+when the element's document reports the lock on that element, and rejects on
+`pointerlockerror`. Browsers that return a promise are answered by it, as
+before.
 
 ## [4.15.4] — 2026-11-28
 

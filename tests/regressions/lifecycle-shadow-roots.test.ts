@@ -151,6 +151,38 @@ describe("onUnmount inside shadow roots", () => {
     expect(order).toEqual(["unmounted"]);
   });
 
+  it("runs for an element in a closed shadow root when its host is removed", async () => {
+    // The host has no light-DOM children and `host.shadowRoot` is null: the
+    // walk of the removed host must still reach the closed root.
+    const shadow = shadowHost("closed");
+    const el = document.createElement("span");
+    shadow.appendChild(el);
+    const order: string[] = [];
+    onUnmount(() => order.push("unmounted"), el);
+    onMount(() => () => order.push("mount cleanup"), el);
+    await settle();
+
+    shadow.host.remove();
+    await settle();
+    expect(order.sort()).toEqual(["mount cleanup", "unmounted"]);
+  });
+
+  it("runs for an element in a closed shadow root when an ancestor of its host is removed", async () => {
+    const wrapper = document.createElement("article");
+    document.body.appendChild(wrapper);
+    const shadow = shadowHost("closed", wrapper);
+    const inner = shadowHost("closed", shadow);
+    const el = document.createElement("span");
+    inner.appendChild(el);
+    const order: string[] = [];
+    onUnmount(() => order.push("unmounted"), el);
+    await tick();
+
+    wrapper.remove();
+    await settle();
+    expect(order).toEqual(["unmounted"]);
+  });
+
   it("runs the cleanup an onMount callback returned when the element leaves a shadow root", async () => {
     const shadow = shadowHost();
     const el = document.createElement("span");
