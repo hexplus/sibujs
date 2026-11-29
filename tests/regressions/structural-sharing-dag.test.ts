@@ -64,6 +64,50 @@ describe("shared subgraphs", () => {
     expect(result.b).toBe(second);
   });
 
+  it("are reconciled once per pair when next meets several prevs alternately", () => {
+    // `next` doubles its fan-in at each level (19 objects); `prev` pairs each
+    // level's object with two old ones in turn (37 objects), so a memo holding
+    // one result per `next` evicted at every step.
+    let next: Record<string, unknown> = { v: 1 };
+    let a: Record<string, unknown> = { v: 1 };
+    let b: Record<string, unknown> = { v: 1 };
+    for (let level = 0; level < 17; level++) {
+      next = { left: next, right: next };
+      [a, b] = [
+        { left: a, right: b },
+        { left: a, right: b },
+      ];
+    }
+    next = { left: next, right: next };
+    const prev = { left: a, right: b };
+    const keys = vi.spyOn(Object, "keys");
+
+    expect(replaceEqualDeep(prev, next)).toBe(prev);
+
+    // Two key reads per pair: one result slot per `next` took 1,048,574.
+    expect(keys.mock.calls.length).toBeLessThan(200);
+  });
+
+  it("detect a cycle through a non-enumerable array index", () => {
+    // `reconcile()` visits every own index up to `length`; a cycle check that
+    // skipped non-enumerable ones took this graph for acyclic and reused pairs.
+    const a: Record<string, unknown> = { keep: { v: 1 } };
+    const c: unknown[] = [];
+    Object.defineProperty(c, 0, { value: a });
+    a.c = c;
+    const keep = { v: 1 };
+    const oldC = [{}];
+    const shared = { x: 1 };
+    const prev = { p: { x: 1 }, q: { x: 1 }, outside: oldC, ancestor: { keep, c: oldC } };
+    const next = { p: shared, q: shared, outside: c, ancestor: a };
+
+    const out = replaceEqualDeep(prev, next) as typeof next;
+
+    expect(out.ancestor.c).toBeDefined();
+    expect((out.ancestor.c as unknown[])[0]).toBe(out.ancestor);
+    expect(out).toStrictEqual(applyReference(true, prev, next));
+  });
+
   it("are still reconciled path by path when next has a cycle", () => {
     const cycle: Record<string, unknown> = { tag: "c" };
     cycle.self = cycle;

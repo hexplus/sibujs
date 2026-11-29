@@ -75,13 +75,12 @@ interface Walk {
   acyclic: boolean | undefined;
   root: unknown;
   /**
-   * Completed pairs, recorded once `next` is known to be acyclic: each `next`
-   * container reconciled since, with the `prev` it was reconciled against and
-   * the result. A shared subgraph (one object reachable along several paths)
-   * was reconciled again along every path, so a graph that doubles its fan-in
-   * at each level took 2^depth visits for depth + 1 objects. Only the last
-   * `prev` per `next` is kept: a container met against several `prev`s is
-   * reconciled again.
+   * Completed pairs, recorded once `next` is known to be acyclic: the result
+   * of every (`next`, `prev`) pair of containers reconciled since. A shared
+   * subgraph (one object reachable along several paths) was reconciled again
+   * along every path, so a graph that doubles its fan-in at each level took
+   * 2^depth visits for depth + 1 objects. Both objects are the key: a `next`
+   * container met against several `prev`s, alternately, keeps every result.
    *
    * Reusing a pair is exact only without cycles, because a walk that can reach
    * the current path depends on that path. A cyclic `next` records nothing and
@@ -91,8 +90,7 @@ interface Walk {
    * reached again, and may yield a second, equal copy; each is recorded then,
    * so the whole reconciliation stays within twice the work of a tree walk.
    */
-  donePrev: Map<object, unknown> | null;
-  doneResult: Map<object, unknown> | null;
+  done: Map<object, Map<object, unknown>> | null;
 }
 
 /** `path` value of a container that has been reconciled. */
@@ -104,8 +102,7 @@ function newWalk(root: unknown): Walk {
     cycleTo: Number.POSITIVE_INFINITY,
     acyclic: undefined,
     root,
-    donePrev: null,
-    doneResult: null,
+    done: null,
   };
 }
 
@@ -114,9 +111,23 @@ function isContainer(value: unknown): value is object {
 }
 
 /**
+ * The children `reconcile()` may descend into: every own array index up to
+ * `length`, enumerable or not, and an object's own enumerable string keys.
+ */
+function childrenOf(node: object): unknown[] {
+  if (!Array.isArray(node)) return Object.values(node);
+  const children: unknown[] = [];
+  for (let i = 0; i < node.length; i++) {
+    if (Object.hasOwn(node, i)) children.push(node[i]);
+  }
+  return children;
+}
+
+/**
  * Whether no plain object or array reachable from `root` through plain objects
- * and arrays reaches itself again. Iterative, and linear in the distinct
- * containers: a shared subgraph is entered once.
+ * and arrays reaches itself again, following the same edges `reconcile()` can.
+ * Iterative, and linear in the distinct containers: a shared subgraph is
+ * entered once.
  */
 function isAcyclic(root: unknown): boolean {
   if (!isContainer(root)) return true;
@@ -125,7 +136,7 @@ function isAcyclic(root: unknown): boolean {
   const stack: Array<{ node: object; children: unknown[]; next: number }> = [];
   const enter = (node: object) => {
     state.set(node, true);
-    stack.push({ node, children: Object.values(node), next: 0 });
+    stack.push({ node, children: childrenOf(node), next: 0 });
   };
   enter(root);
   while (stack.length > 0) {
@@ -165,14 +176,10 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     // and recorded from then on.
     if (walk.acyclic === undefined) {
       walk.acyclic = isAcyclic(walk.root);
-      if (walk.acyclic) {
-        walk.donePrev = new Map();
-        walk.doneResult = new Map();
-      }
+      if (walk.acyclic) walk.done = new Map();
     }
-    if (walk.doneResult?.has(nextObject) && Object.is(walk.donePrev!.get(nextObject), prev)) {
-      return walk.doneResult.get(nextObject);
-    }
+    const results = walk.done?.get(nextObject);
+    if (results?.has(prev as object)) return results.get(prev as object);
   }
 
   const prevRecord = prev as Record<string | number, unknown>;
@@ -247,9 +254,10 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
   else result = copy ?? startCopy(next as object, nextKeys, prevRecord, nextKeys.length);
   // Recorded only for an acyclic `next`. (`newRoot` applies at depth 0: the
   // root is never reached again without a cycle.)
-  if (walk.doneResult) {
-    walk.donePrev!.set(nextObject, prev);
-    walk.doneResult.set(nextObject, result);
+  if (walk.done) {
+    let results = walk.done.get(nextObject);
+    if (!results) walk.done.set(nextObject, (results = new Map()));
+    results.set(prev as object, result);
   }
   return result;
 }
