@@ -169,6 +169,57 @@ describe("shared subgraphs", () => {
   });
 });
 
+describe("copies started partway through a container", () => {
+  // A copy is created only at the first child that rules out both `prev` and
+  // `next`; the children before it must keep the values already resolved,
+  // not be read again.
+  it("read each getter once and keep the value it returned", () => {
+    let reads = 0;
+    const keep = { v: 1 };
+    const prev = { sample: 0, keep };
+    const next = {
+      get sample() {
+        return ++reads;
+      },
+      keep: { v: 1 },
+    };
+
+    const result = replaceEqualDeep(prev, next);
+
+    expect(reads).toBe(1);
+    expect(result).not.toBe(prev);
+    expect(result).not.toBe(next);
+    expect(result.sample).toBe(1);
+    expect(result.keep).toBe(keep);
+  });
+
+  it("keep a resource's sharing when a getter fails on a second read", async () => {
+    const keep = { v: 1 };
+    let fetches = 0;
+    const r = resource(async () => {
+      fetches++;
+      if (fetches === 1) return { sample: 0, keep };
+      let read = false;
+      return {
+        get sample() {
+          if (read) throw new Error("read twice");
+          read = true;
+          return 1;
+        },
+        keep: { v: 1 },
+      };
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    await r.refetch();
+
+    expect(r.data()?.sample).toBe(1);
+    // Committed through structural sharing: the unchanged branch is the old one.
+    expect(r.data()?.keep).toBe(keep);
+    r.dispose();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Differential check against the 4.15.3 implementation
 // ---------------------------------------------------------------------------
@@ -184,6 +235,21 @@ function random(seed: number): () => number {
 
 function define(target: Record<string, unknown>, key: string, value: unknown): void {
   Object.defineProperty(target, key, { value, writable: true, enumerable: true, configurable: true });
+}
+
+/** Reads of the getters `mutate()` puts in `next`. */
+let getterReads = 0;
+
+/** `key` as an enumerable getter that returns `value` and counts its reads. */
+function defineGetter(target: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    get: () => {
+      getterReads++;
+      return value;
+    },
+    enumerable: true,
+    configurable: true,
+  });
 }
 
 const KEYS = ["a", "b", "c", "__proto__"];
@@ -246,7 +312,8 @@ function mutate(r: () => number, value: unknown, depth: number): unknown {
   const copy: Record<string, unknown> = Object.create(Object.getPrototypeOf(value));
   for (const key of Object.keys(value)) {
     if (r() < 0.07) continue;
-    define(copy, key, r() < 0.1 ? generate(r, depth + 1) : mutate(r, value[key], depth + 1));
+    const child = r() < 0.1 ? generate(r, depth + 1) : mutate(r, value[key], depth + 1);
+    (r() < 0.1 ? defineGetter : define)(copy, key, child);
   }
   if (r() < 0.1) define(copy, KEYS[Math.floor(r() * KEYS.length)]!, generate(r, depth + 1));
   return copy;
@@ -283,18 +350,25 @@ function sameResult(actual: unknown, expected: unknown, inputs: Set<object>): bo
 }
 
 describe("reconciliation of data without shared subgraphs", () => {
-  it.each([false, true])("matches the 4.15.3 result reference for reference (explicit write: %s)", (explicit) => {
+  it.each([false, true])("matches the 4.15.3 result and getter reads (explicit write: %s)", (explicit) => {
     for (let seed = 1; seed <= 1500; seed++) {
       const r = random(seed);
       const prev = generate(r, 0);
       const next = mutate(r, prev, 0);
       const inputs = containers(prev, next);
 
+      getterReads = 0;
       const actual = applyStructuralSharing(true, prev, next, explicit);
+      const actualReads = getterReads;
+      getterReads = 0;
       const expected = applyReference(true, prev, next, explicit);
+      const expectedReads = getterReads;
 
       if (!sameResult(actual, expected, inputs)) {
         throw new Error(`seed ${seed}: results differ`);
+      }
+      if (actualReads !== expectedReads) {
+        throw new Error(`seed ${seed}: ${actualReads} getter reads, 4.15.3 made ${expectedReads}`);
       }
     }
   });

@@ -92,6 +92,14 @@ interface Walk {
    * so the whole reconciliation stays within twice the work of a tree walk.
    */
   done: Map<object, Map<object, unknown>> | null;
+  /**
+   * The value each child of the containers on the current path resolved to,
+   * frame after frame: a frame's children start at the length it found. A copy
+   * started partway through a container takes its earlier children from here,
+   * so no property is read twice: reading it again would run a getter again,
+   * and could return something else.
+   */
+  resolved: unknown[];
 }
 
 /** `path` value of a container that has been reconciled. */
@@ -104,6 +112,7 @@ function newWalk(root: unknown): Walk {
     reusable: undefined,
     root,
     done: null,
+    resolved: [],
   };
 }
 
@@ -220,6 +229,9 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
   const outerCycleTo = walk.cycleTo;
   walk.cycleTo = Number.POSITIVE_INFINITY;
   walk.path.set(nextObject, depth);
+  // One entry per key, holes included, whatever the children push and pop.
+  const resolved = walk.resolved;
+  const base = resolved.length;
   for (let k = 0; k < nextKeys.length; k++) {
     const key = nextKeys[k]!;
     // Array indices are iterated by length, so a hole is visited too. It must
@@ -231,28 +243,26 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     // element.
     if (arrays && !Object.hasOwn(nextRecord, key)) {
       if (allFromPrev && Object.hasOwn(prevRecord, key)) {
-        // Every earlier child resolved to its `prev` child.
-        if (copy === null && !allFromNext) copy = startCopy(next as unknown[], nextKeys, prevRecord, k);
+        if (copy === null && !allFromNext) copy = startCopy(next as object, nextKeys, resolved, base, k);
         allFromPrev = false;
       }
+      resolved.push(undefined);
       continue;
     }
+    // Each side's property is read once.
     const nextChild = nextRecord[key];
     // A key absent from `prev` has nothing to share with. `hasOwn` rather than
     // a value check so `{ a: undefined }` → `{ b: undefined }` is a change, and
     // a hole in `prev` → a real element in `next` is one too.
     const hasPrev = Object.hasOwn(prevRecord, key);
-    const shared = hasPrev ? reconcile(prevRecord[key], nextChild, depth + 1, walk, false) : nextChild;
-    const fromPrev: boolean = allFromPrev && hasPrev && Object.is(shared, prevRecord[key]);
+    const prevChild = hasPrev ? prevRecord[key] : undefined;
+    const shared = hasPrev ? reconcile(prevChild, nextChild, depth + 1, walk, false) : nextChild;
+    const fromPrev: boolean = allFromPrev && hasPrev && Object.is(shared, prevChild);
     const fromNext: boolean = allFromNext && Object.is(shared, nextChild);
-    if (copy === null && !fromPrev && !fromNext) {
-      // The first child after which the result can be neither `prev` nor
-      // `next`. Every earlier child resolved to the source whose flag was
-      // still set: the `next` child while `allFromNext` held, else the `prev`
-      // one.
-      copy = startCopy(next as object, nextKeys, allFromNext ? nextRecord : prevRecord, k);
-    }
+    // The first child after which the result can be neither `prev` nor `next`.
+    if (copy === null && !fromPrev && !fromNext) copy = startCopy(next as object, nextKeys, resolved, base, k);
     if (copy !== null) assign(copy, key, shared);
+    resolved.push(shared);
     allFromPrev = fromPrev;
     allFromNext = fromNext;
   }
@@ -262,13 +272,15 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
   // still open and marks the ancestors in between.
   walk.cycleTo = Math.min(outerCycleTo, reached < depth ? reached : Number.POSITIVE_INFINITY);
 
-  if (reached <= depth) return next;
   let result: unknown;
-  if (allFromPrev && !newRoot) result = prev;
+  if (reached <= depth) result = next;
+  else if (allFromPrev && !newRoot) result = prev;
   else if (allFromNext) result = next;
   // No copy yet means every child resolved to its `prev` child: an explicit
   // write (`newRoot`) still gets a new top-level reference.
-  else result = copy ?? startCopy(next as object, nextKeys, prevRecord, nextKeys.length);
+  else result = copy ?? startCopy(next as object, nextKeys, resolved, base, nextKeys.length);
+  resolved.length = base;
+  if (reached <= depth) return result;
   // Recorded only once pairs are reusable. (`newRoot` applies at depth 0: the
   // root is never reached again without a cycle.)
   if (walk.done) {
@@ -281,13 +293,15 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
 
 /**
  * The copy `reconcile()` returns once neither `prev` nor `next` can be, holding
- * the first `count` keys of `next`, each taken from `source`. Array holes stay
- * holes: the copy is created with them, and nothing is written there.
+ * the first `count` keys of `next` with the values they resolved to,
+ * `resolved[base + j]` for key `j`. Array holes stay holes: the copy is created
+ * with them, and nothing is written there.
  */
 function startCopy(
   next: object,
   nextKeys: Array<string | number>,
-  source: Record<string | number, unknown>,
+  resolved: unknown[],
+  base: number,
   count: number,
 ): Record<string | number, unknown> {
   const arrays = Array.isArray(next);
@@ -297,7 +311,7 @@ function startCopy(
   for (let j = 0; j < count; j++) {
     const key = nextKeys[j]!;
     if (arrays && !Object.hasOwn(next, key)) continue;
-    assign(copy, key, source[key]);
+    assign(copy, key, resolved[base + j]);
   }
   return copy;
 }

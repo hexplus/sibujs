@@ -91,8 +91,10 @@ is reconciled exactly as before, and no getter runs that did not run before.
 
 The reconciliation also no longer builds a candidate copy of every object it
 compares: it allocates one only once neither the old nor the new object can be
-returned as is. Comparing ordinary equal data, such as arrays of 10,000 to
-50,000 small objects, is about 5–20% faster.
+returned as is, from the values already read, so each property is still read
+once on the new side (and now once, not twice, on the old side). Comparing
+ordinary data, such as arrays of 1,000 to 50,000 small objects, takes about as
+long as before.
 
 ### Changed — development toolchain
 
