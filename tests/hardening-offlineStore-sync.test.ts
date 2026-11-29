@@ -395,3 +395,82 @@ describe("offlineStore — adapter consistency within one sync", () => {
     expect(pull).not.toHaveBeenCalled();
   });
 });
+
+describe("offlineStore — instances on one database push a change once", () => {
+  async function twoStoresSyncingTogether() {
+    const name = freshName();
+    const firstPush = deferred<{ ok: boolean }>();
+    const pushes: string[][] = [];
+    const adapterFor = (gate: Promise<{ ok: boolean }> | null): SyncAdapter<Todo> => ({
+      push: async (changes) => {
+        pushes.push(changes.map((c) => c.item.id));
+        return gate ? gate : { ok: true };
+      },
+      pull: async () => [],
+    });
+    const a = await offlineStore<Todo>({ name, adapter: adapterFor(firstPush.promise), autoSync: false });
+    const b = await offlineStore<Todo>({ name, adapter: adapterFor(null), autoSync: false });
+    await a.put({ id: "1", text: "one" });
+
+    // Both read the shared queue; only one may push it.
+    const syncA = a.sync();
+    const syncB = b.sync();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(b.isSyncing()).toBe(true);
+    firstPush.resolve({ ok: true });
+    await Promise.all([syncA, syncB]);
+    a.close();
+    b.close();
+    return pushes;
+  }
+
+  it("serializes the syncs within the page when the Web Locks API is missing", async () => {
+    expect((navigator as Navigator & { locks?: unknown }).locks).toBeUndefined();
+    expect(await twoStoresSyncingTogether()).toEqual([["1"]]);
+  });
+
+  it("serializes them through a Web Lock named after the database when it exists", async () => {
+    const names: string[] = [];
+    let held: Promise<unknown> = Promise.resolve();
+    const locks = {
+      request: (lockName: string, run: () => Promise<unknown>) => {
+        names.push(lockName);
+        const result = held.then(run);
+        held = result.catch(() => {});
+        return result;
+      },
+    };
+    Object.defineProperty(navigator, "locks", { value: locks, configurable: true });
+    try {
+      expect(await twoStoresSyncingTogether()).toEqual([["1"]]);
+      expect(names).toHaveLength(2);
+      expect(new Set(names).size).toBe(1);
+      expect(names[0]).toMatch(/^sibujs\.offlineStore\.sync:hardening-todos-\d+$/);
+    } finally {
+      delete (navigator as unknown as Record<string, unknown>).locks;
+    }
+  });
+
+  it("does not hold back the syncs of another database", async () => {
+    const gate = deferred<{ ok: boolean }>();
+    const slow = await offlineStore<Todo>({
+      name: freshName(),
+      adapter: { push: () => gate.promise, pull: async () => [] },
+      autoSync: false,
+    });
+    const pull = vi.fn(async () => []);
+    const other = await offlineStore<Todo>({
+      name: freshName(),
+      adapter: { push: async () => ({ ok: true }), pull },
+      autoSync: false,
+    });
+    await slow.put({ id: "1", text: "x" });
+    const pending = slow.sync();
+    await other.sync();
+    expect(pull).toHaveBeenCalledOnce();
+    gate.resolve({ ok: true });
+    await pending;
+    slow.close();
+    other.close();
+  });
+});

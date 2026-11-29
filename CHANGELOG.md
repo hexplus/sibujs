@@ -10,14 +10,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Thirteen fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Fourteen fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
   with `addRoute()`, cancelling a streamed render, a failed adopting
   hydration, `worker().loading()` with several posts in flight, a worker pool
   whose workers fail to start, a failed `createMicroApp().mount()`, a
   router `base` of `"/"` or with a trailing slash, a route that clears its
-  title during SSR, a module registry reset from inside a factory, and a key
-  change while an `infiniteQuery()` is disabled.
+  title during SSR, a module registry reset from inside a factory, a key
+  change while an `infiniteQuery()` is disabled, and `offlineStore()`
+  instances on one database pushing the same changes.
 - The default CDN global grows by about 880 B raw, 350 B gzip (lifecycle hooks
   in shadow roots).
 
@@ -177,6 +178,23 @@ pages, the page params and the error at once, and abandons a page fetch still
 running for the old key — its page is not appended and the fetching flags come
 down. The first page for the new key loads when `enabled` turns on. Turning
 `enabled` off with the key unchanged still keeps the pages.
+
+### Fixed — `offlineStore()` instances on one database push a change once
+
+Stores opened with the same database name share its queue of unpushed changes,
+but each guarded only against overlapping its own syncs. Two of them — two
+tabs, or two stores in one app, typically both auto-syncing when the browser
+comes back online — could each read the queue and push it before either
+removed what it pushed, so the adapter received the same changes twice.
+
+The syncs of all stores on one database now run one at a time: across tabs and
+workers through the Web Locks API, with a lock named after the database, and
+within the page where that API is missing. A sync that waits its turn reports
+`isSyncing()` and reads the queue after the previous one removed what it
+pushed. Stores on different databases do not wait for each other. Without Web
+Locks, stores in different tabs can still overlap, and a push is retried after
+a failure, so the `SyncAdapter.push` documentation now asks for pushes that are
+safe to apply twice.
 
 ## [4.15.4] — 2026-11-28
 

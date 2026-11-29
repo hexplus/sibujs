@@ -11,6 +11,7 @@
  */
 
 import { signal } from "../core/signals/signal";
+import { globalSingleton } from "../utils/globalSingleton";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -47,7 +48,13 @@ export interface SyncConflict<T> {
 }
 
 export interface SyncAdapter<T> {
-  /** Push local changes to remote */
+  /**
+   * Push local changes to remote. The stores opened on one database push one
+   * at a time — across tabs where the Web Locks API exists, within the page
+   * otherwise — so a change is pushed once unless a push is retried after a
+   * failure or, without Web Locks, from two tabs at once. A push the server may
+   * see twice should be safe to apply twice.
+   */
   push: (changes: SyncChange<T>[]) => Promise<SyncResult>;
   /** Pull remote changes since last sync */
   pull: (since: number | null) => Promise<T[]>;
@@ -257,6 +264,46 @@ function idbPutMany<T>(db: IDBDatabase, store: string, items: T[]): Promise<void
   });
 }
 
+// ─── Sync coordination ───────────────────────────────────────────────────────
+
+/**
+ * The syncs of every store opened on one database run one at a time.
+ *
+ * Instances opened with the same name share one `_changes` queue, but each
+ * guarded only against overlapping itself: two of them (two tabs, or two
+ * stores in one app, typically both auto-syncing on `online`) could each read
+ * the queue and push it before either deleted what it pushed, delivering the
+ * same changes twice. Serialized, the second sync reads the queue after the
+ * first removed what it pushed.
+ *
+ * Across tabs and workers of the origin this is the Web Locks API, the lock
+ * named after the database. Where it is missing, syncs are serialized within
+ * this realm only — shared by duplicate copies of this module — and instances
+ * in OTHER tabs can still overlap: an adapter used there should accept a
+ * change it has already applied.
+ */
+const SYNC_LOCK_PREFIX = "sibujs.offlineStore.sync:";
+const realmSyncLocks = globalSingleton(
+  Symbol.for("sibujs.offlineStore.syncLocks.v1"),
+  () => new Map<string, Promise<void>>(),
+);
+
+function withSyncLock(name: string, run: () => Promise<void>): Promise<void> {
+  const locks = typeof navigator !== "undefined" ? (navigator as Navigator & { locks?: LockManager }).locks : undefined;
+  if (locks && typeof locks.request === "function") {
+    return locks.request(`${SYNC_LOCK_PREFIX}${name}`, run);
+  }
+  const previous = realmSyncLocks.get(name) ?? Promise.resolve();
+  const current = previous.then(run);
+  // The chain never rejects, so one failed sync does not block the next.
+  const tail = current.catch(() => {});
+  realmSyncLocks.set(name, tail);
+  void tail.then(() => {
+    if (realmSyncLocks.get(name) === tail) realmSyncLocks.delete(name);
+  });
+  return current;
+}
+
 // ─── Main Function ───────────────────────────────────────────────────────────────
 
 /**
@@ -339,6 +386,18 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
 
     setIsSyncing(true);
     try {
+      // One sync at a time per database, across instances (see withSyncLock).
+      // `isSyncing()` is true while this waits its turn.
+      await withSyncLock(name, () => runSync(syncAdapter));
+    } finally {
+      setIsSyncing(false);
+    }
+  }
+
+  async function runSync(syncAdapter: SyncAdapter<T>): Promise<void> {
+    // Closed while waiting for another instance's sync.
+    if (closed) return;
+    try {
       // Snapshot keys so concurrent put() during await is not lost on delete.
       const snapshot = await idbGetAllWithKeys<SyncChange<T>>(db, "_changes");
       if (closed) return;
@@ -390,8 +449,6 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
       // Unsynced changes remain in queue for retry. Surface the error in dev
       // so schema/adapter bugs aren't silently swallowed.
       if (typeof console !== "undefined") console.warn("[offlineStore] sync failed", err);
-    } finally {
-      setIsSyncing(false);
     }
   }
 
