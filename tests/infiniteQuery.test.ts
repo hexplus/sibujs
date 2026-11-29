@@ -157,6 +157,83 @@ describe("infiniteQuery", () => {
     query.dispose();
   });
 
+  it("clears the pages on a key change while disabled, and loads the new key once enabled", async () => {
+    const [key, setKey] = signal("a");
+    const [on, setOn] = signal(true);
+    const fn = vi.fn(async ({ pageParam }: { pageParam: number; signal: AbortSignal }) => `${key()}-${pageParam}`);
+    const query = infiniteQuery(() => key(), fn, {
+      getNextPageParam: (_last, all) => (all.length < 3 ? all.length : undefined),
+      initialPageParam: 0,
+      enabled: () => on(),
+    });
+    await tick();
+    await query.fetchNextPage();
+    expect(query.pages()).toEqual(["a-0", "a-1"]);
+
+    setOn(false);
+    setKey("b");
+    // The pages were key a's: gone, and pagination starts over — but no fetch.
+    expect(query.pages()).toEqual([]);
+    expect(query.data()).toBeUndefined();
+    expect(query.hasNextPage()).toBe(true);
+    expect(query.hasPreviousPage()).toBe(false);
+    await tick();
+    expect(fn).toHaveBeenCalledTimes(2);
+
+    setOn(true);
+    await tick();
+    expect(fn).toHaveBeenCalledTimes(3);
+    expect(fn.mock.calls[2][0].pageParam).toBe(0);
+    expect(query.pages()).toEqual(["b-0"]);
+    query.dispose();
+  });
+
+  it("keeps the pages when only `enabled` turns false", async () => {
+    const [on, setOn] = signal(true);
+    const query = infiniteQuery("kept", async ({ pageParam }) => pageParam, {
+      getNextPageParam: () => undefined,
+      initialPageParam: 7,
+      enabled: () => on(),
+    });
+    await tick();
+    setOn(false);
+    await tick();
+    expect(query.pages()).toEqual([7]);
+    query.dispose();
+  });
+
+  it("drops a page still loading for the old key when the key changes while disabled", async () => {
+    const [key, setKey] = signal("a");
+    const [on, setOn] = signal(true);
+    let release!: (v: string) => void;
+    const query = infiniteQuery(
+      () => key(),
+      // Ignores its abort signal: only the run check keeps its page out.
+      ({ pageParam }: { pageParam: number; signal: AbortSignal }) =>
+        pageParam === 0 ? Promise.resolve("a-0") : new Promise<string>((r) => (release = r)),
+      {
+        getNextPageParam: (_last, all) => all.length,
+        initialPageParam: 0,
+        enabled: () => on(),
+        retry: { maxRetries: 0 },
+      },
+    );
+    await tick();
+    const next = query.fetchNextPage();
+    expect(query.fetchingNextPage()).toBe(true);
+
+    setOn(false);
+    setKey("b");
+    expect(query.fetching()).toBe(false);
+    expect(query.fetchingNextPage()).toBe(false);
+    release("a-1");
+    await next.catch(() => {});
+    await tick();
+    expect(query.pages()).toEqual([]);
+    expect(query.fetching()).toBe(false);
+    query.dispose();
+  });
+
   it("caps retained pages with maxPages (sliding window)", async () => {
     const query = infiniteQuery<number, number>("capped", async ({ pageParam }) => pageParam, {
       getNextPageParam: (_last, all) => all[all.length - 1] + 1,

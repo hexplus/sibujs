@@ -33,6 +33,7 @@ import {
   routeHasHead,
   serverHeadLayer,
 } from "./routeHead";
+import { normalizeRouterBase } from "./routerBase";
 
 /**
  * Split a router URL into path, query and hash at the FIRST `#` and then the
@@ -418,6 +419,11 @@ export interface RouterOptions {
    * at `/cotizar/` (FastAPI `StaticFiles`, nginx, S3) needs.
    */
   readonly trailingSlash?: "strict" | "ignore";
+  /**
+   * The path the app is served under (`"/app"`). Normalized to one leading
+   * slash and no trailing one, so `"/app/"`, `"app"` and `"/app"` are the same
+   * base, and `"/"` is no base.
+   */
   readonly base?: string;
   readonly linkActiveClass?: string;
   readonly linkExactActiveClass?: string;
@@ -1451,7 +1457,6 @@ export class SibuRouter {
     });
     this.options = {
       mode: "history",
-      base: "",
       linkActiveClass: "router-link-active",
       linkExactActiveClass: "router-link-exact-active",
       fallback: true,
@@ -1460,6 +1465,10 @@ export class SibuRouter {
       errorRetryDelay: 1000,
       preloadStrategy: "none",
       ...options,
+      // Normalized once (see `normalizeRouterBase`): every use of the base —
+      // matching incoming URLs, writing history — then agrees, and `"/"` or a
+      // trailing slash can no longer double the leading slash of a path.
+      base: normalizeRouterBase(options.base),
     } as Required<RouterOptions>;
 
     // Initialize state properly

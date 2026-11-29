@@ -64,6 +64,25 @@ describe("renderRoute under a router base", () => {
     expect(r.location).toBe("/app/about");
   });
 
+  it("never makes a redirect's Location protocol-relative: a base of / is no base", async () => {
+    const r = await renderRoute(routes, "/old", { router: { base: "/" } });
+    expect(r.status).toBe(302);
+    // Not "//about", which a browser reads as the host "about".
+    expect(r.location).toBe("/about");
+
+    const offHost: RouteDef[] = [{ path: "/go", redirect: "/example.com/path" }, ...routes];
+    expect((await renderRoute(offHost, "/go", { router: { base: "/" } })).location).toBe("/example.com/path");
+  });
+
+  it("normalizes a base with a trailing or doubled slash before using it", async () => {
+    for (const b of ["/app/", "//app", "app"]) {
+      const opts = { router: { base: b } };
+      const about = await renderRoute(routes, "/app/about", opts);
+      expect([b, about.status, about.route?.path]).toEqual([b, 200, "/about"]);
+      expect([b, (await renderRoute(routes, "/app/old", opts)).location]).toEqual([b, "/app/about"]);
+    }
+  });
+
   it("navigates programmatically with application paths", async () => {
     const appRoutes: RouteDef[] = [
       {

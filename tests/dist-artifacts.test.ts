@@ -457,6 +457,14 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // and each element queues one unmount check at a time. Measured: raw
     // ~115,070 B, gzip ~40,410 B (+~1,290 B raw, +~440 B gzip).
     //
+    // Raw 116,100 B, gzip baseline 39,970 B for lifecycle hooks in shadow
+    // roots: the observer also observes the shadow roots a watched element sits
+    // in or is moved into and the open ones in inserted subtrees, scans the
+    // document's open shadow roots for a mount waiting in a detached tree, and
+    // its subtree walks and containment checks enter shadow roots; `mount()`
+    // recognizes nodes and fragments by `nodeType`. Measured: raw ~115,950 B,
+    // gzip ~40,760 B (+~880 B raw, +~350 B gzip).
+    //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
     // on disk stays flat or shrinks. Level 9 keeps this deterministic, and the
@@ -464,8 +472,8 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // growth — it is far tighter than the 13% regression this guards against.
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
-    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(115_200);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_630 * 1.02));
+    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(116_100);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(39_970 * 1.02));
   });
 });
 

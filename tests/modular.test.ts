@@ -113,6 +113,48 @@ describe("createModuleRegistry", () => {
 
     expect(registry.resolve("inc")).toBe(2); // re-evaluated
   });
+
+  it("a reset() made while a module resolves is not undone when its factory returns", () => {
+    const registry = createModuleRegistry();
+    let runs = 0;
+    registry.register("self-resetting", () => {
+      runs++;
+      if (runs === 1) registry.reset();
+      return runs;
+    });
+
+    // The caller gets the value it asked for, but it is not cached.
+    expect(registry.resolve("self-resetting")).toBe(1);
+    expect(registry.resolve("self-resetting")).toBe(2);
+    expect(registry.resolve("self-resetting")).toBe(2); // cached from here
+  });
+
+  it("does not cache a module whose dependency's factory reset the registry", () => {
+    const registry = createModuleRegistry();
+    let depRuns = 0;
+    let appRuns = 0;
+    registry.register("dep", () => {
+      depRuns++;
+      if (depRuns === 1) registry.reset();
+      return depRuns;
+    });
+    registry.register("app", () => ++appRuns, ["dep"]);
+
+    expect(registry.resolve("app")).toBe(1);
+    // Both resolve again after the reset, then stay cached.
+    expect(registry.resolve("app")).toBe(2);
+    expect(depRuns).toBe(2);
+    expect(registry.resolve("app")).toBe(2);
+  });
+
+  it("still detects a cycle through a module in progress after a reset", () => {
+    const registry = createModuleRegistry();
+    registry.register("a", () => {
+      registry.reset();
+      return registry.resolve("a");
+    });
+    expect(() => registry.resolve("a")).toThrow("Circular dependency detected: a -> a");
+  });
 });
 
 // =============================================================================

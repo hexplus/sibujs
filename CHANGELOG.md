@@ -10,11 +10,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Nine fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Thirteen fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
   with `addRoute()`, cancelling a streamed render, a failed adopting
   hydration, `worker().loading()` with several posts in flight, a worker pool
-  whose workers fail to start, and a failed `createMicroApp().mount()`.
+  whose workers fail to start, a failed `createMicroApp().mount()`, a
+  router `base` of `"/"` or with a trailing slash, a route that clears its
+  title during SSR, a module registry reset from inside a factory, and a key
+  change while an `infiniteQuery()` is disabled.
+- The default CDN global grows by about 880 B raw, 350 B gzip (lifecycle hooks
+  in shadow roots).
 
 ### Fixed — lifecycle hooks run inside shadow roots
 
@@ -124,6 +129,54 @@ as intended, but the failed attempt's bindings stayed subscribed — to nodes th
 were never installed. The factory now runs as a render transaction, as it does
 for the root `mount()`: when it throws, the bindings and listeners it created
 are released, and the previous mount stays.
+
+### Fixed — the router `base` is normalized: no `//` redirects, no missed routes
+
+The router used `base` as configured. `renderRoute()` prepended it to a
+redirect's target, so with `base: "/"` a redirect to `/next` returned
+`Location: //next`, which a browser reads as a network-path reference — the
+visitor left for the host `next`, and a redirect to `/example.com/path` for
+`example.com`. In the browser, a history router with `base: "/app/"` compared
+`/app/users/1` with the prefix `/app//`, so it was not stripped and matched no
+route, and history writes produced `/app//about`; with `base: "/"` they wrote
+`//about`, which `pushState` refuses.
+
+The base is now normalized once — one leading slash, no trailing one, `"/"` as
+no base — and that form is used to read incoming URLs, to write history and to
+build redirect locations, so a base joined to a path always leaves exactly one
+leading slash. `"/app"`, `"/app/"` and `"app"` are the same base.
+
+### Fixed — a route that clears its title leaves no stale title in SSR
+
+A route `head` with `title: null` clears the title a parent route or the router
+defaults set, and the client router honors it. On the server, the route's head
+layer reported that `null` as "no title from this layer", so a title an earlier
+head layer set stayed in the rendered page. The layer now reports a title the
+defaults or the matched routes declare and that resolves to nothing (an
+explicit `null`, or a getter returning nothing) as cleared. A route chain that
+declares no title still leaves the title to the other layers.
+
+### Fixed — `createModuleRegistry().reset()` is not undone by a running factory
+
+`reset()` returned every module to unloaded, but a resolution in progress
+marked its module loaded as soon as its factory returned. A factory that called
+`reset()` therefore had its value cached again, and the next `resolve()` served
+it despite the reset. A resolution now caches its value only if no reset
+happened while it ran; the caller still receives the value. A module still
+being resolved also keeps counting as in progress after a reset, so a factory
+that resets and then resolves its own module reports the cycle instead of
+recursing until the stack overflows.
+
+### Fixed — `infiniteQuery()` drops the old key's pages while disabled
+
+A key change clears an `infiniteQuery()`'s pages and restarts pagination from
+`initialPageParam`, but only while the query was enabled. After pages loaded for
+key `a`, turning `enabled` off and changing the key to `b` left `pages()` and
+`data()` returning key `a`'s pages. A key change while disabled now clears the
+pages, the page params and the error at once, and abandons a page fetch still
+running for the old key — its page is not appended and the fetching flags come
+down. The first page for the new key loads when `enabled` turns on. Turning
+`enabled` off with the key unchanged still keeps the pages.
 
 ## [4.15.4] — 2026-11-28
 
