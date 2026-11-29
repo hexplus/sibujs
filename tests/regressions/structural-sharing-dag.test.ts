@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resource } from "../../src/data/resource";
 import { applyStructuralSharing, replaceEqualDeep } from "../../src/data/structuralSharing";
 import { applyStructuralSharing as applyReference } from "../support/structural-sharing-4.15.3";
 
@@ -106,6 +107,47 @@ describe("shared subgraphs", () => {
     expect(out.ancestor.c).toBeDefined();
     expect((out.ancestor.c as unknown[])[0]).toBe(out.ancestor);
     expect(out).toStrictEqual(applyReference(true, prev, next));
+  });
+
+  it("do not run getters in a subtree kept by reference", () => {
+    // The cycle scan runs on the first shared object and covers the whole of
+    // `next`, including `kept`, which the reconciliation never enters.
+    const lazy = vi.fn(() => {
+      throw new Error("Not available yet");
+    });
+    const kept = {
+      get lazy() {
+        return lazy();
+      },
+    };
+    const shared = { v: 1 };
+    const prev = { a: { v: 1 }, b: { v: 1 }, kept };
+    const next = { a: shared, b: shared, kept };
+
+    expect(replaceEqualDeep(prev, next)).toBe(prev);
+    expect(lazy).not.toHaveBeenCalled();
+  });
+
+  it("keep an unchanged resource result when it holds a getter", async () => {
+    const kept = {
+      get lazy(): number {
+        throw new Error("Not available yet");
+      },
+    };
+    const fetchResult = () => {
+      const shared = { v: 1 };
+      return { a: shared, b: shared, kept };
+    };
+    const r = resource(async () => fetchResult());
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const first = r.data();
+    expect(first).toBeDefined();
+
+    await r.refetch();
+
+    // An unchanged refetch keeps the committed reference.
+    expect(r.data()).toBe(first);
+    r.dispose();
   });
 
   it("are still reconciled path by path when next has a cycle", () => {

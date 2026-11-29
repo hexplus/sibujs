@@ -69,13 +69,14 @@ interface Walk {
   path: Map<object, number>;
   cycleTo: number;
   /**
-   * Whether `next` (`root`) is free of cycles: unknown until the walk first
-   * reaches a finished container again, which a plain tree never does.
+   * Whether finished pairs may be reused, decided by {@link pairsReusable}
+   * when the walk first reaches a finished container again, which a plain
+   * tree never does. Unknown until then.
    */
-  acyclic: boolean | undefined;
+  reusable: boolean | undefined;
   root: unknown;
   /**
-   * Completed pairs, recorded once `next` is known to be acyclic: the result
+   * Completed pairs, recorded once pairs are known to be reusable: the result
    * of every (`next`, `prev`) pair of containers reconciled since. A shared
    * subgraph (one object reachable along several paths) was reconciled again
    * along every path, so a graph that doubles its fan-in at each level took
@@ -83,8 +84,8 @@ interface Walk {
    * container met against several `prev`s, alternately, keeps every result.
    *
    * Reusing a pair is exact only without cycles, because a walk that can reach
-   * the current path depends on that path. A cyclic `next` records nothing and
-   * is walked exactly as before.
+   * the current path depends on that path. A `next` that has a cycle, or may
+   * have one, records nothing and is walked exactly as before.
    *
    * Containers finished before recording started are walked once more when
    * reached again, and may yield a second, equal copy; each is recorded then,
@@ -100,7 +101,7 @@ function newWalk(root: unknown): Walk {
   return {
     path: new Map(),
     cycleTo: Number.POSITIVE_INFINITY,
-    acyclic: undefined,
+    reusable: undefined,
     root,
     done: null,
   };
@@ -111,34 +112,50 @@ function isContainer(value: unknown): value is object {
 }
 
 /**
- * The children `reconcile()` may descend into: every own array index up to
- * `length`, enumerable or not, and an object's own enumerable string keys.
+ * The children `reconcile()` may descend into — every own array index up to
+ * `length`, enumerable or not, and an object's own enumerable string keys —
+ * read from their descriptors, so no getter runs. `null` when one of them is
+ * an accessor: what it returns is unknown without calling it.
  */
-function childrenOf(node: object): unknown[] {
-  if (!Array.isArray(node)) return Object.values(node);
+function childrenOf(node: object): unknown[] | null {
+  const keys: Array<string | number> = Array.isArray(node)
+    ? Array.from({ length: node.length }, (_, i) => i)
+    : Object.keys(node);
   const children: unknown[] = [];
-  for (let i = 0; i < node.length; i++) {
-    if (Object.hasOwn(node, i)) children.push(node[i]);
+  for (const key of keys) {
+    const descriptor = Object.getOwnPropertyDescriptor(node, key);
+    if (!descriptor) continue;
+    if (!("value" in descriptor)) return null;
+    children.push(descriptor.value);
   }
   return children;
 }
 
 /**
- * Whether no plain object or array reachable from `root` through plain objects
- * and arrays reaches itself again, following the same edges `reconcile()` can.
- * Iterative, and linear in the distinct containers: a shared subgraph is
- * entered once.
+ * Whether finished pairs can be reused: no plain object or array reachable
+ * from `root` through plain objects and arrays reaches itself again, following
+ * the edges `reconcile()` can, and none of them has an accessor among those
+ * edges.
+ *
+ * The scan also covers subtrees the reconciliation never enters, such as one
+ * kept by reference, so it reads descriptors rather than values: it must not
+ * run a getter the reconciliation would not have run. An accessor answers
+ * `false`, conservatively. Iterative, and linear in the distinct containers: a
+ * shared subgraph is entered once.
  */
-function isAcyclic(root: unknown): boolean {
+function pairsReusable(root: unknown): boolean {
   if (!isContainer(root)) return true;
   // On the current DFS path -> true; finished -> false.
   const state = new Map<object, boolean>();
   const stack: Array<{ node: object; children: unknown[]; next: number }> = [];
-  const enter = (node: object) => {
+  const enter = (node: object): boolean => {
+    const children = childrenOf(node);
+    if (!children) return false;
     state.set(node, true);
-    stack.push({ node, children: childrenOf(node), next: 0 });
+    stack.push({ node, children, next: 0 });
+    return true;
   };
-  enter(root);
+  if (!enter(root)) return false;
   while (stack.length > 0) {
     const frame = stack[stack.length - 1]!;
     if (frame.next === frame.children.length) {
@@ -150,7 +167,7 @@ function isAcyclic(root: unknown): boolean {
     if (!isContainer(child)) continue;
     const onPath = state.get(child);
     if (onPath === true) return false;
-    if (onPath === undefined) enter(child);
+    if (onPath === undefined && !enter(child)) return false;
   }
   return true;
 }
@@ -174,9 +191,9 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     // A finished container reached again along another path. The first time,
     // find out whether pairs can be reused; this subtree is walked once more,
     // and recorded from then on.
-    if (walk.acyclic === undefined) {
-      walk.acyclic = isAcyclic(walk.root);
-      if (walk.acyclic) walk.done = new Map();
+    if (walk.reusable === undefined) {
+      walk.reusable = pairsReusable(walk.root);
+      if (walk.reusable) walk.done = new Map();
     }
     const results = walk.done?.get(nextObject);
     if (results?.has(prev as object)) return results.get(prev as object);
@@ -252,7 +269,7 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
   // No copy yet means every child resolved to its `prev` child: an explicit
   // write (`newRoot`) still gets a new top-level reference.
   else result = copy ?? startCopy(next as object, nextKeys, prevRecord, nextKeys.length);
-  // Recorded only for an acyclic `next`. (`newRoot` applies at depth 0: the
+  // Recorded only once pairs are reusable. (`newRoot` applies at depth 0: the
   // root is never reached again without a cycle.)
   if (walk.done) {
     let results = walk.done.get(nextObject);

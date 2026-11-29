@@ -86,7 +86,8 @@ to the number of paths, not of objects: a graph built as
 100 ms per comparison. Each pair of old and new objects is now reconciled once
 per comparison, and such a graph takes microseconds. A shared object that
 changed is also rebuilt as one copy, as in the new data, rather than one copy
-per path. Data with cycles is reconciled exactly as before.
+per path. Data with cycles, or with getters on its plain objects and arrays,
+is reconciled exactly as before, and no getter runs that did not run before.
 
 The reconciliation also no longer builds a candidate copy of every object it
 compares: it allocates one only once neither the old nor the new object can be
