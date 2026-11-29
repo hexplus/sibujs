@@ -41,15 +41,40 @@ export function pointerLock(): {
     };
   }
 
-  const handler = () => {
-    setLocked(!!document.pointerLockElement);
+  // The lock belongs to the requested element's own document: for an element in
+  // an iframe, that document fires `pointerlockchange` and reports the locked
+  // element, while the outer one reports none. Reading only the global document
+  // kept `locked()` false after a granted request and sent `exit()` to the wrong
+  // document. Every document a request was made in is listened to, until
+  // `dispose()`.
+  const documents = new Set<Document>();
+  /** The document that holds the lock now, among those listened to. */
+  const lockHolder = (): Document | null => {
+    for (const doc of documents) if (doc.pointerLockElement) return doc;
+    return null;
   };
-  document.addEventListener("pointerlockchange", handler);
+  // Read across every document: a lock moving from one document to another
+  // fires in both, in no set order.
+  const handler = () => {
+    setLocked(lockHolder() !== null);
+  };
+  const listen = (doc: Document): void => {
+    if (documents.has(doc)) return;
+    documents.add(doc);
+    doc.addEventListener("pointerlockchange", handler);
+  };
+  listen(document);
+  // The document of the latest request: where `exit()` goes while no listened
+  // document reports a lock (a request still pending, say).
+  let lastDocument: Document = document;
 
   function request(element: Element): Promise<void> {
     if (typeof element.requestPointerLock !== "function") {
       return Promise.resolve();
     }
+    const doc = element.ownerDocument ?? document;
+    listen(doc);
+    lastDocument = doc;
     // Modern browsers return a promise that rejects on refusal; discarding it
     // turned permission failures into unhandled rejections nobody could catch.
     // Older implementations return undefined, and some throw synchronously —
@@ -63,13 +88,15 @@ export function pointerLock(): {
   }
 
   function exit() {
-    if (typeof document.exitPointerLock === "function") {
-      document.exitPointerLock();
+    const doc = lockHolder() ?? lastDocument;
+    if (typeof doc.exitPointerLock === "function") {
+      doc.exitPointerLock();
     }
   }
 
   function dispose() {
-    document.removeEventListener("pointerlockchange", handler);
+    for (const doc of documents) doc.removeEventListener("pointerlockchange", handler);
+    documents.clear();
   }
 
   return { locked, request, exit, dispose };

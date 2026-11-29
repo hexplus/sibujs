@@ -11,6 +11,8 @@ function resolveTarget(target: ElementTarget): () => HTMLElement | null {
  * resize tracks the dimensions of a target element reactively.
  * Uses the ResizeObserver API to monitor size changes.
  *
+ * While the target is `null`, `width` and `height` are `0`.
+ *
  * @param target Reactive getter or ref returning the HTMLElement to observe (or null)
  * @returns Object with reactive width/height getters and a dispose function
  */
@@ -35,7 +37,16 @@ export function resize(target: ElementTarget): {
       observer = null;
     }
 
-    if (!el) return;
+    if (!el) {
+      // Nothing is measured: back to the initial 0 × 0. Returning with the
+      // values as they were kept reporting the last element's size for as
+      // long as the target stayed null.
+      batch(() => {
+        setWidth(0);
+        setHeight(0);
+      });
+      return;
+    }
 
     observer = new ResizeObserver((entries) => {
       const entry = entries[0];

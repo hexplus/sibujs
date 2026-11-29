@@ -10,7 +10,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Eighteen fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Twenty fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
   with `addRoute()`, cancelling a streamed render, a failed adopting
   hydration, `worker().loading()` with several posts in flight, a worker pool
@@ -20,8 +20,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   change while an `infiniteQuery()` is disabled, `offlineStore()` instances on
   one database pushing the same changes, `immediate: false` on a
   source-driven `resource()`, `stream()` reconnection, a streamed `Suspense`
-  whose `nodes()` throws, and a `reactiveArray()` sort whose comparator
-  throws.
+  whose `nodes()` throws, a `reactiveArray()` sort whose comparator throws,
+  `resize()` once its target is gone, and `pointerLock()` on an element in an
+  iframe.
 - **Behavior change — `stream()` no longer lets the browser reconnect on its
   own.** A dropped Server-Sent Events connection now ends with `status()`
   `"closed"` unless `autoReconnect: true` is set. A stream that relied on the
@@ -245,6 +246,25 @@ the cached snapshot and every subscriber kept the old order, until another
 mutation exposed the half-sorted state. `sort()` now sorts a copy and commits it
 only when the sort completes, as `array()` and `reactiveArray()`'s `map()`
 already did: a throwing comparator changes nothing.
+
+### Fixed — `resize()` reports 0 × 0 once its target is gone
+
+When `resize()`'s target became `null`, it stopped observing the element but
+left `width()` and `height()` at that element's last size, so a layout driven by
+them kept using the measurements of an element that was no longer there. Both
+now return to `0` while the target is `null`, and a new target is measured as
+before.
+
+### Fixed — `pointerLock()` follows the lock into an iframe
+
+`pointerLock().request(element)` asked the element for the lock, but the
+controller listened for `pointerlockchange` and read the locked element on the
+page's own document, and `exit()` released the lock there. For an element in an
+iframe, the lock and its events belong to the iframe's document, so `locked()`
+stayed `false` after a granted request and `exit()` addressed a document with
+no lock. The controller now also listens on the document of each element it is
+asked to lock, reports `locked()` from whichever document holds the lock, and
+exits through that document; `dispose()` removes every listener.
 
 ## [4.15.4] — 2026-11-28
 
