@@ -10,9 +10,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. One adoption fix for disabled options and three performance
-  fixes (lifecycle hooks, `VirtualList` scrolling and router pattern matching);
-  everything else is tooling and tests.
+- No API changes. One adoption fix for disabled options and four performance
+  fixes (lifecycle hooks, `VirtualList` scrolling, router pattern matching and
+  structural sharing in `query()` / `resource()`); everything else is tooling
+  and tests.
 
 ### Fixed — adopting hydration no longer re-selects disabled options
 
@@ -74,6 +75,26 @@ route table being scanned twice per navigation. Each pattern route now keeps its
 compiled pattern for as long as the route table is unchanged, so it is compiled
 once; adding or removing a route compiles the patterns again on first use.
 Static paths were not affected.
+
+### Fixed — structural sharing of shared subgraphs is linear
+
+When `query()` or `resource()` reconciled a new result against the previous
+one, a subgraph reachable along several paths was reconciled again along each.
+Data where one object is referenced from many places took time proportional
+to the number of paths, not of objects: a graph built as
+`x = { left: x, right: x }` 18 times over, 19 distinct objects, took about
+100 ms per comparison. Each pair of old and new objects is now reconciled once
+per comparison, and such a graph takes microseconds. A shared object that
+changed is also rebuilt as one copy, as in the new data, rather than one copy
+per path. Data with cycles, or with getters on its plain objects and arrays,
+is reconciled exactly as before, and no getter runs that did not run before.
+
+The reconciliation also no longer builds a candidate copy of every object it
+compares: it allocates one only once neither the old nor the new object can be
+returned as is, from the values already read, so each property is still read
+once on the new side (and now once, not twice, on the old side). Comparing
+ordinary data, such as arrays of 1,000 to 50,000 small objects, takes about as
+long as before.
 
 ### Changed — development toolchain
 
