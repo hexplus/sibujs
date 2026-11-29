@@ -52,9 +52,10 @@ function isPlainArray(value: unknown): value is unknown[] {
  * Recursion state for one reconciliation.
  *
  * `path` maps every `next` container on the current recursion path to its
- * depth. Data with back-references (`{ children: [{ parent: root }] }`) used to
- * recurse until the stack overflowed, on every single commit. Reaching a
- * container that is already on the path is a cycle.
+ * depth, and every container already reconciled to {@link DONE}. Data with
+ * back-references (`{ children: [{ parent: root }] }`) used to recurse until the
+ * stack overflowed, on every single commit. Reaching a container that is on the
+ * path is a cycle; reaching a finished one means `next` shares a subgraph.
  *
  * `cycleTo` is the shallowest depth a cycle below the current frame points
  * back to. Every container from that depth down to the back-reference is part
@@ -67,6 +68,80 @@ function isPlainArray(value: unknown): value is unknown[] {
 interface Walk {
   path: Map<object, number>;
   cycleTo: number;
+  /**
+   * Whether `next` (`root`) is free of cycles: unknown until the walk first
+   * reaches a finished container again, which a plain tree never does.
+   */
+  acyclic: boolean | undefined;
+  root: unknown;
+  /**
+   * Completed pairs, recorded once `next` is known to be acyclic: each `next`
+   * container reconciled since, with the `prev` it was reconciled against and
+   * the result. A shared subgraph (one object reachable along several paths)
+   * was reconciled again along every path, so a graph that doubles its fan-in
+   * at each level took 2^depth visits for depth + 1 objects. Only the last
+   * `prev` per `next` is kept: a container met against several `prev`s is
+   * reconciled again.
+   *
+   * Reusing a pair is exact only without cycles, because a walk that can reach
+   * the current path depends on that path. A cyclic `next` records nothing and
+   * is walked exactly as before.
+   *
+   * Containers finished before recording started are walked once more when
+   * reached again, and may yield a second, equal copy; each is recorded then,
+   * so the whole reconciliation stays within twice the work of a tree walk.
+   */
+  donePrev: Map<object, unknown> | null;
+  doneResult: Map<object, unknown> | null;
+}
+
+/** `path` value of a container that has been reconciled. */
+const DONE = -1;
+
+function newWalk(root: unknown): Walk {
+  return {
+    path: new Map(),
+    cycleTo: Number.POSITIVE_INFINITY,
+    acyclic: undefined,
+    root,
+    donePrev: null,
+    doneResult: null,
+  };
+}
+
+function isContainer(value: unknown): value is object {
+  return isPlainArray(value) || isPlainObject(value);
+}
+
+/**
+ * Whether no plain object or array reachable from `root` through plain objects
+ * and arrays reaches itself again. Iterative, and linear in the distinct
+ * containers: a shared subgraph is entered once.
+ */
+function isAcyclic(root: unknown): boolean {
+  if (!isContainer(root)) return true;
+  // On the current DFS path -> true; finished -> false.
+  const state = new Map<object, boolean>();
+  const stack: Array<{ node: object; children: unknown[]; next: number }> = [];
+  const enter = (node: object) => {
+    state.set(node, true);
+    stack.push({ node, children: Object.values(node), next: 0 });
+  };
+  enter(root);
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1]!;
+    if (frame.next === frame.children.length) {
+      state.set(frame.node, false);
+      stack.pop();
+      continue;
+    }
+    const child = frame.children[frame.next++];
+    if (!isContainer(child)) continue;
+    const onPath = state.get(child);
+    if (onPath === true) return false;
+    if (onPath === undefined) enter(child);
+  }
+  return true;
 }
 
 function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newRoot: boolean): unknown {
@@ -80,9 +155,24 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
 
   const nextObject = next as object;
   const seenAt = walk.path.get(nextObject);
-  if (seenAt !== undefined) {
+  if (seenAt !== undefined && seenAt !== DONE) {
     walk.cycleTo = Math.min(walk.cycleTo, seenAt);
     return next;
+  }
+  if (seenAt === DONE) {
+    // A finished container reached again along another path. The first time,
+    // find out whether pairs can be reused; this subtree is walked once more,
+    // and recorded from then on.
+    if (walk.acyclic === undefined) {
+      walk.acyclic = isAcyclic(walk.root);
+      if (walk.acyclic) {
+        walk.donePrev = new Map();
+        walk.doneResult = new Map();
+      }
+    }
+    if (walk.doneResult?.has(nextObject) && Object.is(walk.donePrev!.get(nextObject), prev)) {
+      return walk.doneResult.get(nextObject);
+    }
   }
 
   const prevRecord = prev as Record<string | number, unknown>;
@@ -92,9 +182,10 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     : Object.keys(nextRecord);
   const prevSize = arrays ? (prev as unknown[]).length : Object.keys(prevRecord).length;
 
-  const copy: Record<string | number, unknown> = arrays
-    ? (new Array(nextKeys.length) as unknown as Record<number, unknown>)
-    : Object.create(Object.getPrototypeOf(next));
+  // Allocated only once the result can be neither `prev` nor `next`: most
+  // reconciliations end with one of the two, and building a candidate copy of
+  // every container they traverse was most of their allocation.
+  let copy: Record<string | number, unknown> | null = null;
 
   // `allFromPrev`: every child resolved to the old reference → `prev` is equal.
   // `allFromNext`: no child was swapped for an old one → `next` already IS the
@@ -105,7 +196,8 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
   const outerCycleTo = walk.cycleTo;
   walk.cycleTo = Number.POSITIVE_INFINITY;
   walk.path.set(nextObject, depth);
-  for (const key of nextKeys) {
+  for (let k = 0; k < nextKeys.length; k++) {
+    const key = nextKeys[k]!;
     // Array indices are iterated by length, so a hole is visited too. It must
     // stay a hole: a hole and an explicit `undefined` are different arrays
     // (`0 in a`, `Object.keys`, `map` and `forEach` all tell them apart), so
@@ -114,7 +206,11 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     // was created with holes; writing `undefined` would turn it into a real
     // element.
     if (arrays && !Object.hasOwn(nextRecord, key)) {
-      if (Object.hasOwn(prevRecord, key)) allFromPrev = false;
+      if (allFromPrev && Object.hasOwn(prevRecord, key)) {
+        // Every earlier child resolved to its `prev` child.
+        if (copy === null && !allFromNext) copy = startCopy(next as unknown[], nextKeys, prevRecord, k);
+        allFromPrev = false;
+      }
       continue;
     }
     const nextChild = nextRecord[key];
@@ -123,31 +219,79 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
     // a hole in `prev` → a real element in `next` is one too.
     const hasPrev = Object.hasOwn(prevRecord, key);
     const shared = hasPrev ? reconcile(prevRecord[key], nextChild, depth + 1, walk, false) : nextChild;
-    // `"__proto__"` is DEFINED, never assigned. `copy` inherits from
-    // `Object.prototype`, so `copy["__proto__"] = x` would invoke the inherited
-    // setter and turn a JSON payload's OWN `"__proto__"` key into the rebuilt
-    // object's prototype — `{"__proto__": {"isAdmin": true}}` from a server
-    // response surfacing as an inherited `data.isAdmin === true`. It is the only
-    // key with an inherited setter, so every other key keeps the cheap
-    // assignment rather than paying for a descriptor on large payloads.
-    if (key === "__proto__") {
-      Object.defineProperty(copy, key, { value: shared, writable: true, enumerable: true, configurable: true });
-    } else {
-      copy[key] = shared;
+    const fromPrev: boolean = allFromPrev && hasPrev && Object.is(shared, prevRecord[key]);
+    const fromNext: boolean = allFromNext && Object.is(shared, nextChild);
+    if (copy === null && !fromPrev && !fromNext) {
+      // The first child after which the result can be neither `prev` nor
+      // `next`. Every earlier child resolved to the source whose flag was
+      // still set: the `next` child while `allFromNext` held, else the `prev`
+      // one.
+      copy = startCopy(next as object, nextKeys, allFromNext ? nextRecord : prevRecord, k);
     }
-    if (!hasPrev || !Object.is(shared, prevRecord[key])) allFromPrev = false;
-    if (!Object.is(shared, nextChild)) allFromNext = false;
+    if (copy !== null) assign(copy, key, shared);
+    allFromPrev = fromPrev;
+    allFromNext = fromNext;
   }
-  walk.path.delete(nextObject);
+  walk.path.set(nextObject, DONE);
   const reached = walk.cycleTo;
   // A cycle pointing at THIS container is closed here; one pointing higher is
   // still open and marks the ancestors in between.
   walk.cycleTo = Math.min(outerCycleTo, reached < depth ? reached : Number.POSITIVE_INFINITY);
 
   if (reached <= depth) return next;
-  if (allFromPrev && !newRoot) return prev;
-  if (allFromNext) return next;
+  let result: unknown;
+  if (allFromPrev && !newRoot) result = prev;
+  else if (allFromNext) result = next;
+  // No copy yet means every child resolved to its `prev` child: an explicit
+  // write (`newRoot`) still gets a new top-level reference.
+  else result = copy ?? startCopy(next as object, nextKeys, prevRecord, nextKeys.length);
+  // Recorded only for an acyclic `next`. (`newRoot` applies at depth 0: the
+  // root is never reached again without a cycle.)
+  if (walk.doneResult) {
+    walk.donePrev!.set(nextObject, prev);
+    walk.doneResult.set(nextObject, result);
+  }
+  return result;
+}
+
+/**
+ * The copy `reconcile()` returns once neither `prev` nor `next` can be, holding
+ * the first `count` keys of `next`, each taken from `source`. Array holes stay
+ * holes: the copy is created with them, and nothing is written there.
+ */
+function startCopy(
+  next: object,
+  nextKeys: Array<string | number>,
+  source: Record<string | number, unknown>,
+  count: number,
+): Record<string | number, unknown> {
+  const arrays = Array.isArray(next);
+  const copy: Record<string | number, unknown> = arrays
+    ? (new Array(nextKeys.length) as unknown as Record<number, unknown>)
+    : Object.create(Object.getPrototypeOf(next));
+  for (let j = 0; j < count; j++) {
+    const key = nextKeys[j]!;
+    if (arrays && !Object.hasOwn(next, key)) continue;
+    assign(copy, key, source[key]);
+  }
   return copy;
+}
+
+/**
+ * `copy[key] = value`, except `"__proto__"`, which is DEFINED, never assigned.
+ * `copy` inherits from `Object.prototype`, so `copy["__proto__"] = x` would
+ * invoke the inherited setter and turn a JSON payload's OWN `"__proto__"` key
+ * into the rebuilt object's prototype — `{"__proto__": {"isAdmin": true}}` from
+ * a server response surfacing as an inherited `data.isAdmin === true`. It is
+ * the only key with an inherited setter, so every other key keeps the cheap
+ * assignment rather than paying for a descriptor on large payloads.
+ */
+function assign(copy: Record<string | number, unknown>, key: string | number, value: unknown): void {
+  if (key === "__proto__") {
+    Object.defineProperty(copy, key, { value, writable: true, enumerable: true, configurable: true });
+  } else {
+    copy[key] = value;
+  }
 }
 
 /**
@@ -161,7 +305,7 @@ function reconcile(prev: unknown, next: unknown, depth: number, walk: Walk, newR
  * `next` unshared (see {@link Walk}).
  */
 export function replaceEqualDeep<T>(prev: unknown, next: T): T {
-  return reconcile(prev, next, 0, { path: new Map(), cycleTo: Number.POSITIVE_INFINITY }, false) as T;
+  return reconcile(prev, next, 0, newWalk(next), false) as T;
 }
 
 /**
@@ -194,5 +338,5 @@ export function applyStructuralSharing<T>(
     const shared = option(prev, next);
     return forceNew && Object.is(shared, prev) ? next : shared;
   }
-  return reconcile(prev, next, 0, { path: new Map(), cycleTo: Number.POSITIVE_INFINITY }, forceNew) as T;
+  return reconcile(prev, next, 0, newWalk(next), forceNew) as T;
 }
