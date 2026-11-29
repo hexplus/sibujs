@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { div, span } from "../src/core/rendering/html";
+import { signal } from "../src/core/signals/signal";
 import { createMicroApp, createSharedScope } from "../src/platform/microfrontend";
 
 // ---------------------------------------------------------------------------
@@ -26,6 +28,32 @@ describe("createMicroApp", () => {
   });
 
   describe("mount", () => {
+    it("releases the bindings of a component that throws, and keeps the previous mount", () => {
+      const app = createMicroApp({ name: "rollback" });
+      document.body.appendChild(app.element);
+      app.mount(() => span("kept") as HTMLElement);
+      const kept = app.element.firstChild;
+
+      const [count, setCount] = signal(0);
+      let reads = 0;
+      expect(() =>
+        app.mount(() => {
+          div(() => {
+            reads++;
+            return String(count());
+          });
+          throw new Error("factory failed");
+        }),
+      ).toThrow("factory failed");
+      expect(reads).toBe(1);
+
+      // The failed attempt's binding no longer follows `count`.
+      setCount(1);
+      expect(reads).toBe(1);
+      expect(app.element.firstChild).toBe(kept);
+      document.body.removeChild(app.element);
+    });
+
     it("should render a component inside the container", () => {
       const app = createMicroApp({ name: "m1" });
       document.body.appendChild(app.element);

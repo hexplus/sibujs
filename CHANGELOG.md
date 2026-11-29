@@ -10,9 +10,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API changes. Five fixes: lifecycle hooks inside shadow roots, `mount()`
+- No API changes. Nine fixes: lifecycle hooks inside shadow roots, `mount()`
   and SSR serialization of nodes from another realm, aliases of routes added
-  with `addRoute()`, and cancelling a streamed render.
+  with `addRoute()`, cancelling a streamed render, a failed adopting
+  hydration, `worker().loading()` with several posts in flight, a worker pool
+  whose workers fail to start, and a failed `createMicroApp().mount()`.
 
 ### Fixed — lifecycle hooks run inside shadow roots
 
@@ -67,6 +69,61 @@ waiting for a Suspense boundary, the render stopped, but the stream's pending
 pull kept waiting for a chunk that would never come, holding the render's
 channel for as long as the stream was kept alive. Cancelling now ends that
 wait, and the pull settles without touching the closed stream.
+
+### Fixed — a failed adopting hydration leaves the server markup intact
+
+Adopting hydration strips each server element's `data-sibu-h` id and most of
+its attributes as soon as the client claims it, and swaps server text for the
+client's. When the component threw after claiming an element,
+`hydrate(App, root, { strategy: "adopt" })` rejected with the page
+half-adopted: attributes missing, text swapped, the bindings and listeners the
+client had attached to the claimed elements still live, and the ids a retry
+needs gone.
+
+A hydration that fails — in the component, or later, such as in an
+`onMismatch` callback — now releases the bindings it created and the listeners
+it added to server elements, and puts the server markup back: each claimed
+element's attributes, ids included; split text; every server node in its
+place, with the client's nodes removed; and the form controls' live state.
+They are the same nodes, and attributes or nodes that did not change are not
+touched, so nothing reloads. A retry adopts the markup as if the first attempt
+had not run.
+
+### Fixed — `worker().loading()` stays true until every post is answered
+
+`worker()` set `loading` on each `post()` and cleared it on any reply, so after
+`post(a)` and `post(b)`, the reply to `a` reported "not loading" while `b` was
+still running, and replies arriving out of order did the same. `worker()` now
+counts the posts awaiting a reply: `result` is still the latest reply, and
+`loading` stays true until each post has had one. A post that fails to clone is
+not counted, an extra reply does not make the count negative, and `terminate()`
+or a worker error clears it.
+
+### Fixed — a worker pool no longer hangs on workers that fail to start
+
+`createWorkerPool()` listened for a worker's errors only while it had a task in
+flight. A worker whose script failed to load or parse before the first
+`execute()` — an object method passed as the worker function, for one, whose
+method syntax is not valid in the generated `self.onmessage = …` — went
+unnoticed, and the tasks later posted to it never settled. One that failed with
+a task in flight rejected that task, and the next task queued behind it was
+posted to the dead worker and never settled either.
+
+Each worker's listeners are now attached when it is created, and its script
+reports when it has run. A worker that fails before then is terminated and
+dropped from the pool: the tasks given to it, which it never ran, move to the
+remaining workers, and once none remains, pending and later tasks reject with
+the startup error. An error after a worker started still rejects only the task
+it was running, and the worker stays in the pool.
+
+### Fixed — a failed `createMicroApp().mount()` releases what it built
+
+`createMicroApp().mount()` called the component factory directly. A factory
+that created reactive bindings and then threw left the previous mount in place,
+as intended, but the failed attempt's bindings stayed subscribed — to nodes that
+were never installed. The factory now runs as a render transaction, as it does
+for the root `mount()`: when it throws, the bindings and listeners it created
+are released, and the previous mount stays.
 
 ## [4.15.4] — 2026-11-28
 

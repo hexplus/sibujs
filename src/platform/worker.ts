@@ -62,6 +62,10 @@ function workerSource(fn: unknown, api: string): string {
  * and should call `postMessage` to send results back. It is serialized
  * into a Blob URL, so it must be self-contained (no closures).
  *
+ * Each `post()` is expected to get one reply. `result` is the latest reply,
+ * and `loading` stays true until every post has been answered, in whatever
+ * order the replies arrive.
+ *
  * **CSP Warning:** This function serializes the provided function via `.toString()`
  * and executes it inside a `blob:` URL Worker. This is equivalent to `eval()` and
  * is incompatible with strict Content Security Policies that restrict
@@ -87,6 +91,10 @@ export function worker<TInput = unknown, TOutput = unknown>(
 
   let worker: Worker | null = null;
   let blobUrl: string | null = null;
+  // Posts not answered yet, one reply each. `loading` stays true until every
+  // one has been: clearing it on any reply reported "not loading" while a
+  // later post was still running.
+  let pending = 0;
 
   const revokeBlobUrl = () => {
     if (blobUrl) {
@@ -106,6 +114,9 @@ export function worker<TInput = unknown, TOutput = unknown>(
 
     worker.addEventListener("message", (e: MessageEvent<TOutput>) => {
       revokeBlobUrl();
+      // Extra replies (a worker answering one post more than once) never take
+      // the count below zero.
+      if (pending > 0) pending--;
       // A reply is the latest outcome, so it clears any error left by a post
       // that failed to clone while this request was in flight — otherwise the
       // hook would show a good result and an unrelated call's error together.
@@ -113,12 +124,14 @@ export function worker<TInput = unknown, TOutput = unknown>(
       batch(() => {
         setResult(e.data);
         setError(null);
-        setLoading(false);
+        setLoading(pending > 0);
       });
     });
 
     worker.addEventListener("error", (e: ErrorEvent) => {
       revokeBlobUrl();
+      // The worker is terminated below: nothing outstanding will be answered.
+      pending = 0;
       setError(new Error(e.message || "Worker error"));
       setLoading(false);
       // Mirror workerFn behavior: terminate on uncaught error so subsequent
@@ -144,6 +157,7 @@ export function worker<TInput = unknown, TOutput = unknown>(
       setError(toError(err));
       return;
     }
+    pending++;
     batch(() => {
       setLoading(true);
       setError(null);
@@ -156,6 +170,7 @@ export function worker<TInput = unknown, TOutput = unknown>(
     worker.terminate();
     worker = null;
     revokeBlobUrl();
+    pending = 0;
     setLoading(false);
   }
 
@@ -294,6 +309,11 @@ export interface WorkerPool<TInput, TOutput> {
  * Tasks are distributed across workers using round-robin scheduling.
  * Each worker is created from the same inline function.
  *
+ * A worker whose script fails to load or parse — before it ever runs a task —
+ * is dropped from the pool: the tasks given to it go to the remaining workers,
+ * and when none remain every pending and later task is rejected with that
+ * error. An error while a task runs rejects that task only.
+ *
  * **Trust boundary:** as with `worker()`, the function's source is evaluated in
  * a `blob:` worker. Only a function object is accepted, never a string.
  *
@@ -309,14 +329,24 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
   const size = poolSize || (typeof navigator !== "undefined" && navigator.hardwareConcurrency) || 4;
 
   type Slot = { data: TInput; resolve: (v: TOutput) => void; reject: (e: Error) => void };
-  type Slot2 = Slot & { onMsg: (e: MessageEvent<TOutput>) => void; onErr: (e: ErrorEvent) => void };
   const workers: Worker[] = [];
   const queues: Slot[][] = [];
-  const inflight: (Slot2 | null)[] = [];
+  const inflight: (Slot | null)[] = [];
+  // Whether each worker's script has run, and whether it failed to. A script
+  // that does not parse never runs, and its worker answers nothing: tasks
+  // posted to it waited forever. Each worker's listeners are attached when it
+  // is created, so an error before its first task is seen.
+  const started: boolean[] = [];
+  const failed: boolean[] = [];
+  // The error the last worker to fail started with, once none is left.
+  let unavailable: Error | null = null;
   let currentIndex = 0;
   let alive = true;
   let blobUrl: string | null = null;
   let firedOnce = false;
+  // Posted by the worker's script once it has run, before any task: told apart
+  // from a reply by a token no task reply carries.
+  const READY = `__sibu_pool_ready_${Math.random().toString(36).slice(2)}`;
 
   const revokeBlobUrl = () => {
     if (blobUrl) {
@@ -325,63 +355,106 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
     }
   };
 
+  const firstEvent = () => {
+    if (!firedOnce) {
+      firedOnce = true;
+      revokeBlobUrl();
+    }
+  };
+
   function dispatchNext(idx: number) {
     // Loop rather than recurse: each task that fails to clone releases the slot
     // immediately, so a run of bad payloads must not grow the stack.
-    while (alive && !inflight[idx] && queues[idx].length > 0) {
+    while (alive && !failed[idx] && !inflight[idx] && queues[idx].length > 0) {
       dispatchOne(idx);
     }
   }
 
   function dispatchOne(idx: number) {
-    const w = workers[idx];
     const slot = queues[idx].shift() as Slot;
-    const onMsg = (e: MessageEvent<TOutput>) => {
-      if (!firedOnce) {
-        firedOnce = true;
-        revokeBlobUrl();
-      }
-      w.removeEventListener("message", onMsg);
-      w.removeEventListener("error", onErr);
-      inflight[idx] = null;
-      slot.resolve(e.data);
-      dispatchNext(idx);
-    };
-    const onErr = (e: ErrorEvent) => {
-      if (!firedOnce) {
-        firedOnce = true;
-        revokeBlobUrl();
-      }
-      w.removeEventListener("message", onMsg);
-      w.removeEventListener("error", onErr);
-      inflight[idx] = null;
-      slot.reject(new Error(e.message || "Worker error"));
-      dispatchNext(idx);
-    };
-    // A task that fails to clone was never sent, so it must not hold the slot
-    // or listeners: the slot would stay in flight forever and its queue would
-    // never advance. The caller's `dispatchNext` loop moves on to the next task.
+    // A task that fails to clone was never sent, so it must not hold the slot:
+    // the slot would stay in flight forever and its queue would never advance.
+    // The caller's `dispatchNext` loop moves on to the next task.
     try {
-      w.postMessage(slot.data);
+      workers[idx].postMessage(slot.data);
     } catch (err) {
       slot.reject(toError(err));
       return;
     }
-    inflight[idx] = { ...slot, onMsg, onErr };
-    w.addEventListener("message", onMsg);
-    w.addEventListener("error", onErr);
+    inflight[idx] = slot;
+  }
+
+  /** The next worker still in the pool, round-robin; -1 when none is. */
+  function nextWorker(): number {
+    for (let tries = 0; tries < workers.length; tries++) {
+      const idx = currentIndex % workers.length;
+      currentIndex++;
+      if (!failed[idx]) return idx;
+    }
+    return -1;
+  }
+
+  function assign(slot: Slot): void {
+    const idx = nextWorker();
+    if (idx === -1) {
+      slot.reject(unavailable ?? new Error("Worker pool is not available"));
+      return;
+    }
+    queues[idx].push(slot);
+    dispatchNext(idx);
+  }
+
+  function onMessage(idx: number, e: MessageEvent<TOutput>): void {
+    firstEvent();
+    if (!started[idx]) {
+      started[idx] = true;
+      if ((e.data as unknown) === READY) return;
+    }
+    const slot = inflight[idx];
+    inflight[idx] = null;
+    slot?.resolve(e.data);
+    dispatchNext(idx);
+  }
+
+  function onError(idx: number, e: ErrorEvent): void {
+    firstEvent();
+    const err = new Error(e.message || "Worker error");
+    if (started[idx]) {
+      // The task in flight threw: reject it, and carry on with the next.
+      const slot = inflight[idx];
+      inflight[idx] = null;
+      slot?.reject(err);
+      dispatchNext(idx);
+      return;
+    }
+    // The script never ran: the worker is dropped, and what it was given —
+    // which it never ran either — goes to the workers left.
+    failed[idx] = true;
+    workers[idx].terminate();
+    if (failed.every(Boolean)) unavailable = err;
+    const orphaned = inflight[idx] ? [inflight[idx] as Slot, ...queues[idx]] : queues[idx];
+    inflight[idx] = null;
+    queues[idx] = [];
+    for (const slot of orphaned) assign(slot);
   }
 
   try {
     if (typeof Worker === "undefined") {
       throw new Error("Web Workers are not supported in this environment");
     }
-    const blob = new Blob([`self.onmessage = ${fnBody};`], { type: "application/javascript" });
+    const blob = new Blob([`self.onmessage = ${fnBody};\nself.postMessage(${JSON.stringify(READY)});`], {
+      type: "application/javascript",
+    });
     blobUrl = URL.createObjectURL(blob);
     for (let i = 0; i < size; i++) {
-      workers.push(new Worker(blobUrl));
+      const w = new Worker(blobUrl);
+      workers.push(w);
       queues.push([]);
       inflight.push(null);
+      started.push(false);
+      failed.push(false);
+      w.addEventListener("message", (e: MessageEvent<TOutput>) => onMessage(i, e));
+      w.addEventListener("error", (e: ErrorEvent) => onError(i, e));
     }
   } catch {
     revokeBlobUrl();
@@ -393,10 +466,7 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
         reject(new Error("Worker pool is not available"));
         return;
       }
-      const idx = currentIndex % workers.length;
-      currentIndex++;
-      queues[idx].push({ data, resolve, reject });
-      dispatchNext(idx);
+      assign({ data, resolve, reject });
     });
   }
 
