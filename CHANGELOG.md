@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [4.15.4] — 2026-11-28
 
 ### Upgrade notes
 
@@ -85,8 +85,10 @@ to the number of paths, not of objects: a graph built as
 `x = { left: x, right: x }` 18 times over, 19 distinct objects, took about
 100 ms per comparison. Each pair of old and new objects is now reconciled once
 per comparison, and such a graph takes microseconds. A shared object that
-changed is also rebuilt as one copy, as in the new data, rather than one copy
-per path. Data with cycles, or with getters on its plain objects and arrays,
+changed is also rebuilt as one copy, shared as in the new data, rather than one
+copy per path (an object the comparison finished before it first met a shared
+one can still come out as two equal copies). Data with cycles, or with getters
+on its plain objects and arrays,
 is reconciled exactly as before, and no getter runs that did not run before.
 
 The reconciliation also no longer builds a candidate copy of every object it
