@@ -513,6 +513,22 @@ describe("createWorkerPool", () => {
     await expect(last).resolves.toBe("last");
   });
 
+  it("keeps the shared blob URL until every worker has started or failed", async () => {
+    // Workers load in parallel: the first one's ready message or startup error
+    // says nothing about whether the others have loaded the URL yet.
+    const { ready } = poolWithReadyToken(3);
+    const url = createdUrls[0];
+    instances[0].emitMessage(ready);
+    instances[1].emitError("load failed");
+    expect(revokedUrls).not.toContain(url);
+    instances[2].emitMessage(ready);
+    expect(revokedUrls.filter((u) => u === url)).toHaveLength(1);
+    // Later errors and replies revoke nothing more.
+    instances[0].emitError("task threw");
+    instances[2].emitMessage("reply");
+    expect(revokedUrls.filter((u) => u === url)).toHaveLength(1);
+  });
+
   it("revokes the shared blob URL only once across workers", async () => {
     const pool = createWorkerPool<number, number>(() => {}, 2);
     const p1 = pool.execute(1);

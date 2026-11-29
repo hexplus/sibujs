@@ -133,6 +133,11 @@ remaining workers, and once none remains, pending and later tasks reject with
 the startup error. An error after a worker started still rejects only the task
 it was running, and the worker stays in the pool.
 
+The workers share one `blob:` URL for their script, which the pool used to
+revoke at the first event from any of them. Workers load in parallel, so that
+could revoke the URL before the others had loaded it and fail them too; it is
+now revoked once every worker has started or failed.
+
 ### Fixed — a failed `createMicroApp().mount()` releases what it built
 
 `createMicroApp().mount()` called the component factory directly. A factory

@@ -343,7 +343,11 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
   let currentIndex = 0;
   let alive = true;
   let blobUrl: string | null = null;
-  let firedOnce = false;
+  // Workers whose script has neither run nor failed yet. The shared blob URL is
+  // revoked only once this reaches zero: workers start in parallel, so the
+  // first worker's ready message or error says nothing about whether the others
+  // have loaded the URL yet, and revoking it then could fail their load too.
+  let starting = 0;
   // Posted by the worker's script once it has run, before any task: told apart
   // from a reply by a token no task reply carries.
   const READY = `__sibu_pool_ready_${Math.random().toString(36).slice(2)}`;
@@ -355,11 +359,10 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
     }
   };
 
-  const firstEvent = () => {
-    if (!firedOnce) {
-      firedOnce = true;
-      revokeBlobUrl();
-    }
+  /** One more worker has run its script or failed to: its last use of the URL. */
+  const startupSettled = (): void => {
+    starting--;
+    if (starting === 0) revokeBlobUrl();
   };
 
   function dispatchNext(idx: number) {
@@ -405,9 +408,9 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
   }
 
   function onMessage(idx: number, e: MessageEvent<TOutput>): void {
-    firstEvent();
     if (!started[idx]) {
       started[idx] = true;
+      startupSettled();
       if ((e.data as unknown) === READY) return;
     }
     const slot = inflight[idx];
@@ -417,7 +420,6 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
   }
 
   function onError(idx: number, e: ErrorEvent): void {
-    firstEvent();
     const err = new Error(e.message || "Worker error");
     if (started[idx]) {
       // The task in flight threw: reject it, and carry on with the next.
@@ -430,6 +432,7 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
     // The script never ran: the worker is dropped, and what it was given —
     // which it never ran either — goes to the workers left.
     failed[idx] = true;
+    startupSettled();
     workers[idx].terminate();
     if (failed.every(Boolean)) unavailable = err;
     const orphaned = inflight[idx] ? [inflight[idx] as Slot, ...queues[idx]] : queues[idx];
@@ -448,6 +451,7 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
     blobUrl = URL.createObjectURL(blob);
     for (let i = 0; i < size; i++) {
       const w = new Worker(blobUrl);
+      starting++;
       workers.push(w);
       queues.push([]);
       inflight.push(null);
@@ -457,7 +461,8 @@ export function createWorkerPool<TInput = unknown, TOutput = unknown>(
       w.addEventListener("error", (e: ErrorEvent) => onError(i, e));
     }
   } catch {
-    revokeBlobUrl();
+    // Workers created before the failure may still be loading the URL.
+    if (starting === 0) revokeBlobUrl();
   }
 
   function execute(data: TInput): Promise<TOutput> {

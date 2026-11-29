@@ -86,6 +86,25 @@ describe("onMount inside shadow roots", () => {
     expect(order).toEqual(["mounted"]);
   });
 
+  it("runs for an element in a detached host's closed shadow root once the host is inserted", async () => {
+    // `host.shadowRoot` is null: the walk of the inserted host must still
+    // reach the closed root its watched element was registered in.
+    const host = document.createElement("div");
+    const shadow = host.attachShadow({ mode: "closed" });
+    const el = document.createElement("span");
+    shadow.appendChild(el);
+    const order: string[] = [];
+    onMount(record(order, "mounted"), el);
+    await tick();
+    expect(order).toEqual([]);
+
+    const wrapper = document.createElement("article");
+    wrapper.appendChild(host);
+    document.body.appendChild(wrapper);
+    await settle();
+    expect(order).toEqual(["mounted"]);
+  });
+
   it("runs for an element in a shadow root whose host joins a subtree later inserted", async () => {
     const host = document.createElement("div");
     const shadow = host.attachShadow({ mode: "open" });
