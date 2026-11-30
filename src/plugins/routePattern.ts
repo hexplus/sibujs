@@ -11,12 +11,15 @@
  *    matches `/files` (`path` is `""`) and `/files/a/b` (`path` is `"a/b"`).
  *  - `*`      — a catch-all, captured as `pathMatch`. As the whole route
  *    (`*`) it captures the whole path (`"/a/b"`); as the last segment
- *    (`/files/*`) it captures the remainder with its leading slash
- *    (`"/a/b"`) and also matches the base itself (`/files`, `""`). As a
- *    middle segment it captures any text after its slash, slashes included.
+ *    (`/files/*`) it captures the remainder with its leading slash, not
+ *    decoded (`"/a/b"`), and also matches the base itself (`/files`, `""`).
+ *    The base may hold params: `/users/:id/*` matches `/users/42/posts` with
+ *    `id` `"42"` and `pathMatch` `"/posts"`. As a middle segment it captures
+ *    any text after its slash, slashes included.
  *  - anything else is literal text.
  *
- * Values are percent-decoded; a malformed escape leaves the raw text. Param
+ * Values (but a trailing `*`) are percent-decoded; a malformed escape leaves
+ * the raw text. Param
  * names that would pollute a prototype (`__proto__`, `constructor`,
  * `prototype`) are never set.
  *
@@ -28,8 +31,10 @@ import { isUnsafeKey } from "../utils/guards";
 export interface CompiledRoutePattern {
   regex: RegExp;
   keys: string[];
-  /** Per key: a `:name*` rest capture, which reads as `""` when empty. */
+  /** Per key: a `:name*` or trailing `*` capture, which reads as `""` when empty. */
   rest: boolean[];
+  /** Per key: a trailing `*` capture, returned as matched, not decoded. */
+  raw: boolean[];
 }
 
 const escapeRegex = (s: string): string => s.replace(/[.+*?^${}()|[\]\\]/g, "\\$&");
@@ -38,6 +43,7 @@ const escapeRegex = (s: string): string => s.replace(/[.+*?^${}()|[\]\\]/g, "\\$
 export function compileRoutePattern(routePath: string): CompiledRoutePattern {
   const keys: string[] = [];
   const rest: boolean[] = [];
+  const raw: boolean[] = [];
   const segments = routePath.split("/");
   // Text before the first slash (normally empty) is literal.
   let pattern = escapeRegex(segments[0]);
@@ -45,14 +51,25 @@ export function compileRoutePattern(routePath: string): CompiledRoutePattern {
     const segment = segments[i];
     if (segment === "*") {
       keys.push("pathMatch");
-      rest.push(false);
-      pattern += "/(.*)";
+      if (i === segments.length - 1) {
+        // A trailing wildcard: the remainder with its slash, or nothing, so the
+        // base (`/files` for `/files/*`) matches too. Compiled with the rest of
+        // the pattern, so params in the base are matched and captured.
+        rest.push(true);
+        raw.push(true);
+        pattern += "(/.*)?";
+      } else {
+        rest.push(false);
+        raw.push(false);
+        pattern += "/(.*)";
+      }
       continue;
     }
     const restParam = /^:([^*]+)\*$/.exec(segment);
     if (restParam) {
       keys.push(restParam[1]);
       rest.push(true);
+      raw.push(false);
       pattern += "(?:/(.*))?";
       continue;
     }
@@ -60,18 +77,20 @@ export function compileRoutePattern(routePath: string): CompiledRoutePattern {
     if (optional) {
       keys.push(optional[1]);
       rest.push(false);
+      raw.push(false);
       pattern += "(?:/([^/]+))?";
       continue;
     }
     if (segment.length > 1 && segment.charCodeAt(0) === 58 /* ":" */) {
       keys.push(segment.slice(1));
       rest.push(false);
+      raw.push(false);
       pattern += "/([^/]+)";
       continue;
     }
     pattern += `/${escapeRegex(segment)}`;
   }
-  return { regex: new RegExp(`^${pattern}$`), keys, rest };
+  return { regex: new RegExp(`^${pattern}$`), keys, rest, raw };
 }
 
 /** `decodeURIComponent` that never throws: a malformed escape keeps the raw text. @internal */
@@ -84,8 +103,9 @@ export function decodeRouteParam(raw: string): string {
 }
 
 /**
- * The decoded value of key `i` from a successful match, or `undefined` for an
- * absent optional param. An empty rest capture is `""`.
+ * The value of key `i` from a successful match, or `undefined` for an absent
+ * optional param. An empty rest capture is `""`; a trailing `*` capture is
+ * not decoded.
  * @internal
  */
 export function routeParamValue(
@@ -95,7 +115,7 @@ export function routeParamValue(
 ): string | undefined {
   const raw = match[i + 1];
   if (raw === undefined) return compiled.rest[i] ? "" : undefined;
-  return decodeRouteParam(raw);
+  return compiled.raw[i] ? raw : decodeRouteParam(raw);
 }
 
 /** A route path with params or wildcards, matched by pattern instead of by exact lookup. @internal */
@@ -144,12 +164,6 @@ export function matchRoutePath(
 ): boolean {
   if (routePath === "*") {
     params.pathMatch = path;
-    return true;
-  }
-  if (routePath.endsWith("/*")) {
-    const basePath = routePath.slice(0, -2);
-    if (path !== basePath && !path.startsWith(`${basePath}/`)) return false;
-    params.pathMatch = path.slice(basePath.length);
     return true;
   }
   const pattern = compiled();

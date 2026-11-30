@@ -1637,7 +1637,7 @@ export class SibuRouter {
         type: "aborted",
         reason,
         from: this.currentRouteGetter(),
-        to: this.createRouteContext(this.resolvePath(to)),
+        to: this.createRouteContext(this.failedTargetPath(to)),
         error: error instanceof Error ? error : new Error(String(error)),
       };
 
@@ -1852,6 +1852,20 @@ export class SibuRouter {
     this.headController.update(to);
   }
 
+  /**
+   * The target's path for a failure report. The failure may be `resolvePath()`
+   * itself refusing the target, so that error is not thrown a second time from
+   * here: the unbuilt pattern stands in.
+   */
+  private failedTargetPath(to: NavigationTarget): string {
+    try {
+      return this.resolvePath(to);
+    } catch {
+      if (typeof to === "string") return to;
+      return to.path || (to.name ? (this.matcher.findByName(to.name)?.path ?? "") : "");
+    }
+  }
+
   private resolvePath(to: NavigationTarget): string {
     if (typeof to === "string") return to;
 
@@ -1873,12 +1887,26 @@ export class SibuRouter {
     // empty value drops its whole segment, slash included, as when omitted.
     const hadPath = path !== "";
     if (to.params) {
+      const target = to.name ? `route "${to.name}"` : `"${path}"`;
       for (const [key, value] of Object.entries(to.params)) {
+        // `encodeURIComponent` leaves `.` and `..` as they are, and the URL
+        // parser resolves those segments (escaped as `%2E` too): `path:
+        // "../secret"` built `/files/../secret`, which is `/secret`. A value
+        // that cannot survive as written is refused rather than built.
+        const encodeSegment = (segment: string): string => {
+          if (segment === "." || segment === "..") {
+            throw new Error(
+              `[SibuJS Router] cannot build a URL for ${target}: param "${key}" has the path segment "${segment}", ` +
+                "which URL normalization would resolve away.",
+            );
+          }
+          return encodeURIComponent(segment);
+        };
         const token = new RegExp(`(/)?:${key.replace(/[.+*?^${}()|[\]\\]/g, "\\$&")}([?*])?(?=[/?#]|$)`, "g");
         path = path.replace(token, (_m, slash: string | undefined, modifier: string | undefined) => {
           if (modifier && (value === undefined || value === null || String(value) === "")) return "";
           const encoded =
-            modifier === "*" ? String(value).split("/").map(encodeURIComponent).join("/") : encodeURIComponent(value);
+            modifier === "*" ? String(value).split("/").map(encodeSegment).join("/") : encodeSegment(String(value));
           return (slash ?? "") + encoded;
         });
       }

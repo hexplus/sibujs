@@ -104,6 +104,28 @@ describe("SSR / client route parity", () => {
     expect(buildURL({ name: "root" })).toBe("/");
     expect(buildURL({ name: "root", params: { lang: "en" } })).toBe("/en");
   });
+
+  it("refuses to build a URL whose param holds a . or .. path segment", async () => {
+    createRouter(
+      [
+        { path: "/files/:path*", name: "files", component: comp() },
+        { path: "/users/:id", name: "user", component: comp() },
+      ] as never,
+      { mode: "history" },
+    );
+    // `/files/../secret` would resolve to `/secret`.
+    expect(() => buildURL({ name: "files", params: { path: "../secret" } })).toThrow(
+      /route "files": param "path" has the path segment "\.\."/,
+    );
+    expect(() => buildURL({ name: "files", params: { path: "a/./b" } })).toThrow(/path segment "\."/);
+    expect(() => buildURL({ name: "user", params: { id: ".." } })).toThrow(/param "id"/);
+    // Dots inside a segment are ordinary text.
+    expect(buildURL({ name: "files", params: { path: "a/..b/.c/d.." } })).toBe("/files/a/..b/.c/d..");
+    // Navigating reports the refusal as a failure instead of throwing.
+    const r = await navigate({ name: "files", params: { path: "../secret" } });
+    if (r.success) throw new Error("expected the navigation to fail");
+    expect(r.failure.error?.message).toMatch(/path segment "\.\."/);
+  });
 });
 
 /** Route selection: the same route (by name) and params on both sides. */
@@ -173,6 +195,21 @@ describe("SSR / client route selection parity", () => {
       expected: { "/home": "home", "/start": "home", "/begin": "home", "/else": "slug" },
     },
     {
+      title: "trailing wildcards after a param",
+      table: () => [
+        { path: "/users/:id/*", name: "user-tail", component: comp() },
+        { path: "/users/:id/settings", name: "user-settings", component: comp() },
+        { path: "/:org/:repo?/*", name: "repo-tail", component: comp() },
+      ],
+      expected: {
+        "/users/42/posts": "user-tail",
+        "/users/42/a/b": "user-tail",
+        "/users/42": "user-tail",
+        "/users/42/settings": "user-settings",
+        "/acme/site/blob/x": "repo-tail",
+      },
+    },
+    {
       title: "bare wildcards",
       table: () => [
         { path: "*", name: "all", component: comp() },
@@ -202,5 +239,14 @@ describe("SSR / client route selection parity", () => {
     expect(selectOnServer(table(), "/files/a/b").params).toEqual({ pathMatch: "/a/b" });
     expect(selectOnServer(table(), "/files").params).toEqual({ pathMatch: "" });
     expect((await selectOnClient(table(), "/files")).params).toEqual({ pathMatch: "" });
+  });
+
+  it("captures a param before a trailing wildcard the same way", async () => {
+    const table = (): SSRRouteDef[] => [{ path: "/users/:id/*", name: "user-tail", component: comp() }];
+    expect(selectOnServer(table(), "/users/42/posts").params).toEqual({ id: "42", pathMatch: "/posts" });
+    expect(selectOnServer(table(), "/users/42").params).toEqual({ id: "42", pathMatch: "" });
+    expect(selectOnServer(table(), "/users/a%20b/x%20y").params).toEqual({ id: "a b", pathMatch: "/x%20y" });
+    expect(selectOnServer(table(), "/users").name).toBeUndefined();
+    expect((await selectOnClient(table(), "/users/42/posts")).params).toEqual({ id: "42", pathMatch: "/posts" });
   });
 });

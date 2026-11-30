@@ -40,6 +40,15 @@ This project follows [Semantic Versioning](https://semver.org/).
   does.** `*` captures the whole path (`"/a/b"`), and `/files/*` captures the
   remainder with its leading slash (`"/a/b"`) and matches `/files` itself
   (`""`). The server used to drop the leading slash and not match `/files`.
+  A trailing `*` after params now matches in both routers: `/users/:id/*`
+  matches `/users/42/posts` (`id` `"42"`, `pathMatch` `"/posts"`); its prefix
+  used to be compared as literal text, so it matched nothing.
+- **Behavior change — building a URL refuses a `.` or `..` param segment.**
+  `buildURL()`, `RouterLink` and `navigate()` with a named or patterned target
+  throw (`navigate()` resolves to a failure) when a param value, or a segment of
+  a `:name*` value, is exactly `.` or `..`: the URL parser would resolve it away,
+  so `/files/:path*` with `path: "../secret"` built `/files/../secret`, which is
+  `/secret`.
 - **Behavior change — `rollback()` rejects a target newer than the applied
   version** with a `RangeError` and changes nothing. Use `migrate()` to move
   forward.
@@ -167,7 +176,14 @@ and selects with the browser's order and matcher, wildcards included.
 Building a named route's URL keeps a `:name*` value's slashes, drops the `?`
 of a supplied `:id?`, and drops an optional or rest param left out of
 `params` (or given `""`) with its slash: `/users/:id?` builds `/users` and
-`/files/:path*` builds `/files`. The token used to stay in the URL.
+`/files/:path*` builds `/files`. The token used to stay in the URL. A param
+value or rest segment that is exactly `.` or `..` is refused with an error
+naming the route and the param, instead of building a URL the browser would
+resolve to another path.
+
+A trailing `*` whose prefix holds params (`/users/:id/*`) compared that prefix
+as literal text and matched nothing, in both routers. It is now compiled with
+the rest of the pattern, capturing the params and the remainder.
 
 ### Fixed — `rollback()` never records a version that was not applied
 
