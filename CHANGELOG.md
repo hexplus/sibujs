@@ -71,9 +71,10 @@ the conflict check during `sync()` never saw a pending local edit: a pull
 could overwrite an unpushed edit, and repeated edits each stayed queued. Keys
 are now read with IndexedDB's semantics everywhere — each dotted segment is a
 nested own property, and an array of paths forms a compound key — and keys are
-compared by value, so compound, date and binary keys match. A key path
-IndexedDB would reject throws when the store opens instead of making every
-lookup miss.
+compared by value, so compound, date and binary keys match, including dates
+and buffers created in another realm (an iframe, a worker message), which are
+recognized without `instanceof`. A key path IndexedDB would reject throws when
+the store opens instead of making every lookup miss.
 
 ### Fixed — composed middleware waits for the whole downstream chain
 

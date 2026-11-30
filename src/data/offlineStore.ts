@@ -12,6 +12,7 @@
 
 import { signal } from "../core/signals/signal";
 import { globalSingleton } from "../utils/globalSingleton";
+import { keyIdentity } from "./idbKey";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -175,35 +176,6 @@ function resolveKeyPath(value: unknown, keyPath: string | string[]): unknown {
     current = (current as Record<string, unknown>)[identifier];
   }
   return current;
-}
-
-/**
- * A string that two keys share exactly when IndexedDB treats them as the same
- * key, so compound (array), date and binary keys compare by value rather than
- * by identity. Returns `undefined` for a value that is not a valid key.
- */
-function keyIdentity(key: unknown): string | undefined {
-  if (typeof key === "number") return Number.isNaN(key) ? undefined : `n:${key}`;
-  if (typeof key === "string") return `s:${key}`;
-  if (key instanceof Date) {
-    const time = key.getTime();
-    return Number.isNaN(time) ? undefined : `d:${time}`;
-  }
-  if (Array.isArray(key)) {
-    const parts: string[] = [];
-    for (const item of key) {
-      const id = keyIdentity(item);
-      if (id === undefined) return undefined;
-      parts.push(JSON.stringify(id));
-    }
-    return `a:[${parts.join(",")}]`;
-  }
-  if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) {
-    const bytes =
-      key instanceof ArrayBuffer ? new Uint8Array(key) : new Uint8Array(key.buffer, key.byteOffset, key.byteLength);
-    return `b:${bytes.join(",")}`;
-  }
-  return undefined;
 }
 
 function recordKeyIdentity(item: unknown, keyPath: string | string[]): string | undefined {
