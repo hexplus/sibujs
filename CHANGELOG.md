@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [4.15.6] — 2026-11-30
 
 ### Upgrade notes
 
