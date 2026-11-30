@@ -89,8 +89,9 @@ describe("parseURL / matching edge cases", () => {
   });
 
   it("matches a plain wildcard catch-all", () => {
+    // Same shape as the browser router: the remainder with its leading slash.
     const { route: r } = resolveServerRoute("/glob/deep/path", routes());
-    expect(r.params.pathMatch).toBe("deep/path");
+    expect(r.params.pathMatch).toBe("/deep/path");
   });
 
   it("normalizes repeated slashes and trailing slash", () => {

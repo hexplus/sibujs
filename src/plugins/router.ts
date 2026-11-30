@@ -33,7 +33,13 @@ import {
   routeHasHead,
   serverHeadLayer,
 } from "./routeHead";
-import { type CompiledRoutePattern, compileRoutePattern, routeParamValue } from "./routePattern";
+import {
+  type CompiledRoutePattern,
+  compareRouteSpecificity,
+  compileRoutePattern,
+  isPatternRoutePath,
+  matchRoutePath,
+} from "./routePattern";
 import { normalizeRouterBase } from "./routerBase";
 
 /**
@@ -661,32 +667,13 @@ class RouteMatcher {
     this.buildIndex(routes);
   }
 
-  // Specificity per segment: static (2) > param `:x` (1) > wildcard `*` or
-  // rest param `:x*` (0).
-  private static specificity(path: string): number[] {
-    return path
-      .split("/")
-      .filter(Boolean)
-      .map((seg) => (seg.includes("*") ? 0 : seg.startsWith(":") ? 1 : 2));
-  }
-
   private getPatternOrder(): PatternEntry[] {
     if (this.patternOrder) return this.patternOrder;
-    const patterns = [...this.routeTrie].filter(([p]) => p.includes(":") || p.includes("*"));
+    const patterns = [...this.routeTrie].filter(([p]) => isPatternRoutePath(p));
     // Stable sort: equal-specificity routes keep their registration order, so a
     // broad route can't shadow a more specific one while existing ties are
-    // unaffected.
-    patterns.sort(([a], [b]) => {
-      const ka = RouteMatcher.specificity(a);
-      const kb = RouteMatcher.specificity(b);
-      const len = Math.max(ka.length, kb.length);
-      for (let i = 0; i < len; i++) {
-        const va = ka[i] ?? -1;
-        const vb = kb[i] ?? -1;
-        if (va !== vb) return vb - va;
-      }
-      return 0;
-    });
+    // unaffected. The SSR router orders with the same comparator.
+    patterns.sort(([a], [b]) => compareRouteSpecificity(a, b));
     this.patternOrder = patterns.map(([path, route]) => ({ path, route, compiled: null }));
     return this.patternOrder;
   }
@@ -746,39 +733,15 @@ class RouteMatcher {
   }
 
   private matchPattern(path: string, entry: PatternEntry): { params: Params } | null {
-    const routePath = entry.path;
-    // Handle wildcard routes
-    if (routePath === "*") {
-      return { params: { pathMatch: path } };
-    }
-    if (routePath.endsWith("/*")) {
-      const basePath = routePath.slice(0, -2);
-      if (path === basePath || path.startsWith(`${basePath}/`)) {
-        return { params: { pathMatch: path.slice(basePath.length) } };
-      }
-      return null;
-    }
-
-    // Compiled by the tokenizer the SSR router uses too, so `:id`, `:id?`
-    // and the rest param `:path*` match and decode identically on the server
-    // and after hydration. `:path*` used to be one segment named "path*" here
-    // while the server captured the whole remainder.
-    entry.compiled ??= compileRoutePattern(routePath);
-    const compiled = entry.compiled;
-
-    const match = path.match(compiled.regex);
-    if (match) {
-      const params: Params = {};
-      compiled.keys.forEach((key, i) => {
-        // A malformed percent-escape (e.g. "/users/%E0%A4%A") keeps the raw
-        // segment instead of aborting the match.
-        const value = routeParamValue(match, compiled, i);
-        if (value !== undefined) params[key] = value;
-      });
-      return { params };
-    }
-
-    return null;
+    // The matcher the SSR router uses too (wildcards, `:id`, `:id?`, the rest
+    // param `:path*`, decoding), so a path matches with the same params on the
+    // server and after hydration.
+    const params: Params = {};
+    const compiled = (): CompiledPattern => {
+      entry.compiled ??= compileRoutePattern(entry.path);
+      return entry.compiled;
+    };
+    return matchRoutePath(path, entry.path, compiled, params) ? { params } : null;
   }
 
   rebuild(routes: RouteDef[]): void {
@@ -1906,15 +1869,25 @@ export class SibuRouter {
     // path separator or end-of-string) so a param whose name is a prefix of
     // another (`:id` vs `:idDetail`) doesn't corrupt the longer token.
     // A rest param (`:path*`) keeps the slashes of its value, each segment
-    // encoded; an optional one (`:id?`) drops its marker.
+    // encoded; an optional one (`:id?`) drops its marker. Either one given an
+    // empty value drops its whole segment, slash included, as when omitted.
+    const hadPath = path !== "";
     if (to.params) {
       for (const [key, value] of Object.entries(to.params)) {
-        const token = new RegExp(`:${key.replace(/[.+*?^${}()|[\]\\]/g, "\\$&")}([?*])?(?=[/?#]|$)`, "g");
-        path = path.replace(token, (_m, modifier?: string) =>
-          modifier === "*" ? String(value).split("/").map(encodeURIComponent).join("/") : encodeURIComponent(value),
-        );
+        const token = new RegExp(`(/)?:${key.replace(/[.+*?^${}()|[\]\\]/g, "\\$&")}([?*])?(?=[/?#]|$)`, "g");
+        path = path.replace(token, (_m, slash: string | undefined, modifier: string | undefined) => {
+          if (modifier && (value === undefined || value === null || String(value) === "")) return "";
+          const encoded =
+            modifier === "*" ? String(value).split("/").map(encodeURIComponent).join("/") : encodeURIComponent(value);
+          return (slash ?? "") + encoded;
+        });
       }
     }
+    // An optional or rest param left out of `params` is a segment that is not
+    // there: `/users/:id?` builds `/users`, `/files/:path*` builds `/files`.
+    // Leaving the token produced a URL holding the pattern itself.
+    path = path.replace(/\/:[^/?#*]+[?*](?=[/?#]|$)/g, "");
+    if (hadPath && path === "") path = "/";
 
     // Add query parameters. An array value repeats its key.
     const search = to.query ? serializeQuery(to.query) : "";

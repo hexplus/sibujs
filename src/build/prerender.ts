@@ -235,22 +235,76 @@ export function resolveInsideOutDir(
 }
 
 /**
+ * Real path of `p`: the real path of its nearest existing ancestor plus the
+ * components below it that do not exist yet (`mkdir` creates those as plain
+ * directories, so no link can hide among them).
+ */
+async function canonicalPath(
+  fs: typeof import("node:fs/promises"),
+  path: typeof import("node:path"),
+  p: string,
+): Promise<string> {
+  const missing: string[] = [];
+  let existing = p;
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(existing), ...missing.reverse());
+    } catch (err) {
+      const parent = path.dirname(existing);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || parent === existing) throw err;
+      missing.push(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/**
+ * Whether names under `dir` (a real, existing path) are compared without case.
+ * Probed by looking the directory up with its letters' case flipped: the same
+ * directory answering means the filesystem ignores case. A path without cased
+ * letters cannot be probed and counts as case-sensitive.
+ */
+async function ignoresCase(fs: typeof import("node:fs/promises"), dir: string): Promise<boolean> {
+  const flipped = dir.replace(/\p{L}/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  if (flipped === dir) return false;
+  try {
+    const [a, b] = await Promise.all([fs.stat(dir), fs.stat(flipped)]);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Check that every planned destination is distinct, routes and generated
  * files (the shell, `404.html`, `sitemap.xml`, …) alike, before anything is
  * written. Two writers aimed at one file left whichever wrote last, so a
  * route could be silently replaced by a generated file and the build still
- * pass. Destinations are compared after resolution, so `a/../b.html` and
- * `b.html` are one file.
+ * pass.
+ *
+ * Destinations are compared as the filesystem will see them: `a/../b.html`
+ * and `b.html` are one file, so are `alias/page.html` and `real/page.html`
+ * when `alias` is a link to `real` inside the output dir (`writeInsideOutDir`
+ * permits such links), and so are `About.html` and `about.html` when the
+ * output dir is on a case-insensitive filesystem.
  * @internal
  */
-export function assertDistinctOutputs(
+export async function assertDistinctOutputs(
+  fs: typeof import("node:fs/promises"),
   path: typeof import("node:path"),
   outDir: string,
   outputs: Array<{ file: string; owner: string }>,
-): void {
+): Promise<void> {
+  // Lexical containment first, for every output, before touching the disk.
+  const targets = outputs.map(({ file }) => resolveInsideOutDir(path, outDir, file));
+  const foldCase = await ignoresCase(fs, await canonicalPath(fs, path, path.resolve(outDir)));
   const seen = new Map<string, string>();
-  for (const { file, owner } of outputs) {
-    const target = resolveInsideOutDir(path, outDir, file);
+  for (let i = 0; i < outputs.length; i++) {
+    const { file, owner } = outputs[i];
+    // Through the parent only: a link at the file itself is refused when it is
+    // written, so it can never redirect one output onto another.
+    const real = path.join(await canonicalPath(fs, path, path.dirname(targets[i])), path.basename(targets[i]));
+    const target = foldCase ? real.toLowerCase() : real;
     const other = seen.get(target);
     if (other !== undefined) {
       throw new Error(
@@ -375,7 +429,7 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
   // Every destination is validated before anything is built or rendered, so an
   // unsafe route fails the build without touching the disk.
   const planned = routes.map((route) => ({ route, file: outputFileFor(route, trailingSlash) }));
-  assertDistinctOutputs(path, outDir, [
+  await assertDistinctOutputs(fs, path, outDir, [
     ...planned.map(({ route, file }) => ({ file, owner: `"${route.path}"` })),
     ...(options.shell !== false ? [{ file: options.shell ?? "200.html", owner: "the SPA shell (`shell`)" }] : []),
     ...(options.sitemap ? [{ file: "sitemap.xml", owner: "the sitemap (`sitemap`)" }] : []),

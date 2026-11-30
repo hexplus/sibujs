@@ -14,9 +14,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   that calls `next()` without awaiting it, `query().isStale()` once
   `staleTime` passes, disposing `pointerLock()` with a request pending, child
   nodes from another realm, subscriptions kept by `accordion()`, `tabs()` and
-  `datePicker()`, prerender outputs that collide with generated files or reach
-  outside the output dir through a symbolic link, query values with `+` and
-  `:name*` routes during SSR, rolling a migration "back" to a newer version,
+  `datePicker()`, prerender outputs that collide (with generated files, through
+  a symlinked directory, or by case alone) or reach outside the output dir
+  through a symbolic link, SSR route selection, wildcards and query values,
+  named URLs with an omitted optional or rest param, rolling a migration "back" to a newer version,
   trees built by the synchronous SSR helpers, `refetch()` called from an
   effect, readonly arrays in `each()`, and fractional `timeline().jumpTo()`
   indices.
@@ -29,6 +30,16 @@ This project follows [Semantic Versioning](https://semver.org/).
   `/files/a/b` (`path` is `"a/b"`) in both routers. The browser router used
   to match one segment under the key `"path*"`; the server router did not
   match `/files`.
+- **Behavior change — SSR selects routes as the browser router does.** An exact
+  path wins, then pattern routes are tried most-specific-first (static before
+  `:param` before wildcards, per segment), nested and alias paths included.
+  The server used to take the first match in declaration order, children
+  before their parent, so `/:slug` declared before `/settings` won
+  `/settings` on the server only. `SSRRouteDef` gains `alias`.
+- **Behavior change — SSR wildcards capture `pathMatch` as the browser router
+  does.** `*` captures the whole path (`"/a/b"`), and `/files/*` captures the
+  remainder with its leading slash (`"/a/b"`) and matches `/files` itself
+  (`""`). The server used to drop the leading slash and not match `/files`.
 - **Behavior change — `rollback()` rejects a target newer than the applied
   version** with a `RangeError` and changes nothing. Use `migrate()` to move
   forward.
@@ -116,6 +127,12 @@ is written, compared after resolution, and a collision fails the build naming
 both owners. The jsdom mode also refuses two routes aimed at one file, as the
 server-entry mode already did.
 
+Destinations are compared as the filesystem sees them: through the real path
+of each output's nearest existing directory, so `alias/page.html` and
+`real/page.html` collide when `alias` links to `real` inside the output dir,
+and without case when the output dir is on a case-insensitive filesystem, so
+`About/index.html` and `about/index.html` collide there.
+
 ### Fixed — prerender never writes outside the output dir through a symbolic link
 
 The output path was checked only as text, and the filesystem follows links: a
@@ -128,7 +145,7 @@ flag). Links that stay inside the output dir still work. This guards against
 links the build did not create; it is not race-free against a process swapping
 directories for links during the build.
 
-### Fixed — SSR and the browser router resolve query values and `:name*` alike
+### Fixed — SSR and the browser router select the same route with the same params
 
 The server decoded query values with `decodeURIComponent`, keeping `+`, while
 the browser used `URLSearchParams`, which reads `+` as a space: `?q=a+b` gave
@@ -137,8 +154,20 @@ of the path on the server but one segment, under the key `"path*"`, in the
 browser. Both routers now parse the query with `URLSearchParams` and compile
 route patterns with one shared tokenizer, so `:id`, `:id?` and `:name*` match
 and decode identically. A `:name*` param is ordered after static and `:param`
-segments when routes compete, keeps its slashes when a named route's URL is
-built, and an optional `:id?` no longer leaves its `?` in a built URL.
+segments when routes compete.
+
+Route selection differed too: the browser tried an exact path first and then
+pattern routes most-specific-first, while the server took the first match in
+declaration order, so `/:slug` declared before `/settings` rendered the slug
+page on the server for `/settings`. And bare wildcards captured `pathMatch`
+without its leading slash on the server, where `/files/*` did not match
+`/files`. The server now flattens the route table with nested and alias paths
+and selects with the browser's order and matcher, wildcards included.
+
+Building a named route's URL keeps a `:name*` value's slashes, drops the `?`
+of a supplied `:id?`, and drops an optional or rest param left out of
+`params` (or given `""`) with its slash: `/users/:id?` builds `/users` and
+`/files/:path*` builds `/files`. The token used to stay in the URL.
 
 ### Fixed — `rollback()` never records a version that was not applied
 

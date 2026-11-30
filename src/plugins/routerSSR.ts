@@ -17,7 +17,13 @@ import { escapeScriptJson, renderOwnedToString, type TrustedHTML } from "../plat
 import { isUnsafeKey, readOwnGlobal } from "../utils/guards";
 import { serializeHeadEntry } from "../utils/headEntry";
 import { sanitizeUrl } from "../utils/sanitize";
-import { compileRoutePattern, routeParamValue } from "./routePattern";
+import {
+  type CompiledRoutePattern,
+  compareRouteSpecificity,
+  compileRoutePattern,
+  isPatternRoutePath,
+  matchRoutePath,
+} from "./routePattern";
 import type { RouteDef } from "./router";
 import { __getNavigationEpoch, createRouter } from "./router";
 
@@ -46,6 +52,8 @@ export interface SSRRouteDef {
   meta?: Record<string, unknown>;
   component: () => HTMLElement;
   redirect?: string;
+  /** Other paths for the same route, as in the browser router. */
+  alias?: string | string[];
   children?: SSRRouteDef[];
 }
 
@@ -111,10 +119,12 @@ function parseURL(url: string): { path: string; query: Record<string, string>; h
 // INTERNAL: ROUTE PATTERN MATCHING (no browser APIs)
 // ============================================================================
 
-// Route patterns are compiled by the tokenizer the browser router uses (see
-// ./routePattern), so a path matches with the same params on both sides of
-// hydration. `/files/:path*` captured several segments here but one segment,
-// under the key "path*", in the browser.
+// Routes are selected exactly as the browser router selects them (see
+// ./routePattern): the table is flattened with nested and alias paths, an exact
+// path wins, and pattern routes are tried most-specific-first with the shared
+// matcher. Trying routes in declaration order (children before their parent)
+// let `/:slug` declared before `/settings` win `/settings` here while the
+// browser picked `/settings`, so hydration started from another route.
 
 interface MatchResult {
   route: SSRRouteDef;
@@ -122,47 +132,60 @@ interface MatchResult {
   matched: SSRRouteDef[];
 }
 
+interface TableEntry {
+  route: SSRRouteDef;
+  chain: SSRRouteDef[];
+  compiled: CompiledRoutePattern | null;
+}
+
 /**
- * Match a path against a single route definition (and its children).
- * Returns the matched route, extracted params, and the chain of matched routes.
+ * Every full path (nested and alias paths included) mapped to its route and
+ * the chain of routes leading to it, indexed the way the browser router
+ * indexes its table: a later route with the same full path replaces an earlier
+ * one.
+ */
+function buildRouteTable(
+  routes: SSRRouteDef[],
+  parentPath = "",
+  ancestors: SSRRouteDef[] = [],
+  table = new Map<string, TableEntry>(),
+): Map<string, TableEntry> {
+  for (const route of routes) {
+    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+    const chain = [...ancestors, route];
+    table.set(fullPath, { route, chain, compiled: null });
+    if (route.alias) {
+      for (const alias of Array.isArray(route.alias) ? route.alias : [route.alias]) {
+        table.set(normalizePath(`${parentPath}/${alias}`), { route, chain, compiled: null });
+      }
+    }
+    if (route.children && route.children.length > 0) buildRouteTable(route.children, fullPath, chain, table);
+  }
+  return table;
+}
+
+/**
+ * Match a path against the route table. Returns the matched route, extracted
+ * params, and the chain of matched routes.
  *
  * Security: params object is prototype-free; forbidden keys are silently dropped.
  */
-function matchRoute(
-  path: string,
-  routes: SSRRouteDef[],
-  parentPath: string = "",
-  parentChain: SSRRouteDef[] = [],
-): MatchResult | null {
-  for (const route of routes) {
-    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+function matchRoute(path: string, routes: SSRRouteDef[]): MatchResult | null {
+  const table = buildRouteTable(routes);
 
-    // If this route has children, try to match against them first
-    // using the parent path prefix
-    if (route.children && route.children.length > 0) {
-      const childResult = matchRoute(path, route.children, fullPath, [...parentChain, route]);
-      if (childResult) {
-        return childResult;
-      }
-    }
+  const exact = table.get(path);
+  if (exact) return { route: exact.route, params: nullObject(), matched: exact.chain };
 
-    // Try matching the full path
-    const compiled = compileRoutePattern(fullPath);
-    const match = path.match(compiled.regex);
-
-    if (match) {
-      const params = nullObject();
-      for (let i = 0; i < compiled.keys.length; i++) {
-        const key = compiled.keys[i];
-        if (isUnsafeKey(key)) continue;
-        const value = routeParamValue(match, compiled, i);
-        if (value !== undefined) params[key] = value;
-      }
-      return {
-        route,
-        params,
-        matched: [...parentChain, route],
-      };
+  const patterns = [...table].filter(([p]) => isPatternRoutePath(p));
+  patterns.sort(([a], [b]) => compareRouteSpecificity(a, b));
+  for (const [routePath, entry] of patterns) {
+    const params = nullObject();
+    const compiled = (): CompiledRoutePattern => {
+      entry.compiled ??= compileRoutePattern(routePath);
+      return entry.compiled;
+    };
+    if (matchRoutePath(path, routePath, compiled, params)) {
+      return { route: entry.route, params, matched: entry.chain };
     }
   }
 

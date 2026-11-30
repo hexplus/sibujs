@@ -249,10 +249,11 @@ export async function prerenderFromServerEntry(
     outputFileFor: (route: PrerenderRoute, trailingSlash?: "always" | "never") => string;
     resolveInsideOutDir: (path: typeof import("node:path"), outDir: string, file: string) => string;
     assertDistinctOutputs: (
+      fs: typeof import("node:fs/promises"),
       path: typeof import("node:path"),
       outDir: string,
       outputs: Array<{ file: string; owner: string }>,
-    ) => void;
+    ) => Promise<void>;
     writeInsideOutDir: (
       fs: typeof import("node:fs/promises"),
       path: typeof import("node:path"),
@@ -382,7 +383,7 @@ export async function prerenderFromServerEntry(
     // Every file this run may write is reserved up front, generated ones
     // included: a route whose `output` named one of them was silently replaced
     // by it (or replaced it), depending on write order.
-    helpers.assertDistinctOutputs(path, outDir, [
+    await helpers.assertDistinctOutputs(fs, path, outDir, [
       ...planned.map(({ route, file }) => ({ file, owner: `"${route.path}"` })),
       ...(options.shell !== false ? [{ file: options.shell ?? "200.html", owner: "the SPA shell (`shell`)" }] : []),
       ...(notFoundPath ? [{ file: "404.html", owner: `the not-found page ("${notFoundPath}")` }] : []),
