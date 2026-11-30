@@ -40,6 +40,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `offlineStore()` accepts `keyPath: string | string[]`, and `get()` /
   `remove()` take any IndexedDB key (an array for a compound key path). An
   invalid key path now throws a `SyntaxError` when the store opens.
+- The default CDN global shrinks by about 50 B raw and grows by about 40 B
+  gzip.
 
 ### Fixed — `offlineStore()` resolves dotted and compound key paths
 
