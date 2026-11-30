@@ -267,6 +267,9 @@ function getActiveQueryCache(): Map<string, CacheEntry> {
 // fetches on the server and the render can await it (see `effect`'s `server`).
 const SERVER_EFFECT = { server: true } as const;
 
+// The longest delay setTimeout honours (2^31 - 1 ms); larger ones fire at once.
+const MAX_TIMER_DELAY = 2_147_483_647;
+
 /**
  * Seed the browser cache with the entries a server render transferred (once).
  * An entry keeps the server's `dataUpdatedAt` (clamped to now), so staleness
@@ -427,13 +430,45 @@ export function query<T>(
   let intervalTimer: ReturnType<typeof setInterval> | null = null;
 
   const loading = derived(() => isFetching() && data() === undefined);
+  // Time passing is not a reactive source, so fresh data would read as fresh
+  // forever. While `isStale` is fresh, one timer is armed for the moment the
+  // data turns stale; it ticks `staleClock`, which re-runs the derived and
+  // notifies its readers. Every recompute re-arms (or clears) the timer, so a
+  // new key or new data reschedules it.
+  const [staleClock, setStaleClock] = signal(0);
+  let staleTimer: ReturnType<typeof setTimeout> | null = null;
+  function armStaleTimer(remaining: number): void {
+    if (staleTimer !== null) {
+      clearTimeout(staleTimer);
+      staleTimer = null;
+    }
+    // No timers on the server: a render never outlives its request.
+    if (disposed || !Number.isFinite(remaining) || isSSR()) return;
+    // Longer delays overflow setTimeout and fire at once; a capped timer just
+    // re-runs the derived, which re-arms for what is left.
+    staleTimer = setTimeout(
+      () => {
+        staleTimer = null;
+        if (!disposed) setStaleClock((tick) => tick + 1);
+      },
+      Math.min(Math.max(remaining, 0), MAX_TIMER_DELAY),
+    );
+    // Nothing awaits this timer; like the GC timer it must not keep a Node
+    // process alive (RC-002).
+    (staleTimer as { unref?: () => void }).unref?.();
+  }
   const isStale = derived(() => {
     data();
     updatedAt();
-    if (!currentKey) return true;
-    const entry = cache.get(currentKey);
-    if (!entry || entry.dataUpdatedAt === 0) return true;
-    return Date.now() - entry.dataUpdatedAt >= staleTime;
+    staleClock();
+    const entry = currentKey ? cache.get(currentKey) : undefined;
+    if (!entry || entry.dataUpdatedAt === 0) {
+      armStaleTimer(Number.POSITIVE_INFINITY);
+      return true;
+    }
+    const remaining = entry.dataUpdatedAt + staleTime - Date.now();
+    armStaleTimer(remaining > 0 ? remaining : Number.POSITIVE_INFINITY);
+    return remaining <= 0;
   });
 
   /**
@@ -881,6 +916,10 @@ export function query<T>(
     // DevTools entries. A retained result keeps returning their last values.
     loading.dispose();
     isStale.dispose();
+    if (staleTimer !== null) {
+      clearTimeout(staleTimer);
+      staleTimer = null;
+    }
     enabledGate?.dispose();
     if (intervalTimer) clearInterval(intervalTimer);
     detachFromEntry();
@@ -901,7 +940,9 @@ export function query<T>(
     fetching: isFetching,
     error,
     isStale,
-    refetch: doFetch,
+    // Untracked as a whole: the fetcher's synchronous start must not subscribe
+    // an effect that calls refetch() to the signals the fetcher reads.
+    refetch: () => untracked(doFetch),
     dispose,
   };
 }

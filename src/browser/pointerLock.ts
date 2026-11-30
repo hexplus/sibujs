@@ -27,6 +27,12 @@ export function pointerLock(): {
    * element has no Pointer Lock support (e.g. iOS Safari) or during SSR, so a
    * fire-and-forget `onclick: () => lock.request(el)` never raises an unhandled
    * rejection there; check `locked()` to see whether the lock took effect.
+   *
+   * `dispose()` settles a request still waiting for its event-based answer by
+   * resolving it, like an unsupported element (`locked()` stays false), so a
+   * fire-and-forget request never becomes an unhandled rejection at teardown;
+   * the browser's late answer is ignored. A request made after `dispose()`
+   * resolves without doing anything.
    */
   request: (element: Element) => Promise<void>;
   exit: () => void;
@@ -69,9 +75,13 @@ export function pointerLock(): {
   // The document of the latest request: where `exit()` goes while no listened
   // document reports a lock (a request still pending, say).
   let lastDocument: Document = document;
+  let disposed = false;
+  // Event-based requests still waiting for the browser's answer, each with the
+  // function that removes its listeners and rejects it, for `dispose()`.
+  const pending = new Set<() => void>();
 
   function request(element: Element): Promise<void> {
-    if (typeof element.requestPointerLock !== "function") {
+    if (disposed || typeof element.requestPointerLock !== "function") {
       return Promise.resolve();
     }
     const doc = element.ownerDocument ?? document;
@@ -93,6 +103,14 @@ export function pointerLock(): {
     const stopListening = (): void => {
       doc.removeEventListener("pointerlockchange", onChange);
       doc.removeEventListener("pointerlockerror", onError);
+      pending.delete(abort);
+    };
+    // Settles the request once on `dispose()`; a later browser event finds no
+    // listener and the promise already settled. Resolved, not rejected: the
+    // documented `onclick: () => lock.request(el)` never handles a rejection.
+    const abort = (): void => {
+      stopListening();
+      resolveOutcome();
     };
     // Another element's lock changing is not this request's answer.
     const onChange = (): void => {
@@ -107,6 +125,7 @@ export function pointerLock(): {
     // Listening before the call: an implementation may answer synchronously.
     doc.addEventListener("pointerlockchange", onChange);
     doc.addEventListener("pointerlockerror", onError);
+    pending.add(abort);
     let result: unknown;
     try {
       result = (element.requestPointerLock as () => unknown)();
@@ -131,8 +150,11 @@ export function pointerLock(): {
   }
 
   function dispose() {
+    if (disposed) return;
+    disposed = true;
     for (const doc of documents) doc.removeEventListener("pointerlockchange", handler);
     documents.clear();
+    for (const abort of [...pending]) abort();
   }
 
   return { locked, request, exit, dispose };

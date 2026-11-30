@@ -51,7 +51,9 @@ describe("parseURL / matching edge cases", () => {
 
   it("survives malformed percent-encoded query keys/values", () => {
     const { route: r } = resolveServerRoute("/about?%E0%A4%A=%E0%A4%A", routes());
-    expect(r.query["%E0%A4%A"]).toBe("%E0%A4%A");
+    // Decoded exactly as the browser router decodes it (URLSearchParams), so a
+    // malformed escape gives the same value on both sides of hydration.
+    expect({ ...r.query }).toEqual(Object.fromEntries(new URLSearchParams("%E0%A4%A=%E0%A4%A")));
   });
 
   it("ignores empty query pairs", () => {

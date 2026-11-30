@@ -5,6 +5,7 @@ import { dispose } from "../core/rendering/dispose";
 import { captureFocusWithin, restoreFocusWithin } from "../core/rendering/focusPreservation";
 import { liveRange, rangeStarts, registerRange } from "../core/rendering/range";
 import type { NodeChild } from "../core/rendering/types";
+import { isNode } from "../utils/isNode";
 import { reactiveBinding } from "./track";
 
 /**
@@ -95,7 +96,7 @@ export function bindChildNode(
     const seen = new Set<Node>();
     for (const item of items) {
       if (item == null || typeof item === "boolean") continue;
-      const node = item instanceof Node ? item : document.createTextNode(String(item));
+      const node = isNode(item) ? item : document.createTextNode(String(item));
       if (node.nodeType === 11) fragments.push(node);
       for (const start of rangeStarts(node)) {
         if (seen.has(start)) {

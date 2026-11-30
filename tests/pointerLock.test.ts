@@ -185,5 +185,32 @@ describe("pointerLock", () => {
       await expect(pl.request(el)).rejects.toBe(refusal);
       expect(handlers.pointerlockerror ?? []).toHaveLength(0);
     });
+
+    it("dispose() settles a pending request and removes its listeners", async () => {
+      const pl = pointerLock();
+      const el = { requestPointerLock: vi.fn() } as unknown as Element;
+      const request = pl.request(el);
+      expect(await settled(request)).toBe("pending");
+
+      pl.dispose();
+
+      await expect(request).resolves.toBeUndefined();
+      expect(handlers.pointerlockchange ?? []).toHaveLength(0);
+      expect(handlers.pointerlockerror ?? []).toHaveLength(0);
+
+      // A late answer from the browser changes nothing.
+      pointerLockElement = el;
+      fire("pointerlockchange");
+      expect(pl.locked()).toBe(false);
+    });
+
+    it("a request after dispose() resolves without requesting", async () => {
+      const pl = pointerLock();
+      pl.dispose();
+      const el = { requestPointerLock: vi.fn() } as unknown as Element;
+      await expect(pl.request(el)).resolves.toBeUndefined();
+      expect(el.requestPointerLock).not.toHaveBeenCalled();
+      expect(handlers.pointerlockchange ?? []).toHaveLength(0);
+    });
   });
 });

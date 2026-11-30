@@ -20,8 +20,12 @@ export interface OfflineStoreOptions<T> {
   name: string;
   /** Version for schema migrations */
   version?: number;
-  /** Key path in the stored objects (default: "id") */
-  keyPath?: string;
+  /**
+   * Key path in the stored objects (default: `"id"`). Follows IndexedDB
+   * semantics: a dotted path such as `"user.id"` reads a nested own property,
+   * and an array of paths forms a compound key.
+   */
+  keyPath?: string | string[];
   /** Sync adapter for remote push/pull */
   adapter?: SyncAdapter<T>;
   /** Auto-sync when online status changes (default: true) */
@@ -99,12 +103,12 @@ export interface SyncResult {
 export interface OfflineStore<T> {
   /** Reactive getter for all items */
   data: () => T[];
-  /** Get a single item by key */
-  get: (key: string | number) => Promise<T | undefined>;
+  /** Get a single item by key (an array for a compound `keyPath`) */
+  get: (key: IDBValidKey) => Promise<T | undefined>;
   /** Insert or update an item */
   put: (item: T) => Promise<void>;
-  /** Delete an item by key */
-  remove: (key: string | number) => Promise<void>;
+  /** Delete an item by key (an array for a compound `keyPath`) */
+  remove: (key: IDBValidKey) => Promise<void>;
   /** Query items with a filter */
   query: (filter: (item: T) => boolean) => T[];
   /** Whether a sync is in progress */
@@ -121,9 +125,94 @@ export interface OfflineStore<T> {
   close: () => void;
 }
 
+// ─── Key paths ───────────────────────────────────────────────────────────────
+
+const KEY_PATH_IDENTIFIER = /^[$A-Z_a-z][$\w]*$/;
+
+function isValidKeyPathString(path: string): boolean {
+  return path === "" || path.split(".").every((part) => KEY_PATH_IDENTIFIER.test(part));
+}
+
+/**
+ * Reject a key path IndexedDB would reject, before any record is read with it.
+ * An existing object store keeps the path it was created with, so a bad path
+ * would otherwise never throw and every key lookup would silently miss.
+ */
+function assertValidKeyPath(keyPath: string | string[]): void {
+  const valid = Array.isArray(keyPath)
+    ? keyPath.length > 0 && keyPath.every((p) => p !== "" && isValidKeyPathString(p))
+    : typeof keyPath === "string" && isValidKeyPathString(keyPath);
+  if (!valid) {
+    throw new SyntaxError(`[offlineStore] invalid keyPath ${JSON.stringify(keyPath)}`);
+  }
+}
+
+/**
+ * Evaluate a key path against a record the way IndexedDB does: each dotted
+ * segment reads an own property, `length` also works on strings and arrays,
+ * and an array key path yields an array of the resolved values. Returns
+ * `undefined` when any segment is missing.
+ */
+function resolveKeyPath(value: unknown, keyPath: string | string[]): unknown {
+  if (Array.isArray(keyPath)) {
+    const out: unknown[] = [];
+    for (const path of keyPath) {
+      const part = resolveKeyPath(value, path);
+      if (part === undefined) return undefined;
+      out.push(part);
+    }
+    return out;
+  }
+  if (keyPath === "") return value;
+  let current = value;
+  for (const identifier of keyPath.split(".")) {
+    if ((typeof current === "string" || Array.isArray(current)) && identifier === "length") {
+      current = current.length;
+      continue;
+    }
+    if (current === null || typeof current !== "object") return undefined;
+    if (!Object.hasOwn(current, identifier)) return undefined;
+    current = (current as Record<string, unknown>)[identifier];
+  }
+  return current;
+}
+
+/**
+ * A string that two keys share exactly when IndexedDB treats them as the same
+ * key, so compound (array), date and binary keys compare by value rather than
+ * by identity. Returns `undefined` for a value that is not a valid key.
+ */
+function keyIdentity(key: unknown): string | undefined {
+  if (typeof key === "number") return Number.isNaN(key) ? undefined : `n:${key}`;
+  if (typeof key === "string") return `s:${key}`;
+  if (key instanceof Date) {
+    const time = key.getTime();
+    return Number.isNaN(time) ? undefined : `d:${time}`;
+  }
+  if (Array.isArray(key)) {
+    const parts: string[] = [];
+    for (const item of key) {
+      const id = keyIdentity(item);
+      if (id === undefined) return undefined;
+      parts.push(JSON.stringify(id));
+    }
+    return `a:[${parts.join(",")}]`;
+  }
+  if (key instanceof ArrayBuffer || ArrayBuffer.isView(key)) {
+    const bytes =
+      key instanceof ArrayBuffer ? new Uint8Array(key) : new Uint8Array(key.buffer, key.byteOffset, key.byteLength);
+    return `b:${bytes.join(",")}`;
+  }
+  return undefined;
+}
+
+function recordKeyIdentity(item: unknown, keyPath: string | string[]): string | undefined {
+  return keyIdentity(resolveKeyPath(item, keyPath));
+}
+
 // ─── IDB Helpers ─────────────────────────────────────────────────────────────
 
-function openDB(name: string, version: number, keyPath: string): Promise<IDBDatabase> {
+function openDB(name: string, version: number, keyPath: string | string[]): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(name, version);
     request.onerror = () => reject(request.error);
@@ -153,7 +242,7 @@ function idbGetAll<T>(db: IDBDatabase, store: string): Promise<T[]> {
   });
 }
 
-function idbGet<T>(db: IDBDatabase, store: string, key: string | number): Promise<T | undefined> {
+function idbGet<T>(db: IDBDatabase, store: string, key: IDBValidKey): Promise<T | undefined> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(store, "readonly");
     const req = tx.objectStore(store).get(key);
@@ -181,16 +270,15 @@ function idbPut<T>(db: IDBDatabase, store: string, item: T, key?: IDBValidKey): 
  * push sends the current item), so the change log stays bounded by the working
  * set size instead of growing with every edit while offline.
  */
-function coalesceAndAddChange<T>(tx: IDBTransaction, change: SyncChange<T>, keyPath: string): void {
+function coalesceAndAddChange<T>(tx: IDBTransaction, change: SyncChange<T>, keyPath: string | string[]): void {
   const store = tx.objectStore("_changes");
-  const targetKey = (change.item as Record<string, unknown>)[keyPath];
+  const targetKey = recordKeyIdentity(change.item, keyPath);
   const cursorReq = store.openCursor();
   cursorReq.onsuccess = () => {
     const cursor = cursorReq.result;
     if (cursor) {
       const existing = cursor.value as SyncChange<T>;
-      const k = (existing.item as Record<string, unknown>)[keyPath];
-      if (targetKey != null && k === targetKey) cursor.delete();
+      if (targetKey !== undefined && recordKeyIdentity(existing.item, keyPath) === targetKey) cursor.delete();
       cursor.continue();
     } else {
       // Append only after the scan so we never delete the change we just added.
@@ -199,7 +287,12 @@ function coalesceAndAddChange<T>(tx: IDBTransaction, change: SyncChange<T>, keyP
   };
 }
 
-function idbPutWithChange<T>(db: IDBDatabase, item: T, change: SyncChange<T>, keyPath: string): Promise<void> {
+function idbPutWithChange<T>(
+  db: IDBDatabase,
+  item: T,
+  change: SyncChange<T>,
+  keyPath: string | string[],
+): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(["items", "_changes"], "readwrite");
     tx.objectStore("items").put(item);
@@ -211,9 +304,9 @@ function idbPutWithChange<T>(db: IDBDatabase, item: T, change: SyncChange<T>, ke
 
 function idbDeleteWithChange<T>(
   db: IDBDatabase,
-  key: string | number,
+  key: IDBValidKey,
   change: SyncChange<T>,
-  keyPath: string,
+  keyPath: string | string[],
 ): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(["items", "_changes"], "readwrite");
@@ -329,6 +422,7 @@ function withSyncLock(name: string, run: () => Promise<void>): Promise<void> {
  */
 export async function offlineStore<T extends object>(options: OfflineStoreOptions<T>): Promise<OfflineStore<T>> {
   const { name, version = 1, keyPath = "id", autoSync = true } = options;
+  assertValidKeyPath(keyPath);
 
   const db = await openDB(name, version, keyPath);
   const initialData = await idbGetAll<T>(db, "items");
@@ -354,7 +448,7 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
     await refreshData();
   }
 
-  async function remove(key: string | number): Promise<void> {
+  async function remove(key: IDBValidKey): Promise<void> {
     const existing = await idbGet<T>(db, "items", key);
     if (existing) {
       await idbDeleteWithChange(
@@ -367,7 +461,7 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
     }
   }
 
-  async function get(key: string | number): Promise<T | undefined> {
+  async function get(key: IDBValidKey): Promise<T | undefined> {
     return idbGet<T>(db, "items", key);
   }
 
@@ -427,10 +521,10 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
       // never read and every adapter silently got client-wins.
       const pendingChanges = await idbGetAll<SyncChange<T>>(db, "_changes");
       if (closed) return;
-      const pendingByKey = new Map<unknown, SyncChange<T>>();
+      const pendingByKey = new Map<string, SyncChange<T>>();
       for (const c of pendingChanges) {
-        const k = (c.item as Record<string, unknown>)[keyPath];
-        if (k != null) pendingByKey.set(k, c);
+        const id = recordKeyIdentity(c.item, keyPath);
+        if (id !== undefined) pendingByKey.set(id, c);
       }
 
       const resolved = await resolveRemoteItems(syncAdapter, remoteItems, pendingByKey);
@@ -462,14 +556,15 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
   async function resolveRemoteItems(
     activeAdapter: SyncAdapter<T>,
     remoteItems: T[],
-    pendingByKey: Map<unknown, SyncChange<T>>,
+    pendingByKey: Map<string, SyncChange<T>>,
   ): Promise<T[]> {
     const strategy = activeAdapter.conflictStrategy ?? "client-wins";
     const out: T[] = [];
 
     for (const remote of remoteItems) {
-      const key = (remote as Record<string, unknown>)[keyPath];
-      const pending = key == null ? undefined : pendingByKey.get(key);
+      const key = resolveKeyPath(remote, keyPath);
+      const id = keyIdentity(key);
+      const pending = id === undefined ? undefined : pendingByKey.get(id);
 
       if (!pending) {
         out.push(remote);
@@ -495,7 +590,7 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
           continue;
         }
         try {
-          const local = pending.type === "delete" ? undefined : await idbGet<T>(db, "items", key as string | number);
+          const local = pending.type === "delete" ? undefined : await idbGet<T>(db, "items", key as IDBValidKey);
           const choice = await activeAdapter.resolveConflict({ key, local, remote, pending });
           if (choice !== undefined) out.push(choice);
         } catch (err) {

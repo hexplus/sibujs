@@ -734,6 +734,26 @@ export function renderToString(element: HTMLElement | DocumentFragment | Node): 
 }
 
 /**
+ * Serialize a tree that `build` creates for this call alone, then dispose it.
+ *
+ * The synchronous helpers that take a FACTORY (`renderToDocument`,
+ * `renderRouteToString`, `prerenderRoutes`) used to serialize the tree and
+ * drop it with its reactive bindings still subscribed, so a long-lived server
+ * retained subscriptions, detached DOM and request-scoped closures per render.
+ * The tree is disposed once, after serialization, whether or not that throws.
+ * A node handed in by the caller is never passed here: the caller owns it.
+ * @internal
+ */
+export function renderOwnedToString(build: () => Node): string {
+  const node = build();
+  try {
+    return renderToString(node);
+  } finally {
+    dispose(node);
+  }
+}
+
+/**
  * `renderToString` with explicit marker options — the async renderers' entry.
  * @internal
  */
@@ -1137,7 +1157,7 @@ export interface DocumentOptions {
 export function renderToDocument(component: () => HTMLElement, options: DocumentOptions = {}): string {
   let content: string;
   try {
-    content = renderToString(component());
+    content = renderOwnedToString(component);
   } catch (err) {
     content = ssrErrorComment(err);
   }

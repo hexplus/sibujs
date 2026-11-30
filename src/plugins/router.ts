@@ -33,6 +33,7 @@ import {
   routeHasHead,
   serverHeadLayer,
 } from "./routeHead";
+import { type CompiledRoutePattern, compileRoutePattern, routeParamValue } from "./routePattern";
 import { normalizeRouterBase } from "./routerBase";
 
 /**
@@ -632,8 +633,8 @@ class NavigationController {
   }
 }
 
-/** A parameterized route path compiled to a regex and its parameter names. */
-type CompiledPattern = { regex: RegExp; keys: string[] };
+/** A parameterized route path compiled to a regex and its parameter names (shared with SSR). */
+type CompiledPattern = CompiledRoutePattern;
 
 /**
  * A pattern route in match order. `compiled` is filled on first use and lives
@@ -660,12 +661,13 @@ class RouteMatcher {
     this.buildIndex(routes);
   }
 
-  // Specificity per segment: static (2) > param `:x` (1) > wildcard `*` (0).
+  // Specificity per segment: static (2) > param `:x` (1) > wildcard `*` or
+  // rest param `:x*` (0).
   private static specificity(path: string): number[] {
     return path
       .split("/")
       .filter(Boolean)
-      .map((seg) => (seg.startsWith(":") ? 1 : seg.includes("*") ? 0 : 2));
+      .map((seg) => (seg.includes("*") ? 0 : seg.startsWith(":") ? 1 : 2));
   }
 
   private getPatternOrder(): PatternEntry[] {
@@ -757,62 +759,26 @@ class RouteMatcher {
       return null;
     }
 
-    entry.compiled ??= this.compileRoute(routePath);
+    // Compiled by the tokenizer the SSR router uses too, so `:id`, `:id?`
+    // and the rest param `:path*` match and decode identically on the server
+    // and after hydration. `:path*` used to be one segment named "path*" here
+    // while the server captured the whole remainder.
+    entry.compiled ??= compileRoutePattern(routePath);
     const compiled = entry.compiled;
 
     const match = path.match(compiled.regex);
     if (match) {
       const params: Params = {};
       compiled.keys.forEach((key, i) => {
-        const raw = match[i + 1];
-        if (raw !== undefined) {
-          // A malformed percent-escape (e.g. "/users/%E0%A4%A") makes
-          // decodeURIComponent throw URIError, which would abort the whole
-          // match. Fall back to the raw segment instead of breaking routing.
-          try {
-            params[key] = decodeURIComponent(raw);
-          } catch {
-            params[key] = raw;
-          }
-        }
+        // A malformed percent-escape (e.g. "/users/%E0%A4%A") keeps the raw
+        // segment instead of aborting the match.
+        const value = routeParamValue(match, compiled, i);
+        if (value !== undefined) params[key] = value;
       });
       return { params };
     }
 
     return null;
-  }
-
-  private compileRoute(routePath: string): CompiledPattern {
-    const keys: string[] = [];
-
-    // Escape regex special characters in literal path segments
-    const escapeRegex = (s: string): string => s.replace(/[.+*?^${}()|[\]\\]/g, "\\$&");
-
-    // Split on parameter tokens (":name" or ":name?") to separate literals from params
-    const parts = routePath.split(/(\/:[^/]+\??)/);
-    let pattern = "";
-
-    for (const part of parts) {
-      if (part.startsWith("/:")) {
-        // Optional parameter: /users/:id?
-        if (part.endsWith("?")) {
-          keys.push(part.slice(2, -1));
-          pattern += "(?:/([^/]+))?";
-        } else {
-          // Regular parameter: /users/:id
-          keys.push(part.slice(2));
-          pattern += "/([^/]+)";
-        }
-      } else {
-        // Literal path segment — escape regex chars
-        pattern += escapeRegex(part);
-      }
-    }
-
-    return {
-      regex: new RegExp(`^${pattern}$`),
-      keys,
-    };
   }
 
   rebuild(routes: RouteDef[]): void {
@@ -1939,9 +1905,14 @@ export class SibuRouter {
     // Replace parameters. Match the whole `:name` segment token (bounded by a
     // path separator or end-of-string) so a param whose name is a prefix of
     // another (`:id` vs `:idDetail`) doesn't corrupt the longer token.
+    // A rest param (`:path*`) keeps the slashes of its value, each segment
+    // encoded; an optional one (`:id?`) drops its marker.
     if (to.params) {
       for (const [key, value] of Object.entries(to.params)) {
-        path = path.replace(new RegExp(`:${key}(?=[/?#]|$)`, "g"), encodeURIComponent(value));
+        const token = new RegExp(`:${key.replace(/[.+*?^${}()|[\]\\]/g, "\\$&")}([?*])?(?=[/?#]|$)`, "g");
+        path = path.replace(token, (_m, modifier?: string) =>
+          modifier === "*" ? String(value).split("/").map(encodeURIComponent).join("/") : encodeURIComponent(value),
+        );
       }
     }
 
@@ -3010,8 +2981,9 @@ const ownParamNamesCache = new WeakMap<RouteDef, readonly string[]>();
  * The param names a route record declares in its *own* path segment (and its
  * aliases) — not those inherited from ancestors. The matcher only exposes the
  * merged params of the whole chain, so attribution per record is recovered
- * from each record's pattern, using the same `:name` / `:name?` / `*` grammar
- * as `compileRoute`.
+ * from each record's pattern, using the same `:name` / `:name?` / `:name*` /
+ * `*` grammar as `compileRoutePattern`. A named rest param (`:path*`) is a
+ * declared param like any other and stays in the key.
  */
 function ownParamNames(record: RouteDef): readonly string[] {
   const cached = ownParamNamesCache.get(record);
@@ -3020,7 +2992,7 @@ function ownParamNames(record: RouteDef): readonly string[] {
   const names = new Set<string>();
   for (const pattern of [record.path, ...aliases]) {
     for (const m of pattern.matchAll(/\/:([^/]+)/g)) {
-      names.add(m[1].endsWith("?") ? m[1].slice(0, -1) : m[1]);
+      names.add(m[1].endsWith("?") || m[1].endsWith("*") ? m[1].slice(0, -1) : m[1]);
     }
     // A `*` tail (`pathMatch`) is deliberately NOT part of the default key. A
     // catch-all is a viewer over an open-ended path space (a docs tree, a 404

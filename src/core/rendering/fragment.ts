@@ -1,4 +1,5 @@
 import { bindChildNode } from "../../reactivity/bindChildNode";
+import { isNode } from "../../utils/isNode";
 import { registerDisposer } from "./dispose";
 import { requireDocument } from "./requireDocument";
 import type { NodeChild, NodeChildren } from "./types";
@@ -55,7 +56,7 @@ export function Fragment(nodes: NodeChildren[]): DocumentFragment {
 }
 
 function appendChild(frag: DocumentFragment, child: NodeChildren): void {
-  if (child instanceof Node) {
+  if (isNode(child)) {
     frag.appendChild(child);
     return;
   }

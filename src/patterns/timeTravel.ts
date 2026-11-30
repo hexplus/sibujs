@@ -16,6 +16,10 @@ export interface TimeTravelReturn<T> {
   history: () => T[];
   index: () => number;
   reset: () => void;
+  /**
+   * Move to the history entry at `index`. An index that is not an integer
+   * within `0 … history().length - 1` is ignored.
+   */
   jumpTo: (index: number) => void;
   /**
    * Dispose the internal `value`, `canUndo` and `canRedo` deriveds and remove
@@ -92,7 +96,10 @@ export function timeline<T>(initial: T, maxHistory = 100): TimeTravelReturn<T> {
 
   function jumpTo(targetIndex: number): void {
     const hist = history();
-    if (targetIndex >= 0 && targetIndex < hist.length) {
+    // An integer, not just in range: `0.5` used to be stored as the index, so
+    // `history()[index()]` was undefined and undo/set worked from a position
+    // that does not exist.
+    if (Number.isInteger(targetIndex) && targetIndex >= 0 && targetIndex < hist.length) {
       setIndex(targetIndex);
     }
   }

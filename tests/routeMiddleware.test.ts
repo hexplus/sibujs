@@ -29,9 +29,8 @@ describe("routeMiddleware", () => {
   it("composeMiddleware passes context to all middleware", async () => {
     const receivedContexts: Array<{ path: string; params: Record<string, string> }> = [];
 
-    // `MiddlewareFn` hands `next` as `() => void | Promise<void>`; declaring it
-    // as `() => Promise<void>` is stricter than the contract and so is not
-    // assignable (parameter contravariance).
+    // `MiddlewareFn` hands `next` as `() => Promise<void>`; a middleware that
+    // declares the wider `() => void | Promise<void>` is still assignable.
     const mw = async (ctx: { path: string; params: Record<string, string> }, next: () => void | Promise<void>) => {
       receivedContexts.push(ctx);
       await next();
@@ -102,5 +101,50 @@ describe("routeMiddleware", () => {
     await chain.run({ path: "/async", params: {} });
 
     expect(order).toEqual(["start", "after-delay", "second"]);
+  });
+
+  it("settles only after downstream work started by an unawaited next()", async () => {
+    const order: string[] = [];
+    const composed = composeMiddleware(
+      (_ctx, next) => {
+        order.push("first");
+        void next();
+      },
+      async (_ctx, next) => {
+        await new Promise((r) => setTimeout(r, 10));
+        order.push("second");
+        await next();
+      },
+    );
+    const finalNext = vi.fn(() => {
+      order.push("final");
+    });
+
+    await composed({ path: "/x", params: {} }, finalNext);
+
+    expect(order).toEqual(["first", "second", "final"]);
+  });
+
+  it("rejects with a downstream failure the middleware did not await", async () => {
+    const composed = composeMiddleware(
+      (_ctx, next) => {
+        void next();
+      },
+      async () => {
+        await new Promise((r) => setTimeout(r, 5));
+        throw new Error("downstream failed");
+      },
+    );
+
+    await expect(composed({ path: "/x", params: {} }, () => {})).rejects.toThrow("downstream failed");
+  });
+
+  it("rejects when a middleware calls next() twice, even without awaiting", async () => {
+    const composed = composeMiddleware((_ctx, next) => {
+      void next();
+      void next();
+    });
+
+    await expect(composed({ path: "/x", params: {} }, () => {})).rejects.toThrow("next() called multiple times");
   });
 });

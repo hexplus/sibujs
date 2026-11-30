@@ -2,6 +2,7 @@ import { DEV, devWarn } from "../../core/dev";
 import { bindAttribute } from "../../reactivity/bindAttribute";
 import { bindChildNode } from "../../reactivity/bindChildNode";
 import { isCodeTextElement } from "../../utils/elementPolicy";
+import { isNode } from "../../utils/isNode";
 import { setSafeAttribute, setTrustedAttribute } from "../../utils/setSafeAttribute";
 import { createScopedElement } from "./adoptScope";
 import { registerDisposer } from "./dispose";
@@ -429,12 +430,12 @@ function executeElement(tmpl: TmplElement, values: unknown[]): Element {
           const ph = document.createComment("");
           el.appendChild(ph);
           registerDisposer(el, bindChildNode(ph, val as () => NodeChild));
-        } else if (val instanceof Node) {
+        } else if (isNode(val)) {
           el.appendChild(val);
         } else if (Array.isArray(val)) {
           for (let j = 0; j < val.length; j++) {
             const item = val[j];
-            if (item instanceof Node) {
+            if (isNode(item)) {
               el.appendChild(item);
             } else if (item != null && typeof item !== "boolean") {
               el.appendChild(document.createTextNode(String(item)));
@@ -575,7 +576,7 @@ function renderTemplate(tmpl: TmplChild[], values: unknown[]): Element {
         break;
       case 2: {
         const val = values[child.idx];
-        if (val instanceof Node) {
+        if (isNode(val)) {
           wrapper.appendChild(val);
         } else if (typeof val === "function") {
           const ph = document.createComment("bind:htm");
@@ -584,7 +585,7 @@ function renderTemplate(tmpl: TmplChild[], values: unknown[]): Element {
         } else if (Array.isArray(val)) {
           for (let j = 0; j < val.length; j++) {
             const item = val[j];
-            if (item instanceof Node) {
+            if (isNode(item)) {
               wrapper.appendChild(item);
             } else if (item != null && typeof item !== "boolean") {
               wrapper.appendChild(document.createTextNode(String(item)));

@@ -400,7 +400,9 @@ export function createMigrationRunner(config: {
      * rollback that fails part-way leaves storage describing what is actually
      * still applied, and a retry does not repeat completed `down()` steps.
      * Throws the failing `down()`'s error, a missing-`down()` error, or a
-     * {@link MigrationStorageError} if a checkpoint cannot be written.
+     * {@link MigrationStorageError} if a checkpoint cannot be written. Rejects
+     * with a `RangeError`, changing nothing, when `targetVersion` is newer than
+     * the applied version.
      */
     rollback(targetVersion: string): Promise<{ rolledBack: string[] }> {
       return serialize(async () => {
@@ -409,6 +411,15 @@ export function createMigrationRunner(config: {
 
         if (!appliedVersion) {
           return { rolledBack };
+        }
+
+        // A rollback only moves down. A target above the applied version found
+        // no down() steps and then recorded the target as applied, so later
+        // migrations at or below it were skipped although they never ran.
+        if (compareSemVer(targetVersion, appliedVersion) > 0) {
+          throw new RangeError(
+            `[Versioning] cannot roll back to ${targetVersion}: it is newer than the applied version ${appliedVersion}. Use migrate() to move forward.`,
+          );
         }
 
         // Get migrations that need to be rolled back (in reverse order)
