@@ -70,11 +70,15 @@ A key path such as `"user.id"` was read as a property literally named
 the conflict check during `sync()` never saw a pending local edit: a pull
 could overwrite an unpushed edit, and repeated edits each stayed queued. Keys
 are now read with IndexedDB's semantics everywhere — each dotted segment is a
-nested own property, and an array of paths forms a compound key — and keys are
-compared by value, so compound, date and binary keys match, including dates
+nested own property, `length` reads a string's or array's length, `size` and
+`type` a Blob's, `name` and `lastModified` a File's (so `attachment.name`
+works), and an array of paths forms a compound key — and keys are compared by
+value, so compound, date and binary keys match, including dates
 and buffers created in another realm (an iframe, a worker message), which are
 recognized without `instanceof`. A key path IndexedDB would reject throws when
-the store opens instead of making every lookup miss.
+the store opens instead of making every lookup miss; each segment is checked
+as an ECMAScript identifier name, so Unicode paths such as `café.id` are
+accepted.
 
 ### Fixed — composed middleware waits for the whole downstream chain
 

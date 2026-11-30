@@ -12,7 +12,7 @@
 
 import { signal } from "../core/signals/signal";
 import { globalSingleton } from "../utils/globalSingleton";
-import { keyIdentity } from "./idbKey";
+import { assertValidKeyPath, keyIdentity, resolveKeyPath } from "./idbKey";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -127,56 +127,6 @@ export interface OfflineStore<T> {
 }
 
 // ─── Key paths ───────────────────────────────────────────────────────────────
-
-const KEY_PATH_IDENTIFIER = /^[$A-Z_a-z][$\w]*$/;
-
-function isValidKeyPathString(path: string): boolean {
-  return path === "" || path.split(".").every((part) => KEY_PATH_IDENTIFIER.test(part));
-}
-
-/**
- * Reject a key path IndexedDB would reject, before any record is read with it.
- * An existing object store keeps the path it was created with, so a bad path
- * would otherwise never throw and every key lookup would silently miss.
- */
-function assertValidKeyPath(keyPath: string | string[]): void {
-  const valid = Array.isArray(keyPath)
-    ? keyPath.length > 0 && keyPath.every((p) => p !== "" && isValidKeyPathString(p))
-    : typeof keyPath === "string" && isValidKeyPathString(keyPath);
-  if (!valid) {
-    throw new SyntaxError(`[offlineStore] invalid keyPath ${JSON.stringify(keyPath)}`);
-  }
-}
-
-/**
- * Evaluate a key path against a record the way IndexedDB does: each dotted
- * segment reads an own property, `length` also works on strings and arrays,
- * and an array key path yields an array of the resolved values. Returns
- * `undefined` when any segment is missing.
- */
-function resolveKeyPath(value: unknown, keyPath: string | string[]): unknown {
-  if (Array.isArray(keyPath)) {
-    const out: unknown[] = [];
-    for (const path of keyPath) {
-      const part = resolveKeyPath(value, path);
-      if (part === undefined) return undefined;
-      out.push(part);
-    }
-    return out;
-  }
-  if (keyPath === "") return value;
-  let current = value;
-  for (const identifier of keyPath.split(".")) {
-    if ((typeof current === "string" || Array.isArray(current)) && identifier === "length") {
-      current = current.length;
-      continue;
-    }
-    if (current === null || typeof current !== "object") return undefined;
-    if (!Object.hasOwn(current, identifier)) return undefined;
-    current = (current as Record<string, unknown>)[identifier];
-  }
-  return current;
-}
 
 function recordKeyIdentity(item: unknown, keyPath: string | string[]): string | undefined {
   return keyIdentity(resolveKeyPath(item, keyPath));
