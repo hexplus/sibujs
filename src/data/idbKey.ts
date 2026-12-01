@@ -16,8 +16,17 @@
 
 // ECMAScript IdentifierName (what IndexedDB requires of each dotted segment):
 // an ID_Start code point, `$` or `_`, then ID_Continue code points, `$`, ZWNJ
-// or ZWJ. Unicode identifiers such as `café` are valid; `\u` escape sequences
-// are not accepted.
+// or ZWJ. Unicode identifiers such as `café` are valid.
+//
+// Intentional restriction: a segment holding a Unicode escape sequence (the
+// six characters `\u0061`) is rejected, although the IdentifierName grammar
+// derives it. IndexedDB evaluates a key path by using each segment verbatim as
+// a property name, so such a segment would read a property literally named
+// `\u0061`, never `a`: the grammar and the evaluation disagree. Implementations
+// validate key paths code point by code point and refuse the backslash
+// (fake-indexeddb's `createObjectStore` throws a SyntaxError for it, see
+// tests/idbKey-keypath.node.test.ts), so accepting it here would only move
+// that error later.
 const KEY_PATH_IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
 
 function isValidKeyPathString(path: string): boolean {
@@ -32,7 +41,7 @@ function isValidKeyPathString(path: string): boolean {
  */
 export function assertValidKeyPath(keyPath: string | string[]): void {
   const valid = Array.isArray(keyPath)
-    ? keyPath.length > 0 && keyPath.every((p) => p !== "" && isValidKeyPathString(p))
+    ? keyPath.length > 0 && keyPath.every((p) => typeof p === "string" && p !== "" && isValidKeyPathString(p))
     : typeof keyPath === "string" && isValidKeyPathString(keyPath);
   if (!valid) {
     throw new SyntaxError(`[offlineStore] invalid keyPath ${JSON.stringify(keyPath)}`);

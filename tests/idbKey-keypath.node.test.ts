@@ -8,13 +8,18 @@
  *    (`café.id`); an ASCII-only check rejected valid paths with a SyntaxError;
  *  - `size` / `type` read a Blob's and `name` / `lastModified` a File's
  *    properties, which are prototype accessors, not own properties, so the
- *    own-property rule alone resolved `attachment.name` to nothing.
+ *    own-property rule alone resolved `attachment.name` to nothing;
+ *  - the key path is a snapshot taken when the store opens, as IndexedDB's own
+ *    is, so mutating the caller's array later cannot make local matching
+ *    diverge from the database;
+ *  - a segment holding an escape sequence (`\u0061`) is refused, as the
+ *    database itself refuses it.
  */
 
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertValidKeyPath, resolveKeyPath } from "../src/data/idbKey";
-import { offlineStore } from "../src/data/offlineStore";
+import { offlineStore, type SyncAdapter } from "../src/data/offlineStore";
 
 describe("assertValidKeyPath — IdentifierName segments", () => {
   it.each(["id", "café.id", "ユーザー.番号", "données.clé", "$meta._id", "a\u200Cb", "a\u200Db", "x1.y2"])(
@@ -86,5 +91,65 @@ describe("offlineStore — spec key paths", () => {
     await store.put({ attachment: new File(["x"], "b.txt"), text: "other" });
     expect(store.pendingCount()).toBe(2);
     store.close();
+  });
+});
+
+describe("key path snapshot", () => {
+  let warn: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  type Doc = { org: string; user: { id: string }; text: string };
+
+  it("keeps coalescing by the opened key path after the caller mutates its array", async () => {
+    const keyPath = ["org", "user.id"];
+    const store = await offlineStore<Doc>({ name: freshName(), keyPath, autoSync: false });
+    keyPath[1] = "text";
+    keyPath.push("extra");
+    await store.put({ org: "a", user: { id: "u1" }, text: "one" });
+    await store.put({ org: "a", user: { id: "u1" }, text: "two" });
+    expect(store.pendingCount()).toBe(1);
+    store.close();
+  });
+
+  it("still sees a pending local edit during a pull after the caller mutates its array", async () => {
+    const adapter: SyncAdapter<Doc> = {
+      push: async () => ({ ok: false }),
+      pull: async () => [{ org: "a", user: { id: "u1" }, text: "server" }],
+    };
+    const keyPath = ["org", "user.id"];
+    const store = await offlineStore<Doc>({ name: freshName(), keyPath, adapter, autoSync: false });
+    keyPath.splice(0, keyPath.length, "text");
+    await store.put({ org: "a", user: { id: "u1" }, text: "local" });
+    await store.sync();
+    expect(store.data()).toEqual([{ org: "a", user: { id: "u1" }, text: "local" }]);
+    store.close();
+  });
+});
+
+describe("escaped identifier segments", () => {
+  const escaped = String.raw`\u0061`;
+
+  it("is refused by offlineStore", async () => {
+    expect(() => assertValidKeyPath(escaped)).toThrow(SyntaxError);
+    expect(() => assertValidKeyPath(`doc.${escaped}`)).toThrow(SyntaxError);
+    await expect(offlineStore({ name: freshName(), keyPath: escaped })).rejects.toThrow(SyntaxError);
+  });
+
+  it("is refused by the database too", async () => {
+    const created = await new Promise<string>((resolve) => {
+      const request = indexedDB.open(freshName(), 1);
+      request.onupgradeneeded = () => {
+        try {
+          request.result.createObjectStore("items", { keyPath: escaped });
+          resolve("created");
+        } catch (err) {
+          resolve((err as DOMException).name);
+        }
+      };
+    });
+    expect(created).toBe("SyntaxError");
   });
 });

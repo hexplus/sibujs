@@ -343,7 +343,13 @@ function withSyncLock(name: string, run: () => Promise<void>): Promise<void> {
  * ```
  */
 export async function offlineStore<T extends object>(options: OfflineStoreOptions<T>): Promise<OfflineStore<T>> {
-  const { name, version = 1, keyPath = "id", autoSync = true } = options;
+  const { name, version = 1, autoSync = true } = options;
+  // A snapshot, taken before validation: IndexedDB captures the key path when
+  // it creates the object store, so every local key comparison must keep using
+  // that same path. Holding the caller's array let a later mutation of it make
+  // local matching diverge from the database (edits stopped coalescing and a
+  // pull could miss a pending local edit).
+  const keyPath: string | string[] = Array.isArray(options.keyPath) ? [...options.keyPath] : (options.keyPath ?? "id");
   assertValidKeyPath(keyPath);
 
   const db = await openDB(name, version, keyPath);

@@ -78,7 +78,10 @@ and buffers created in another realm (an iframe, a worker message), which are
 recognized without `instanceof`. A key path IndexedDB would reject throws when
 the store opens instead of making every lookup miss; each segment is checked
 as an ECMAScript identifier name, so Unicode paths such as `café.id` are
-accepted.
+accepted (a segment spelled with an escape sequence, `\u0061`, is refused, as
+IndexedDB itself refuses it). A compound key path is copied when the store
+opens, as IndexedDB captures it then: mutating the array passed as `keyPath`
+afterwards no longer changes which records local matching treats as one.
 
 ### Fixed — composed middleware waits for the whole downstream chain
 
