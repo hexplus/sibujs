@@ -21,12 +21,27 @@ This project follows [Semantic Versioning](https://semver.org/).
   - Nested child routes join their parent with one slash in the browser, as on
     the server: a child written `"profile"` under `/settings` now matches
     `/settings/profile` (it used to match `/settingsprofile`).
+  - The server route resolver (`resolveServerRoute()`, `renderRouteToString()`,
+    `renderRouteToDocument()`, `createSSRRouter()`) matches trailing slashes
+    strictly by default, as the browser router does: a request for `/about/`
+    no longer renders the `/about` route. Pass `{ trailingSlash: "ignore" }`
+    (also to `hydrateRouter()`, which hands it to its browser router) for the
+    old behavior.
+  - A route path's trailing slash now counts at every depth: under strict
+    matching a child written `"profile/"` matches only `/settings/profile/`,
+    and under `trailingSlash: "ignore"` a route written with a trailing slash
+    (top level or nested) matches with or without it.
   - `createMemoryRouter(routes, initialPath)` is now a real memory router: it
     starts at `initialPath` and never writes browser history.
   - Router `keepAlive: false` now disables `KeepAliveRoute()` caching.
 - The default CDN global grows by about 60 B gzip.
 
 ### Fixed: router
+
+- Trailing slashes in route paths are kept under strict matching and dropped
+  under `trailingSlash: "ignore"`, nested routes included, and the server
+  resolver takes the same `trailingSlash` option (new `SSRRouteOptions` type),
+  so the server and the browser select the same route for every URL.
 
 - Nested child route paths join their parent with a single slash in the
   browser router, matching the SSR router: `profile` and `/profile` under

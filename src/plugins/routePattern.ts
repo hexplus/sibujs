@@ -120,18 +120,32 @@ export function routeParamValue(
 
 /**
  * The full path of a nested route record: the parent's full path and the
- * child's path joined with ONE slash, repeated slashes collapsed, a leading
- * slash ensured and a trailing one dropped (root stays `/`). Under `/settings`
- * the children `"profile"` and `"/profile"` are both `/settings/profile`; `""`
- * and `"/"` are `/settings` itself (the parent's index route). Aliases join
- * the same way. The browser and SSR routers both build their tables with it.
+ * child's path joined with ONE slash, repeated slashes collapsed and a leading
+ * slash ensured. Under `/settings` the children `"profile"` and `"/profile"`
+ * are both `/settings/profile`; `""` and `"/"` are `/settings` itself (the
+ * parent's index route). Aliases join the same way. The browser and SSR
+ * routers both build their tables with it.
+ *
+ * A trailing slash is dropped (root stays `/`), unless `keepTrailingSlash`
+ * (strict trailing-slash matching) and the child path itself ends with one:
+ * then `"profile/"` is `/settings/profile/`, a different path from
+ * `/settings/profile`, as the same route at the top level would be.
  * @internal
  */
-export function joinRoutePath(parentPath: string, childPath: string): string {
+export function joinRoutePath(parentPath: string, childPath: string, keepTrailingSlash = false): string {
   let joined = `${parentPath}/${childPath}`.replace(/\/+/g, "/");
   if (!joined.startsWith("/")) joined = `/${joined}`;
-  if (joined.length > 1 && joined.endsWith("/")) joined = joined.slice(0, -1);
+  if (joined.length > 1 && joined.endsWith("/") && !(keepTrailingSlash && hasOwnTrailingSlash(childPath))) {
+    joined = joined.slice(0, -1);
+  }
   return joined;
+}
+
+/** `path` ends with a slash that follows a segment (`"a/"`, not `""` or `"/"`). */
+function hasOwnTrailingSlash(path: string): boolean {
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  return end > 0 && end < path.length;
 }
 
 /** A route path with params or wildcards, matched by pattern instead of by exact lookup. @internal */

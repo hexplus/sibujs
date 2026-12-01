@@ -428,10 +428,14 @@ export interface RouterOptions {
    */
   readonly url?: string;
   /**
-   * `"strict"` (default): `/cotizar/` and `/cotizar` are different paths.
-   * `"ignore"`: a trailing slash is dropped before matching, so `/cotizar/` is
-   * the `/cotizar` route — what a static server serving `cotizar/index.html`
-   * at `/cotizar/` (FastAPI `StaticFiles`, nginx, S3) needs.
+   * `"strict"` (default): `/cotizar/` and `/cotizar` are different paths, and
+   * a route written with a trailing slash (`"cotizar/"`, top level or nested)
+   * matches only the URL that has one.
+   * `"ignore"`: a trailing slash is dropped before matching, from the URL and
+   * from route paths, so `/cotizar/` is the `/cotizar` route: what a static
+   * server serving `cotizar/index.html` at `/cotizar/` (FastAPI
+   * `StaticFiles`, nginx, S3) needs. The server resolver (`routerSSR`) takes
+   * the same option; give both the same value.
    */
   readonly trailingSlash?: "strict" | "ignore";
   /**
@@ -705,7 +709,15 @@ class RouteMatcher {
   // every pattern route each time.
   private patternOrder: PatternEntry[] | null = null;
 
-  constructor(routes: RouteDef[]) {
+  /**
+   * With `ignoreTrailingSlash` (`trailingSlash: "ignore"`) a route path's
+   * trailing slash is dropped, as the incoming path's is; otherwise it is
+   * kept, top level or nested, so `"profile/"` matches only `/profile/`.
+   */
+  constructor(
+    routes: RouteDef[],
+    private readonly ignoreTrailingSlash = false,
+  ) {
     this.buildIndex(routes);
   }
 
@@ -726,8 +738,16 @@ class RouteMatcher {
     // `/settings` are both `/settings/profile`. Plain concatenation made the
     // first `/settingsprofile`, so the browser and the server selected
     // different routes for the same URL. A top-level record keeps its path as
-    // written (`*`, and a trailing slash under `trailingSlash: "strict"`).
-    const fullPathOf = (path: string): string => (parentPath === "" ? path : joinRoutePath(parentPath, path));
+    // written (`*`). A trailing slash is kept under `trailingSlash: "strict"`
+    // and dropped under `"ignore"`, at any depth, so the table holds what an
+    // incoming path is compared as.
+    const ignore = this.ignoreTrailingSlash;
+    const fullPathOf = (path: string): string =>
+      parentPath !== ""
+        ? joinRoutePath(parentPath, path, !ignore)
+        : ignore && path.length > 1
+          ? trimTrailingSlashes(path) || "/"
+          : path;
     for (const route of routes) {
       const fullPath = fullPathOf(route.path);
       const chain = [...ancestors, route];
@@ -1482,7 +1502,7 @@ export class SibuRouter {
       this.memoryLocation = stripBase(this.options.url || "/", this.options.base);
       this.memoryEntries = [this.memoryLocation];
     }
-    this.matcher = new RouteMatcher(routes);
+    this.matcher = new RouteMatcher(routes, this.options.trailingSlash === "ignore");
     this.guards = new GuardManager(this.options.guardTimeout);
     this.loader = new ComponentLoader(this.options.cacheSize, this.options.errorRetryDelay);
     this.navigator = new NavigationController();

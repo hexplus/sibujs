@@ -94,10 +94,16 @@ describe("parseURL / matching edge cases", () => {
     expect(r.params.pathMatch).toBe("/deep/path");
   });
 
-  it("normalizes repeated slashes and trailing slash", () => {
-    const { route: r } = resolveServerRoute("//about//", routes());
+  it("normalizes repeated slashes, and the trailing slash under trailingSlash: ignore", () => {
+    const { route: r } = resolveServerRoute("//about//", routes(), { trailingSlash: "ignore" });
     expect(r.path).toBe("/about");
     expect(r.name).toBe("about");
+  });
+
+  it("keeps the trailing slash by default (strict, as the browser router)", () => {
+    const { route: r, component } = resolveServerRoute("//about//", routes());
+    expect(r.path).toBe("/about/");
+    expect(component).toBeNull();
   });
 });
 

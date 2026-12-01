@@ -153,9 +153,15 @@ describe("resolveServerRoute", () => {
   });
 
   it("matches a trailing wildcard route at its base path, as the browser router does", () => {
-    // "/files/" normalizes to "/files", the base of "/files/*", which the
-    // browser router matches with an empty `pathMatch`.
-    const { route, component } = resolveServerRoute("/files/", routes);
+    // Strict (the default): "/files/" keeps its slash, which "/files/*"
+    // captures, as in the browser router.
+    const strict = resolveServerRoute("/files/", routes);
+    expect(strict.component).not.toBeNull();
+    expect(strict.route.path).toBe("/files/");
+    expect(strict.route.params).toEqual({ pathMatch: "/" });
+    // "ignore": "/files/" is "/files", the base of "/files/*", matched with an
+    // empty `pathMatch`.
+    const { route, component } = resolveServerRoute("/files/", routes, { trailingSlash: "ignore" });
     expect(component).not.toBeNull();
     expect(route.path).toBe("/files");
     expect(route.params).toEqual({ pathMatch: "" });
