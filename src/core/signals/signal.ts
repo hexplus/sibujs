@@ -49,6 +49,16 @@ export interface SignalOptions<T = unknown> {
 const _g = globalThis as any;
 
 /**
+ * Devtools `signal:update` emission, shared by every signal in development.
+ * Module-level rather than a closure per signal, so creating a signal in
+ * development allocates nothing extra; production builds drop it entirely.
+ */
+function emitUpdate(state: unknown, name: string | undefined, oldValue: unknown, newValue: unknown): void {
+  const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
+  if (hook) emitDevtools(hook, "signal:update", { signal: state, name, oldValue, newValue });
+}
+
+/**
  * signal creates a reactive signal that holds a value of type T.
  * Returns a tuple: [getter, setter].
  *
@@ -132,12 +142,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
   // never inside a setter closure, because a captured local is not inlined
   // either; the closures see `onUpdate`, which folds to `undefined`.
   // ---------------------------------------------------------------------------
-  const onUpdate = dev
-    ? (prev: T, newValue: T): void => {
-        const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
-        if (hook) emitDevtools(hook, "signal:update", { signal: state, name: debugName, oldValue: prev, newValue });
-      }
-    : undefined;
+  const onUpdate = dev ? emitUpdate : undefined;
   let set: SetState<T>;
 
   if (equalsFn) {
@@ -147,7 +152,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
       if (equalsFn(prev, newValue)) return;
       state.value = newValue;
       state.__v++;
-      if (onUpdate) onUpdate(prev, newValue);
+      if (onUpdate) onUpdate(state, debugName, prev, newValue);
       if (!enqueueBatchedSignal(state as ReactiveSignal)) {
         notifySubscribers(state as ReactiveSignal);
       }
@@ -159,7 +164,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
       if (Object.is(newValue, prev)) return;
       state.value = newValue;
       state.__v++;
-      onUpdate(prev, newValue);
+      onUpdate(state, debugName, prev, newValue);
       if (!enqueueBatchedSignal(state as ReactiveSignal)) {
         notifySubscribers(state as ReactiveSignal);
       }
