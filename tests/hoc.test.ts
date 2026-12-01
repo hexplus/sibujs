@@ -59,3 +59,28 @@ describe("compose", () => {
     expect(el.classList.contains("b")).toBe(true);
   });
 });
+
+describe("withDefaults: an explicit undefined prop", () => {
+  it("is treated as missing and gets the default", () => {
+    const Raw = (props: { type: string; label: string }) => {
+      const el = document.createElement("button");
+      el.setAttribute("type", props.type);
+      el.textContent = props.label;
+      return el;
+    };
+    const Button = withDefaults(Raw, { type: "button" });
+    const el = Button({ type: undefined, label: "Go" });
+    expect(el.getAttribute("type")).toBe("button");
+  });
+
+  it("keeps an explicit null", () => {
+    let seen: unknown = "unset";
+    const Raw = (props: { value: string | null }) => {
+      seen = props.value;
+      return document.createElement("div");
+    };
+    const C = withDefaults(Raw, { value: "d" });
+    C({ value: null });
+    expect(seen).toBeNull();
+  });
+});

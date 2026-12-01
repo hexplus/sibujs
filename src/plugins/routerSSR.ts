@@ -22,6 +22,7 @@ import {
   compareRouteSpecificity,
   compileRoutePattern,
   isPatternRoutePath,
+  joinRoutePath,
   matchRoutePath,
 } from "./routePattern";
 import type { RouteDef } from "./router";
@@ -151,12 +152,12 @@ function buildRouteTable(
   table = new Map<string, TableEntry>(),
 ): Map<string, TableEntry> {
   for (const route of routes) {
-    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+    const fullPath = joinRoutePath(parentPath, route.path);
     const chain = [...ancestors, route];
     table.set(fullPath, { route, chain, compiled: null });
     if (route.alias) {
       for (const alias of Array.isArray(route.alias) ? route.alias : [route.alias]) {
-        table.set(normalizePath(`${parentPath}/${alias}`), { route, chain, compiled: null });
+        table.set(joinRoutePath(parentPath, alias), { route, chain, compiled: null });
       }
     }
     if (route.children && route.children.length > 0) buildRouteTable(route.children, fullPath, chain, table);
@@ -307,10 +308,17 @@ function resolveServerRouteInternal(
 /**
  * Render a route's component to HTML string on the server.
  * Combines route resolution with renderToString.
+ *
+ * The result is the route's markup and its state only: a title, scripts and
+ * links belong to the document, so pass them to {@link renderRouteToDocument}.
+ *
+ * @param _options Unused. Accepted only so existing calls keep compiling; it
+ * never affected the output.
  */
 export function renderRouteToString(
   url: string,
   routes: SSRRouteDef[],
+  /** @deprecated Unused: pass `title`, `scripts` and `links` to `renderRouteToDocument()`. */
   _options?: { title?: string; scripts?: string[]; links?: Record<string, string>[] },
 ): { html: string; state: SSRRouteState } {
   const resolved = resolveServerRoute(url, routes);
@@ -346,7 +354,7 @@ export function renderRouteToDocument(
     nonce?: string;
   },
 ): string {
-  const { html, state } = renderRouteToString(url, routes, options);
+  const { html, state } = renderRouteToString(url, routes);
   const opts = options || {};
 
   // The SAME shared pipeline `renderToDocument` and `Head()` run: raw duplicate
@@ -422,9 +430,14 @@ export function deserializeRouteState(): SSRRouteState | undefined {
 
 /**
  * Initialize the client-side router from server-rendered state.
- * Hydrates the existing HTML and picks up where server left off.
- * Skips initial route resolution and guard execution since the server
- * already resolved and rendered the correct route.
+ *
+ * Creates the global router with `createRouter(routes)`, which resolves the
+ * live URL as its initial navigation, guards included, exactly as on a page
+ * that was not server-rendered. When the page carries server route state, the
+ * container (`options.container`, else `#app`) is then hydrated with the
+ * component of the route the browser is actually on: the live URL wins over
+ * the server's path, and a navigation committed before the hydration module
+ * loads cancels it.
  */
 export function hydrateRouter(routes: SSRRouteDef[], options?: { container?: HTMLElement }): void {
   // 1. Deserialize route state from server

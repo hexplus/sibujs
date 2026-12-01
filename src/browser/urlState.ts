@@ -47,24 +47,28 @@ export interface UrlStateOptions {
    * The history entry's state. When omitted, the current `history.state` is
    * kept — on a replaced entry and carried forward onto a pushed one — so router
    * metadata, scroll restoration data and application state are not erased. A
-   * pushed entry does not inherit `scrollRestoration()`'s entry identity
-   * (`__sibuScrollKey`), which belongs to the entry it was set on.
+   * pushed entry does not inherit the per-entry scroll identities
+   * (`scrollRestoration()`'s `__sibuScrollKey` and the router's
+   * `__sibuRouterScrollKey`), which belong to the entry they were set on.
    * Pass it (including `null`) only to set new state deliberately.
    */
   state?: unknown;
 }
 
 /**
- * Default history-state slot `scrollRestoration()` uses to identify an entry.
- * Carrying it onto a NEW entry would give two entries the same identity, so
- * both would restore the same scroll position.
+ * History-state slots that identify one entry: `scrollRestoration()`'s default
+ * key and the router's saved-scroll key. Carrying either onto a NEW entry would
+ * give two entries the same identity, so both would restore the same scroll
+ * position.
  */
-const SCROLL_ENTRY_KEY = "__sibuScrollKey";
+const ENTRY_IDENTITY_KEYS = ["__sibuScrollKey", "__sibuRouterScrollKey"] as const;
 
 /** Carried-forward state for a pushed entry, minus per-entry identity. */
 function withoutEntryIdentity(state: unknown): unknown {
-  if (state === null || typeof state !== "object" || !Object.hasOwn(state, SCROLL_ENTRY_KEY)) return state;
-  const { [SCROLL_ENTRY_KEY]: _identity, ...rest } = state as Record<string, unknown>;
+  if (state === null || typeof state !== "object") return state;
+  if (!ENTRY_IDENTITY_KEYS.some((key) => Object.hasOwn(state, key))) return state;
+  const rest = { ...(state as Record<string, unknown>) };
+  for (const key of ENTRY_IDENTITY_KEYS) delete rest[key];
   return rest;
 }
 

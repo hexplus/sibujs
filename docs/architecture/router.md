@@ -981,13 +981,15 @@ attempted and never fatal; the route itself always commits.
 | `history.pushState` / `replaceState` | **skipped** — probed via `globalThis.history` |
 | `popstate` / `hashchange` listeners | **not registered** — nothing to register on |
 | `scrollBehavior` | **not invoked at all** — the hook is browser code |
-| `go()` / `back()` / `forward()` | browser-only — no effect |
+| `go()` / `back()` / `forward()` | a `"memory"` router moves through its own entries; other modes: no effect |
 | `Route()` / `KeepAliveRoute()` outlets | need a DOM; they build real nodes |
 
-`createMemoryRouter(routes, initialPath)` builds a hash-mode router for
-testing/SSR. Two things about it are worth stating plainly:
+`createMemoryRouter(routes, initialPath)` builds a `"memory"` router starting
+at `initialPath`, for testing/SSR. Two things about it are worth stating plainly:
 
-- It **does not mutate browser history**, by construction.
+- It **does not read or mutate browser history**, by construction: it keeps its
+  location and its entries itself, and `back()`, `forward()` and `go(n)` move
+  through those entries (running the guards, like any navigation).
 - It takes **no options object**, so `scrollBehavior` cannot be configured on it
   directly. The configuration that reaches the scroll path in a DOM-less runtime
   is an explicit `createRouter(routes, { scrollBehavior })` rendered server-side.

@@ -1,4 +1,5 @@
 import { registerDisposer, unregisterDisposer } from "../core/rendering/dispose";
+import { onMount } from "../core/rendering/lifecycle";
 import { signal } from "../core/signals/signal";
 import { track } from "../reactivity/track";
 import { globalSingleton } from "../utils/globalSingleton";
@@ -85,6 +86,15 @@ export function focus(): {
 /**
  * FocusTrap traps focus within a container element.
  * Tab cycling stays inside the container.
+ *
+ * The trap follows the element's lifecycle. When the container becomes
+ * connected to the document (immediately or at any later time) it records
+ * the element that had focus and, unless `autoFocus` is `false`, focuses the
+ * first focusable element inside. When it leaves the page, through
+ * `dispose()` or a plain DOM removal, it stops trapping and, unless
+ * `restoreFocus` is `false`, gives focus back to the recorded element. Leaving
+ * the page ends the trap; a trap disposed before it was ever connected moves
+ * no focus at all.
  */
 export function FocusTrap(
   nodes: HTMLElement,
@@ -94,7 +104,10 @@ export function FocusTrap(
   container.setAttribute("data-sibu-focus-trap", "true");
   container.appendChild(nodes);
 
-  const previouslyFocused = document.activeElement as HTMLElement;
+  // Fallback for the element to restore: the focus at construction. Used when
+  // focus has already moved inside the trap by the time it mounts.
+  const focusedAtCreation = document.activeElement as HTMLElement | null;
+  let previouslyFocused: HTMLElement | null = null;
 
   // Base selector — narrowed further by tree-walker filters below.
   const FOCUSABLE_SELECTOR =
@@ -154,56 +167,38 @@ export function FocusTrap(
   };
   container.addEventListener("keydown", onTrapKeydown);
 
-  // Terminal lifetime flag. Setup below is queued as microtasks, and the trap
-  // can be disposed before they run — `dispose(trap)` does not detach the
-  // element, so `isConnected` alone cannot tell a live trap from a dead one.
+  // Terminal lifetime flag. `dispose(trap)` does not detach the element, so
+  // `isConnected` alone cannot tell a live trap from a dead one.
   let disposed = false;
 
-  if (options.autoFocus !== false) {
-    queueMicrotask(() => {
-      if (disposed || !container.isConnected) return;
-      const first = getFocusable()[0];
-      first?.focus();
-    });
-  }
-
-  // Restore focus on removal. The observer is scoped to the trap container
-  // itself (subtree so nested mutations fire the callback) — the `isConnected`
-  // check below handles container-level removal via the disposer path.
-  let trapObserver: MutationObserver | null = null;
-
   function restoreFocusAndCleanup(): void {
-    // Idempotent: the observer path and dispose() can both reach this, and focus
+    // Idempotent: the unmount path and dispose() can both reach this, and focus
     // must be restored exactly once.
     if (disposed) return;
     disposed = true;
-    // When the observer path runs first, drop the node registration too; when
+    // When the unmount path runs first, drop the node registration too; when
     // dispose(node) is the caller its entry is already gone and this is a no-op.
     unregisterDisposer(container, restoreFocusAndCleanup);
-    if (options.restoreFocus !== false) previouslyFocused?.focus();
     container.removeEventListener("keydown", onTrapKeydown);
-    if (trapObserver) {
-      trapObserver.disconnect();
-      trapObserver = null;
-    }
+    // `previouslyFocused` is only set once the trap mounted: a trap that never
+    // reached the page never took focus, so it has nothing to give back.
+    if (options.restoreFocus !== false) previouslyFocused?.focus();
+    previouslyFocused = null;
   }
 
-  if (options.restoreFocus !== false) {
-    trapObserver = new MutationObserver(() => {
-      if (!container.isConnected) {
-        restoreFocusAndCleanup();
-      }
-    });
-
-    queueMicrotask(() => {
-      const observer = trapObserver;
-      if (disposed || !container.isConnected || !observer) return;
-      observer.observe(container, { childList: true, subtree: true });
-    });
-  }
+  // onMount waits for the container to be connected, however late, instead of
+  // checking once on the next microtask. The cleanup it returns runs once when
+  // the container is disposed OR removed from the document natively.
+  onMount(() => {
+    if (disposed) return;
+    const active = document.activeElement as HTMLElement | null;
+    previouslyFocused = active && !container.contains(active) ? active : focusedAtCreation;
+    if (options.autoFocus !== false) getFocusable()[0]?.focus();
+    return restoreFocusAndCleanup;
+  }, container);
 
   // Integrate with dispose() so SPA navigations and when()/match()/each()
-  // clean up the observer even without a DOM removal event.
+  // end the trap even before it mounted.
   registerDisposer(container, restoreFocusAndCleanup);
 
   return container;

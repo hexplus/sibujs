@@ -15,6 +15,27 @@ class MockEventSource {
 
   static instances: MockEventSource[] = [];
 
+  listeners = new Map<string, Set<(ev: Event) => void>>();
+
+  addEventListener(type: string, fn: (ev: Event) => void) {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(fn);
+  }
+
+  removeEventListener(type: string, fn: (ev: Event) => void) {
+    this.listeners.get(type)?.delete(fn);
+  }
+
+  listenerCount(): number {
+    let n = 0;
+    for (const set of this.listeners.values()) n += set.size;
+    return n;
+  }
+
   constructor(url: string, options?: { withCredentials?: boolean }) {
     this.url = url;
     this.withCredentials = options?.withCredentials ?? false;
@@ -33,6 +54,11 @@ class MockEventSource {
 
   simulateMessage(data: string, type = "message") {
     if (this.onmessage) this.onmessage({ data, type } as MessageEvent);
+  }
+
+  simulateNamed(type: string, data: string) {
+    const ev = { data, type } as MessageEvent;
+    for (const fn of this.listeners.get(type) ?? []) fn(ev);
   }
 
   simulateError() {
@@ -193,6 +219,63 @@ describe("stream", () => {
       expect(status()).toBe("closed");
       vi.advanceTimersByTime(1000);
       expect(MockEventSource.instances).toHaveLength(3);
+      vi.useRealTimers();
+    });
+  });
+  describe("named events (the events option)", () => {
+    it("receives named SSE events and reports their name", () => {
+      const { data, event } = stream("http://localhost/events", { events: ["price", "status"] });
+      const es = MockEventSource.instances[0];
+      es.simulateOpen();
+      es.simulateNamed("price", "42");
+      expect(data()).toBe("42");
+      expect(event()).toBe("price");
+      es.simulateNamed("status", "ok");
+      expect(data()).toBe("ok");
+      expect(event()).toBe("status");
+      // Unnamed messages still arrive as before.
+      es.simulateMessage("plain");
+      expect(data()).toBe("plain");
+      expect(event()).toBe("message");
+    });
+
+    it("ignores names it was not asked for", () => {
+      const { data, event } = stream("http://localhost/events", { events: ["price"] });
+      const es = MockEventSource.instances[0];
+      es.simulateNamed("other", "x");
+      expect(data()).toBeNull();
+      expect(event()).toBeNull();
+    });
+
+    it("detaches the named listeners on close and dispose", () => {
+      const a = stream("http://localhost/a", { events: ["price"] });
+      const b = stream("http://localhost/b", { events: ["price"] });
+      const [esA, esB] = MockEventSource.instances;
+      expect(esA.listenerCount()).toBe(1);
+      a.close();
+      b.dispose();
+      expect(esA.listenerCount()).toBe(0);
+      expect(esB.listenerCount()).toBe(0);
+    });
+
+    it("moves the named listeners to the new connection on reconnect", () => {
+      vi.useFakeTimers();
+      const { data, event } = stream("http://localhost/events", {
+        events: ["price"],
+        autoReconnect: true,
+        reconnectBaseMs: 10,
+        reconnectMaxMs: 10,
+      });
+      const first = MockEventSource.instances[0];
+      first.simulateOpen();
+      first.simulateError();
+      expect(first.listenerCount()).toBe(0);
+      vi.advanceTimersByTime(10);
+      const second = MockEventSource.instances[1];
+      expect(second.listenerCount()).toBe(1);
+      second.simulateNamed("price", "7");
+      expect(data()).toBe("7");
+      expect(event()).toBe("price");
       vi.useRealTimers();
     });
   });

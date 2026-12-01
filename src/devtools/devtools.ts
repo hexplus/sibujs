@@ -42,6 +42,12 @@ export type DevToolsEvent =
 interface DevToolsConfig {
   maxEvents?: number;
   enabled?: boolean;
+  /**
+   * Maximum number of reactive nodes (signals, deriveds and effects) the
+   * DevTools inventory keeps. When a new node would exceed it, the OLDEST
+   * tracked node leaves the inventory (`getSignals()`, `captureSignalGraph()`,
+   * the panel); the node itself keeps working. Default: no cap.
+   */
   maxSignals?: number;
   /**
    * When true, attach the devtools API and data providers onto
@@ -84,6 +90,11 @@ interface DevNode {
   ref: any;
   getter?: () => any;
   createdAt: number;
+  /**
+   * Re-evaluations since the node was registered (its first run excluded): a
+   * derived's recomputations, or the `effect:run` events of an effect.
+   */
+  evals: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,9 +120,9 @@ interface SibuGlobalHook {
   off: (event: string, fn: (...args: unknown[]) => void) => void;
   /** Emit an event */
   emit: (event: string, payload: unknown) => void;
-  /** Snapshot the live reactive node inventory (id/name/kind/value). Edge data
-   *  (subscribers/dependencies/evalCount) is not tracked by this lightweight
-   *  registry — only a subscriber count is available — so those stay empty. */
+  /** Snapshot the live reactive node inventory (id/name/kind/value/evalCount).
+   *  Edge data (subscribers/dependencies) is not tracked by this lightweight
+   *  registry (only a subscriber count is available), so those stay empty. */
   getSignalNodes: () => SignalNodeInventoryEntry[];
   /** All registered nodes */
   nodes: Map<number, DevNode>;
@@ -181,7 +192,7 @@ function createGlobalHook(): SibuGlobalHook {
           // dependency graph. The node inventory itself is real.
           subscribers: [],
           dependencies: [],
-          evalCount: 0,
+          evalCount: node.evals,
         });
       }
       return out;
@@ -264,6 +275,19 @@ export function initDevTools(config?: DevToolsConfig) {
   // Internal event log (serializable, no DOM refs)
   const eventLog: DevToolsEvent[] = [];
 
+  // Inventory cap: past it, the oldest tracked node (Map insertion order)
+  // leaves the inventory. Undefined means unbounded.
+  const maxSignals = config?.maxSignals;
+  function addNode(node: DevNode): void {
+    hook.nodes.set(node.id, node);
+    if (maxSignals === undefined) return;
+    while (hook.nodes.size > Math.max(0, maxSignals)) {
+      const oldest = hook.nodes.keys().next();
+      if (oldest.done) break;
+      hook.nodes.delete(oldest.value);
+    }
+  }
+
   // ─── Listen to framework events ──────────────────────────────────────────
 
   hook.on("signal:create", (payload: unknown) => {
@@ -277,8 +301,9 @@ export function initDevTools(config?: DevToolsConfig) {
       ref: p.signal,
       getter: p.getter,
       createdAt: Date.now(),
+      evals: 0,
     };
-    hook.nodes.set(_dt.nextNodeId, node);
+    addNode(node);
     emit();
   });
 
@@ -310,8 +335,21 @@ export function initDevTools(config?: DevToolsConfig) {
       ref: p.signal,
       getter: p.getter,
       createdAt: Date.now(),
+      evals: 0,
     };
-    hook.nodes.set(_dt.nextNodeId, node);
+    // Count re-evaluations: every recomputation of a dirty derived goes through
+    // its state's `_attempt`, so wrapping it here (only once DevTools listen,
+    // never in the core) costs nothing when DevTools are off. A run interrupted
+    // for a retry throws, so it is counted once, when it completes.
+    const state = p.signal as { _attempt?: (inputsSettled?: boolean) => void };
+    const attempt = state._attempt;
+    if (typeof attempt === "function") {
+      state._attempt = (inputsSettled?: boolean) => {
+        attempt(inputsSettled);
+        node.evals++;
+      };
+    }
+    addNode(node);
     emit();
   });
 
@@ -347,14 +385,22 @@ export function initDevTools(config?: DevToolsConfig) {
     _dt.nextNodeId++;
     const name = inferName();
     const p = payload as { effectFn: () => void };
-    const node: DevNode = { id: _dt.nextNodeId, type: "effect", name, ref: p.effectFn, createdAt: Date.now() };
-    hook.nodes.set(_dt.nextNodeId, node);
+    const node: DevNode = {
+      id: _dt.nextNodeId,
+      type: "effect",
+      name,
+      ref: p.effectFn,
+      createdAt: Date.now(),
+      evals: 0,
+    };
+    addNode(node);
     emit();
   });
 
   hook.on("effect:run", (payload: unknown) => {
     const p = payload as { effectFn: () => void; runCount: number };
     const node = findNodeByRef(hook, p.effectFn);
+    if (node) node.evals++;
     pushEvent(eventLog, maxEvents, {
       type: "render",
       component: node?.name || "effect",
@@ -940,15 +986,23 @@ const devStateManagedRefs = new WeakSet<object>();
 export function devState<T>(name: string, initial: T): [() => T, (value: T | ((prev: T) => T)) => void] {
   const hook = (globalThis as any).__SIBU_DEVTOOLS_GLOBAL_HOOK__ as SibuGlobalHook | undefined;
 
-  // Count nodes before signal to find the one it creates
+  // Count nodes before signal to find the one it creates. At the `maxSignals`
+  // cap the inventory does not grow (the oldest node made room), so the node id
+  // sequence tells that case apart.
   const nodeCountBefore = hook ? hook.nodes.size : 0;
+  const idBefore = _dt.nextNodeId;
 
   const [get, set] = _sbSignal<T>(initial);
 
   // Rename the node that signal just registered and mark its ref
-  if (hook && hook.nodes.size > nodeCountBefore) {
-    const entries = Array.from(hook.nodes.values());
-    const lastNode = entries[entries.length - 1];
+  if (hook) {
+    let lastNode: DevNode | undefined;
+    if (hook.nodes.size > nodeCountBefore) {
+      const entries = Array.from(hook.nodes.values());
+      lastNode = entries[entries.length - 1];
+    } else if (_dt.nextNodeId !== idBefore) {
+      lastNode = hook.nodes.get(_dt.nextNodeId);
+    }
     if (lastNode) {
       lastNode.name = name;
       if (lastNode.ref) devStateManagedRefs.add(lastNode.ref);

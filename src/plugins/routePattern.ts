@@ -118,6 +118,22 @@ export function routeParamValue(
   return compiled.raw[i] ? raw : decodeRouteParam(raw);
 }
 
+/**
+ * The full path of a nested route record: the parent's full path and the
+ * child's path joined with ONE slash, repeated slashes collapsed, a leading
+ * slash ensured and a trailing one dropped (root stays `/`). Under `/settings`
+ * the children `"profile"` and `"/profile"` are both `/settings/profile`; `""`
+ * and `"/"` are `/settings` itself (the parent's index route). Aliases join
+ * the same way. The browser and SSR routers both build their tables with it.
+ * @internal
+ */
+export function joinRoutePath(parentPath: string, childPath: string): string {
+  let joined = `${parentPath}/${childPath}`.replace(/\/+/g, "/");
+  if (!joined.startsWith("/")) joined = `/${joined}`;
+  if (joined.length > 1 && joined.endsWith("/")) joined = joined.slice(0, -1);
+  return joined;
+}
+
 /** A route path with params or wildcards, matched by pattern instead of by exact lookup. @internal */
 export function isPatternRoutePath(routePath: string): boolean {
   return routePath.includes(":") || routePath.includes("*");

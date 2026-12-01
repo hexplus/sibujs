@@ -1,3 +1,6 @@
+import { registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { reactiveBinding, untracked } from "../reactivity/track";
+
 // ============================================================================
 // COMPONENT PATTERNS
 // ============================================================================
@@ -8,10 +11,40 @@
 
 /**
  * RenderProp implements the render-prop pattern.
- * The render function receives data and returns DOM nodes.
+ *
+ * `data` is a reactive getter: whenever the value it returns changes, `render`
+ * runs again with the new value, and the previous output is disposed and
+ * replaced. Signals read inside `render` itself are not tracked, so only
+ * `data` decides when the output is rebuilt. The output is placed in a
+ * `display: contents` wrapper, which is what this function returns; disposing
+ * the wrapper stops the updates and disposes the current output.
  */
 export function RenderProp<T>(props: { data: () => T; render: (data: T) => HTMLElement }): HTMLElement {
-  return props.render(props.data());
+  const container = document.createElement("div");
+  container.style.display = "contents";
+  // Sentinel, so the first run always renders whatever `data()` returns.
+  const NONE = {};
+  let shown: unknown = NONE;
+
+  const untrack = reactiveBinding(
+    () => {
+      const value = props.data();
+      // A getter that recomputes to the same value keeps the current output
+      // and its DOM state.
+      if (shown !== NONE && Object.is(value, shown)) return;
+      // Untracked, so a signal `render` reads belongs to the output, not to this
+      // binding; and a transaction, so a render that throws releases what it
+      // registered while the current output stays.
+      const el = untracked(() => withDisposerRollback(() => props.render(value)));
+      shown = value;
+      replaceChildrenSafely(container, el);
+    },
+    container,
+    true,
+  );
+  registerDisposer(container, untrack);
+
+  return container;
 }
 
 /**

@@ -185,10 +185,13 @@ switches the file and changes nothing else:
 
 ## `strict()` and `strictEffect()`
 
-They now decide dev mode once, when the library loads, like every other
-dev-only path. Setting `__SIBU_DEV__` after loading no longer turns the double
-run on or off, and production builds (including `cdn.global.js`) contain no
-double run at all. Use `cdn.dev.global.js`, or a development build, to get it.
+They now compile out of production builds. With a `__SIBU_DEV__` define (the
+Vite and webpack plugins, any bundler configured to define it, and the CDN
+files) dev mode is fixed at build time: production builds, including
+`cdn.global.js`, contain no double run at all, and setting the global later
+changes nothing. Use `cdn.dev.global.js`, or a development build, to get it.
+An unbundled load (no define) still reads a global `__SIBU_DEV__` on each
+call.
 
 ## Bundler users: nothing else to do
 

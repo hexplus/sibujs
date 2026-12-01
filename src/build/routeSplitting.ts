@@ -8,9 +8,25 @@ export interface RouteSplittingOptions {
   routesDir?: string;
   /** Glob patterns to exclude */
   exclude?: string[];
-  /** Chunk name prefix (default: "route-") */
+  /**
+   * Prefix of each route's chunk name (default: "route-"); the rest is the
+   * route file's path, e.g. `route-users--id` for `users/[id].ts`. Under Vite
+   * (Rollup or Rolldown) the plugin puts the name in the chunk's `[name]`
+   * placeholder of `build.rollupOptions.output.chunkFileNames`, keeping your
+   * pattern (default `assets/[name]-[hash].js`); the generated imports also
+   * carry a `webpackChunkName` comment for webpack.
+   */
   chunkPrefix?: string;
 }
+
+/** The part of Rollup's / Rolldown's `PreRenderedChunk` this plugin reads. */
+interface RouteChunkInfo {
+  name: string;
+  facadeModuleId: string | null;
+}
+
+/** `output.chunkFileNames` as Rollup and Rolldown accept it. */
+type ChunkFileNames = string | ((chunkInfo: never) => string);
 
 interface RouteEntry {
   /** URL path pattern (e.g., "/users/:id") */
@@ -151,6 +167,8 @@ const RESOLVED_VIRTUAL_ID = `\0${VIRTUAL_ID}`;
  *
  * Scans the routes directory and generates a virtual module `virtual:sibu-routes`
  * that exports lazy-loaded route definitions compatible with Sibu's router.
+ * Each route builds into its own chunk named `<chunkPrefix><route file path>`
+ * (see {@link RouteSplittingOptions.chunkPrefix}).
  *
  * @example
  * ```ts
@@ -173,6 +191,7 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
   enforce: "pre";
   resolveId: (id: string) => string | undefined;
   load: (id: string) => Promise<string | undefined>;
+  outputOptions: <O extends { chunkFileNames?: ChunkFileNames }>(output: O) => O;
   handleHotUpdate?: (ctx: {
     file: string;
     server: {
@@ -184,6 +203,14 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
   const { routesDir = "src/routes", exclude = [], chunkPrefix = "route-" } = options;
 
   let projectRoot = "";
+  // Route module id (normalized) -> its chunk name, filled when the virtual
+  // module is generated and read when Rollup names the output chunks.
+  const routeChunks = new Map<string, string>();
+  const isWindows = typeof process !== "undefined" && process.platform === "win32";
+  const normalizeId = (id: string): string => {
+    const path = id.replace(/[?#].*$/, "").replace(/\\/g, "/");
+    return isWindows ? path.toLowerCase() : path;
+  };
 
   return {
     name: "sibu-route-splitting",
@@ -215,11 +242,30 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
           readdir: readdir as Parameters<typeof scanRoutes>[2]["readdir"],
         });
         const entries = buildRouteEntries(files, chunkPrefix);
+        routeChunks.clear();
+        for (const e of entries) routeChunks.set(normalizeId(resolve(fullRoutesDir, e.importPath)), e.chunkName);
         return generateRouteModule(entries, routesDir.startsWith("/") ? routesDir : `./${routesDir}`);
       } catch {
         // Routes directory doesn't exist yet — return empty routes
         return "export const routes = [];\n";
       }
+    },
+
+    // Rollup and Rolldown ignore the `webpackChunkName` comment, so the chunk
+    // name reaches them through `chunkFileNames`: a route's chunk gets its
+    // name in the `[name]` slot of the configured pattern (a function pattern
+    // is called first). Other chunks keep the pattern as it was.
+    outputOptions(output) {
+      const previous = output.chunkFileNames;
+      const chunkFileNames = (chunkInfo: RouteChunkInfo): string => {
+        const pattern =
+          typeof previous === "function"
+            ? (previous as (info: RouteChunkInfo) => string)(chunkInfo)
+            : (previous ?? "[name]-[hash].js");
+        const name = chunkInfo.facadeModuleId ? routeChunks.get(normalizeId(chunkInfo.facadeModuleId)) : undefined;
+        return name ? pattern.replace(/\[name\]/g, name) : pattern;
+      };
+      return { ...output, chunkFileNames };
     },
 
     handleHotUpdate(ctx) {

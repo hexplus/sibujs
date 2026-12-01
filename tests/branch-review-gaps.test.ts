@@ -1335,6 +1335,19 @@ describe("urlState entry identity", () => {
     url.dispose();
     history.replaceState(null, "", "/");
   });
+
+  it("push also drops the router's __sibuRouterScrollKey, replace keeps it", () => {
+    history.replaceState({ __sibuRouterScrollKey: "R1", __sibuScrollKey: "K", app: 1 }, "", "/");
+    const url = urlState();
+    url.setParams({ q: "1" });
+    expect(history.state).toEqual({ app: 1 });
+
+    history.replaceState({ __sibuRouterScrollKey: "R2", app: 2 }, "", "/");
+    url.setParams({ q: "2" }, { replace: true });
+    expect(history.state).toEqual({ __sibuRouterScrollKey: "R2", app: 2 });
+    url.dispose();
+    history.replaceState(null, "", "/");
+  });
 });
 
 // ---------------------------------------------------------------------------

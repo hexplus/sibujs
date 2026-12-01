@@ -33,8 +33,14 @@ import { collectTransfer } from "../utils/transfer";
 import { createServerAdoptScope } from "./hydrateAdopt";
 import { ensureServerDom, explainServerError, watchBrowserApis } from "./serverDom";
 import { collectServerHead } from "./serverHead";
-import { assembleDocument, type DocumentOptions, renderToStringWith, serializeState, suspenseSwapScript } from "./ssr";
-import { type AsyncRenderOptions, DEFAULT_TRANSFER_MAX_BYTES, ownRender, renderFailure } from "./ssrAsync";
+import { assembleDocument, type DocumentOptions, renderToStringWith, suspenseSwapScript } from "./ssr";
+import {
+  type AsyncRenderOptions,
+  buildTransfer,
+  DEFAULT_TRANSFER_MAX_BYTES,
+  ownRender,
+  renderFailure,
+} from "./ssrAsync";
 
 /** Options of the streaming `renderToReadableStream(() => App(), options)`. */
 export interface StreamRenderOptions extends AsyncRenderOptions {
@@ -381,18 +387,14 @@ export function streamPage(input: () => Node, options: StreamRenderOptions = {})
 
       // 3 — state and the end of the document, only for a render that did not fail.
       failIfErrored();
+      // Over `maxStateBytes`, the largest entries are left out and the rest is
+      // kept, as in `renderToStringAsync` (the shared helper names them in
+      // development).
       let stateScript = "";
       if (options.transfer !== false) {
         const data = collectTransfer();
         if (data) {
-          try {
-            stateScript = serializeState(data, nonce, {
-              maxBytes: options.maxStateBytes ?? DEFAULT_TRANSFER_MAX_BYTES,
-              global: "__SIBU_TRANSFER__",
-            });
-          } catch (err) {
-            if (DEV) console.warn("[SibuJS SSR] streaming: transferred state left out:", err);
-          }
+          stateScript = buildTransfer(data, options.maxStateBytes ?? DEFAULT_TRANSFER_MAX_BYTES, nonce).script;
         }
       }
       if (doc) {

@@ -20,7 +20,12 @@ export interface MockResponse {
 }
 
 export interface MockRoute {
-  method?: string; // default: GET
+  /**
+   * HTTP method to match, case-insensitive. Omitted, the route matches every
+   * method (it does not default to GET); set it to tell a GET from a POST on
+   * the same URL. The first matching route in the list wins.
+   */
+  method?: string;
   url: string | RegExp;
   response:
     | MockResponse

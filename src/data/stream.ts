@@ -24,6 +24,14 @@ function validateSseUrl(raw: string): string | null {
  * most `maxReconnects` attempts in a row (a successful connection resets the
  * count), after which it is `"closed"`.
  *
+ * Named events: the server's `event: <name>` field dispatches an event of that
+ * name, which never reaches `onmessage`. List the names to receive in
+ * `events`; each one then updates `data()` and sets `event()` to its name,
+ * exactly like an unnamed message (which sets `event()` to `"message"`).
+ * Without `events` only unnamed messages are received. `"message"` is always
+ * received and need not be listed; `"open"` and `"error"` are the
+ * connection's own events and are ignored here.
+ *
  * Security: the URL is passed through `sanitizeUrl()` — `javascript:`,
  * `data:`, `vbscript:`, and `blob:` URIs are refused and the stream
  * stays in `"closed"` state.
@@ -36,6 +44,8 @@ export function stream(
     maxReconnects?: number;
     reconnectBaseMs?: number;
     reconnectMaxMs?: number;
+    /** Named SSE events (`event: <name>`) to receive besides unnamed messages. */
+    events?: readonly string[];
   },
 ): {
   data: () => string | null;
@@ -48,6 +58,11 @@ export function stream(
   const maxReconnects = options?.maxReconnects ?? 10;
   const baseMs = options?.reconnectBaseMs ?? 1000;
   const maxMs = options?.reconnectMaxMs ?? 30_000;
+  // "message" is already wired through onmessage, and "open"/"error" carry the
+  // connection's own events rather than server data.
+  const namedEvents = (options?.events ?? []).filter(
+    (name, i, all) => name !== "message" && name !== "open" && name !== "error" && all.indexOf(name) === i,
+  );
 
   const [data, setData] = signal<string | null>(null);
   const [event, setEvent] = signal<string | null>(null);
@@ -60,6 +75,9 @@ export function stream(
   // Bumped by close(): lets code that published a status notice that a
   // subscriber closed or disposed the stream during that publication.
   let closeGeneration = 0;
+  // The listener registered for `namedEvents` on the live source, so detach()
+  // can remove it. Only ever set for the current `source`.
+  let namedListener: ((evt: Event) => void) | null = null;
 
   function connect(): void {
     if (disposed) return;
@@ -106,6 +124,16 @@ export function stream(
       setEvent(evt.type);
     };
 
+    if (namedEvents.length > 0) {
+      const onNamed = (evt: Event) => {
+        if (!live()) return;
+        setData((evt as MessageEvent).data);
+        setEvent(evt.type);
+      };
+      for (const name of namedEvents) instance.addEventListener(name, onNamed);
+      namedListener = onNamed;
+    }
+
     instance.onerror = () => {
       if (!live()) return;
       // Every error ends this EventSource, the recoverable kind included. On a
@@ -137,6 +165,10 @@ export function stream(
     instance.onopen = null;
     instance.onmessage = null;
     instance.onerror = null;
+    if (namedListener) {
+      for (const name of namedEvents) instance.removeEventListener(name, namedListener);
+      namedListener = null;
+    }
   }
 
   function close(): void {

@@ -4,7 +4,7 @@ import { dispose, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange, type Settle } from "../core/rendering/range";
-import { appendChildren, resolveClassValue, type TagProps } from "../core/rendering/tagFactory";
+import { appendChildren, resolveClassValue, type TagEventHandlers, type TagProps } from "../core/rendering/tagFactory";
 import type { NodeChildren, Component as PublicComponent } from "../core/rendering/types";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
@@ -38,6 +38,7 @@ import {
   compareRouteSpecificity,
   compileRoutePattern,
   isPatternRoutePath,
+  joinRoutePath,
   matchRoutePath,
 } from "./routePattern";
 import { normalizeRouterBase } from "./routerBase";
@@ -356,6 +357,13 @@ export interface RouteBase {
    */
   readonly status?: number;
   /**
+   * `false` keeps this route out of a `KeepAliveRoute()` cache: it is rebuilt
+   * on every visit and disposed when left, whatever the router's `keepAlive`
+   * option or the outlet's `include` say. Omitted, the router and the outlet
+   * decide.
+   */
+  readonly keepAlive?: boolean;
+  /**
    * How a server render treats this route (the deepest record that declares
    * it wins; the default is to render it):
    *
@@ -448,6 +456,13 @@ export interface RouterOptions {
    *   already-committed navigation: `NavigationResult.success` stays `true` and
    *   `currentRoute` stays authoritative.
    * - Returning a falsy value means "do not scroll" and is not an error.
+   * - `savedPosition` is the scroll position the destination history entry
+   *   had when the user left it, on a back/forward navigation (`popstate`, or
+   *   `hashchange` in hash mode) to an entry this router has seen; `null` on a
+   *   push, a replace, the first navigation, after a reload, and in a memory
+   *   router. To recognise its entries the router adds a key to the
+   *   `history.state` objects it writes (only while `scrollBehavior` is set);
+   *   an entry whose state is not a plain object has no saved position.
    */
   readonly scrollBehavior?: ScrollBehavior;
   readonly guardTimeout?: number;
@@ -455,10 +470,14 @@ export interface RouterOptions {
   readonly errorRetryDelay?: number;
   readonly preloadStrategy?: "none" | "hover" | "visible";
   /**
-   * Enable KeepAlive caching for route components.
-   * - `true` — cache all routes
-   * - string[] — cache only named routes matching these names
-   * - number — cache all routes with this max cache size
+   * Which routes a `KeepAliveRoute()` outlet caches.
+   * - `true` (or omitted): cache all routes
+   * - `false`: cache none (the outlet renders like `Route()`), unless the
+   *   outlet's own `include` names some
+   * - string[]: cache only named routes matching these names
+   * - number: cache all routes with this max cache size
+   *
+   * A route with `keepAlive: false` is never cached.
    */
   readonly keepAlive?: boolean | string[] | number;
   /**
@@ -536,6 +555,23 @@ export type NavigationResult =
  * report *why* it was cancelled. Anything else is treated as supersession.
  */
 const ABORT_ROUTER_DESTROYED = "sibu:router-destroyed";
+
+/** History-state property holding the router's scroll key for an entry (see `scrollBehavior`). */
+const SCROLL_ENTRY_STATE_KEY = "__sibuRouterScrollKey";
+
+/** Options of `SibuRouter.navigate()`, including the router's own internal ones. */
+interface NavigateOptions {
+  replace?: boolean;
+  state?: unknown;
+  /** @internal The browser already moved (popstate/hashchange, initial location): write no history. */
+  skipHistory?: boolean;
+  /** @internal The initial location resolution. */
+  initialResolution?: boolean;
+  /** @internal A back/forward navigation: the destination entry's saved scroll position. */
+  savedPosition?: ScrollPosition | null;
+  /** @internal A memory router moving to entry `traverseTo` of its stack. */
+  traverseTo?: number;
+}
 
 export type NavigationTarget =
   | string
@@ -654,7 +690,9 @@ type PatternEntry = { path: string; route: RouteDef; compiled: CompiledPattern |
 class RouteMatcher {
   private routeTrie = new Map<string, RouteDef>();
   private parentChain = new Map<string, RouteDef[]>();
-  private namedRoutes = new Map<string, RouteDef>();
+  // Each name maps to its record and the record's FULL path (parents
+  // included), which is what a named navigation builds its URL from.
+  private namedRoutes = new Map<string, { route: RouteDef; path: string }>();
   // Pattern routes (those with params/wildcards) ordered most-specific-first,
   // rebuilt lazily after any mutation. Static full paths are served by the
   // exact-match map and excluded here. Each entry keeps its compiled pattern:
@@ -679,25 +717,33 @@ class RouteMatcher {
   }
 
   private buildIndex(routes: RouteDef[], parentPath = "", ancestors: RouteDef[] = []): void {
+    // A nested record (and its aliases) joins its parent with ONE slash, as the
+    // SSR router joins it (`joinRoutePath`): `"profile"` and `"/profile"` under
+    // `/settings` are both `/settings/profile`. Plain concatenation made the
+    // first `/settingsprofile`, so the browser and the server selected
+    // different routes for the same URL. A top-level record keeps its path as
+    // written (`*`, and a trailing slash under `trailingSlash: "strict"`).
+    const fullPathOf = (path: string): string => (parentPath === "" ? path : joinRoutePath(parentPath, path));
     for (const route of routes) {
-      const fullPath = parentPath + route.path;
+      const fullPath = fullPathOf(route.path);
       const chain = [...ancestors, route];
 
       // Index by path
       this.routeTrie.set(fullPath, route);
       this.parentChain.set(fullPath, chain);
 
-      // Index by name
+      // Index by name, with the full path a named navigation builds from
       if (route.name) {
-        this.namedRoutes.set(route.name, route);
+        this.namedRoutes.set(route.name, { route, path: fullPath });
       }
 
       // Handle aliases
       if (route.alias) {
         const aliases = Array.isArray(route.alias) ? route.alias : [route.alias];
         for (const alias of aliases) {
-          this.routeTrie.set(parentPath + alias, route);
-          this.parentChain.set(parentPath + alias, chain);
+          const aliasPath = fullPathOf(alias);
+          this.routeTrie.set(aliasPath, route);
+          this.parentChain.set(aliasPath, chain);
         }
       }
 
@@ -729,7 +775,12 @@ class RouteMatcher {
   }
 
   findByName(name: string): RouteDef | null {
-    return this.namedRoutes.get(name) || null;
+    return this.namedRoutes.get(name)?.route ?? null;
+  }
+
+  /** The full path (parents included) of the record named `name`, or `null`. */
+  findPathByName(name: string): string | null {
+    return this.namedRoutes.get(name)?.path ?? null;
   }
 
   private matchPattern(path: string, entry: PatternEntry): { params: Params } | null {
@@ -782,8 +833,8 @@ class RouteMatcher {
     for (const [key, chain] of [...this.parentChain]) {
       if (chain.length > 0 && removed.has(chain[chain.length - 1])) this.parentChain.delete(key);
     }
-    for (const [name, route] of [...this.namedRoutes]) {
-      if (removed.has(route)) this.namedRoutes.delete(name);
+    for (const [name, entry] of [...this.namedRoutes]) {
+      if (removed.has(entry.route)) this.namedRoutes.delete(name);
     }
   }
 }
@@ -1354,6 +1405,20 @@ export class SibuRouter {
 
   // The location of a "memory" router (it has no browser location).
   private memoryLocation = "/";
+  // A memory router's own history: every entry's location and the current
+  // one's index. `back()`, `forward()` and `go()` move through it.
+  private memoryEntries: string[] = [];
+  private memoryIndex = 0;
+
+  // `scrollBehavior`'s `savedPosition`: each history entry the router writes
+  // (or lands on) carries a key in its `history.state`, and the scroll position
+  // of an entry is recorded under its key when the user leaves it. A
+  // back/forward navigation hands the destination's position to the hook.
+  // Kept for the life of the router, so a reload starts without positions.
+  private scrollEntryKey: string | null = null;
+  private readonly scrollPositions = new Map<string, ScrollPosition>();
+  private scrollKeySeq = 0;
+  private readonly scrollKeyPrefix = Date.now().toString(36);
 
   /**
    * What the initial navigation did, for a server render's HTTP status: the
@@ -1409,7 +1474,10 @@ export class SibuRouter {
     this.isReadyGetter = isReadyState;
     this.isReadySetter = setIsReadyState;
 
-    if (this.options.mode === "memory") this.memoryLocation = stripBase(this.options.url || "/", this.options.base);
+    if (this.options.mode === "memory") {
+      this.memoryLocation = stripBase(this.options.url || "/", this.options.base);
+      this.memoryEntries = [this.memoryLocation];
+    }
     this.matcher = new RouteMatcher(routes);
     this.guards = new GuardManager(this.options.guardTimeout);
     this.loader = new ComponentLoader(this.options.cacheSize, this.options.errorRetryDelay);
@@ -1422,12 +1490,15 @@ export class SibuRouter {
     // Set up event listeners. Guarded so constructing a router under SSR (e.g.
     // createMemoryRouter, advertised for testing/SSR) doesn't throw on `window`.
     if (typeof window !== "undefined" && this.options.mode !== "memory") {
+      // The entry the page started on gets its scroll key now, so the first
+      // Back to it can be handed its position.
+      this.enterHistoryEntry(false);
       if (this.options.mode === "history") {
-        const popstateHandler = () => this.handleLocationChange(true);
+        const popstateHandler = () => this.handleLocationChange(true, false, this.enterHistoryEntry(true));
         window.addEventListener("popstate", popstateHandler);
         this.cleanup.push(() => window.removeEventListener("popstate", popstateHandler));
       } else {
-        const hashHandler = () => this.handleLocationChange(true);
+        const hashHandler = () => this.handleLocationChange(true, false, this.enterHistoryEntry(true));
         window.addEventListener("hashchange", hashHandler);
         this.cleanup.push(() => window.removeEventListener("hashchange", hashHandler));
       }
@@ -1495,11 +1566,109 @@ export class SibuRouter {
     return route;
   }
 
-  private handleLocationChange(skipHistory = true, initialResolution = false): Promise<unknown> {
+  private handleLocationChange(
+    skipHistory = true,
+    initialResolution = false,
+    savedPosition: ScrollPosition | null = null,
+  ): Promise<unknown> {
     const path = this.getCurrentPath();
-    return this.navigate(path, { replace: true, skipHistory, initialResolution }).catch((err) => {
+    return this.navigate(path, { replace: true, skipHistory, initialResolution, savedPosition }).catch((err) => {
       console.error("[Router] Error during location change navigation:", err);
     });
+  }
+
+  /** Whether the router records scroll positions per history entry (see `scrollEntryKey`). */
+  private tracksScroll(): boolean {
+    return (
+      this.options.scrollBehavior != null &&
+      this.options.mode !== "memory" &&
+      typeof window !== "undefined" &&
+      (globalThis as { history?: History }).history != null
+    );
+  }
+
+  /** A fresh scroll key for a history entry. */
+  private nextScrollKey(): string {
+    return `${this.scrollKeyPrefix}.${(++this.scrollKeySeq).toString(36)}`;
+  }
+
+  /** Record the current scroll position under the current entry's key. */
+  private saveScrollPosition(): void {
+    if (this.scrollEntryKey === null) return;
+    this.scrollPositions.set(this.scrollEntryKey, { x: window.scrollX, y: window.scrollY });
+  }
+
+  /**
+   * `state` carrying the scroll key `key`, or `null` when it cannot carry one:
+   * only a plain object (or no state) can, and any other value is written as
+   * given, so that entry simply has no saved position.
+   */
+  private withScrollKey(state: unknown, key: string): Record<string, unknown> | null {
+    if (state == null) return { [SCROLL_ENTRY_STATE_KEY]: key };
+    if (typeof state !== "object") return null;
+    const proto = Object.getPrototypeOf(state);
+    if (proto !== Object.prototype && proto !== null) return null;
+    return { ...(state as Record<string, unknown>), [SCROLL_ENTRY_STATE_KEY]: key };
+  }
+
+  /**
+   * The browser moved to another history entry (a back/forward `popstate`, a
+   * `hashchange`), or the router starts on one: record the position of the
+   * entry being left, adopt the destination's key (tagging an entry that has
+   * none), and return the destination's saved position.
+   */
+  private enterHistoryEntry(leaving: boolean): ScrollPosition | null {
+    if (!this.tracksScroll()) return null;
+    // At `popstate` the viewport still shows the entry being left: the browser
+    // restores the destination's own scroll state after the event.
+    if (leaving) this.saveScrollPosition();
+    const h = (globalThis as { history: History }).history;
+    const state: unknown = h.state;
+    const tagged =
+      state !== null && typeof state === "object"
+        ? (state as Record<string, unknown>)[SCROLL_ENTRY_STATE_KEY]
+        : undefined;
+    if (typeof tagged === "string") {
+      this.scrollEntryKey = tagged;
+      return this.scrollPositions.get(tagged) ?? null;
+    }
+    // An entry the router did not write (the first page, a fragment link, a
+    // third-party `pushState`): give it a key from now on.
+    this.scrollEntryKey = null;
+    const key = this.nextScrollKey();
+    const next = this.withScrollKey(state, key);
+    if (next !== null) {
+      try {
+        h.replaceState(next, "");
+        this.scrollEntryKey = key;
+      } catch {
+        // A restricted history leaves the entry untagged: no saved position.
+      }
+    }
+    return null;
+  }
+
+  /** A memory router's `go(delta)`: navigate to that entry of its own stack. */
+  private memoryGo(delta: number): void {
+    const target = this.memoryIndex + delta;
+    if (this.destroyed || delta === 0 || target < 0 || target >= this.memoryEntries.length) return;
+    this.navigate(this.memoryEntries[target], { replace: true, traverseTo: target }).catch((err) => {
+      console.error("[Router] Error during memory history navigation:", err);
+    });
+  }
+
+  /** Commit `location` into a memory router's stack: a push, a replace, or a move to entry `traverseTo`. */
+  private commitMemoryEntry(location: string, options: NavigateOptions): void {
+    if (options.traverseTo !== undefined) {
+      this.memoryIndex = options.traverseTo;
+      this.memoryEntries[this.memoryIndex] = location;
+    } else if (options.replace || options.skipHistory) {
+      this.memoryEntries[this.memoryIndex] = location;
+    } else {
+      this.memoryEntries.length = this.memoryIndex + 1;
+      this.memoryEntries.push(location);
+      this.memoryIndex++;
+    }
   }
 
   private getCurrentPath(): string {
@@ -1575,19 +1744,13 @@ export class SibuRouter {
   }
 
   // Public API
-  async navigate(
-    to: NavigationTarget,
-    options: { replace?: boolean; state?: unknown; skipHistory?: boolean; initialResolution?: boolean } = {},
-  ): Promise<NavigationResult> {
+  async navigate(to: NavigationTarget, options: NavigateOptions = {}): Promise<NavigationResult> {
     const result = await this.attemptNavigation(to, options);
     this.settleBootstrap();
     return result;
   }
 
-  private async attemptNavigation(
-    to: NavigationTarget,
-    options: { replace?: boolean; state?: unknown; skipHistory?: boolean; initialResolution?: boolean },
-  ): Promise<NavigationResult> {
+  private async attemptNavigation(to: NavigationTarget, options: NavigateOptions): Promise<NavigationResult> {
     try {
       await this.navigator.navigate(async (signal) => {
         const targetPath = this.resolvePath(to);
@@ -1611,8 +1774,12 @@ export class SibuRouter {
         const from = this.currentRouteGetter();
         const toContext = this.createRouteContext(targetPath);
 
-        // Check for duplicate navigation
+        // Check for duplicate navigation. A memory router moving to an entry
+        // that holds the current location still moves to that entry.
         if (this.isSameRoute(from, toContext)) {
+          if (options.traverseTo !== undefined && this.options.mode === "memory") {
+            this.memoryIndex = options.traverseTo;
+          }
           throw new NavigationFailureError("duplicated", from, toContext, undefined, "duplicate");
         }
 
@@ -1650,11 +1817,7 @@ export class SibuRouter {
   private async performNavigation(
     to: RouteContext,
     from: RouteContext,
-    options: {
-      replace?: boolean;
-      state?: unknown;
-      skipHistory?: boolean;
-      initialResolution?: boolean;
+    options: NavigateOptions & {
       redirectStatus?: number;
       redirectBy?: "route" | "guard";
     },
@@ -1799,6 +1962,7 @@ export class SibuRouter {
     if (this.options.mode === "memory") {
       const search = serializeQuery(to.queryAll);
       this.memoryLocation = to.path + (search ? `?${search}` : "") + (to.hash ? `#${to.hash}` : "");
+      this.commitMemoryEntry(this.memoryLocation, options);
     } else if (!options.skipHistory) {
       this.updateHistory(to, options);
     }
@@ -1821,8 +1985,9 @@ export class SibuRouter {
     // Run afterEach hooks
     this.guards.runAfterEach(to, from);
 
-    // Handle scroll behavior
-    this.handleScrollBehavior(to, from);
+    // Handle scroll behavior (a back/forward navigation carries the
+    // destination entry's saved position)
+    this.handleScrollBehavior(to, from, options.savedPosition ?? null);
   }
 
   private updateHead(to: RouteContext): void {
@@ -1862,7 +2027,7 @@ export class SibuRouter {
       return this.resolvePath(to);
     } catch {
       if (typeof to === "string") return to;
-      return to.path || (to.name ? (this.matcher.findByName(to.name)?.path ?? "") : "");
+      return to.path || (to.name ? (this.matcher.findPathByName(to.name) ?? "") : "");
     }
   }
 
@@ -1871,11 +2036,13 @@ export class SibuRouter {
 
     let path = to.path || "";
 
-    // Handle named routes
+    // Handle named routes. A name stands for its record's FULL path: a nested
+    // record's own `path` is relative to its parent (`profile` under
+    // `/settings`), so building from it produced a URL no route matches.
     if (to.name && !path) {
-      const namedRoute = this.matcher.findByName(to.name);
-      if (namedRoute) {
-        path = namedRoute.path;
+      const namedPath = this.matcher.findPathByName(to.name);
+      if (namedPath !== null) {
+        path = namedPath;
       }
     }
 
@@ -1971,26 +2138,37 @@ export class SibuRouter {
         : this.options.base + routeUrl;
 
     // No browser history to write to. Reached whenever the router runs outside
-    // a browser: bare Node, an SSR request, a hand-wired jsdom test harness, or
-    // `createMemoryRouter` — which documents itself as a router that "doesn't
-    // interact with browser history" yet reaches this same code path on every
-    // push/replace.
+    // a browser: bare Node, an SSR request, or a hand-wired jsdom test harness
+    // running a "history" or "hash" router. (A "memory" router, which
+    // `createMemoryRouter` builds, never gets here: it keeps its own entries.)
     //
     // A bare `history` reference threw `ReferenceError: history is not defined`
-    // and failed the navigation, so the memory router could be constructed and
-    // then never navigated. The route itself still commits; only the address-bar
-    // side effect is skipped, which is exactly the intended memory-router
-    // semantics. (NODE-001)
+    // and failed the navigation. The route itself still commits; only the
+    // address-bar side effect is skipped. (NODE-001)
     //
     // Checked via `globalThis` rather than a bare `typeof history` so this is
     // unambiguous about which binding is being probed.
     const h = (globalThis as { history?: History }).history;
     if (!h) return;
 
+    // With a `scrollBehavior`, the entry being left keeps its scroll position
+    // and a pushed entry gets a scroll key of its own; a replaced entry keeps
+    // its key. Without one, the state is written exactly as given.
+    let state: unknown = options.state || {};
+    if (this.tracksScroll()) {
+      if (!options.replace) {
+        this.saveScrollPosition();
+        this.scrollEntryKey = this.nextScrollKey();
+      }
+      const keyed = this.scrollEntryKey === null ? null : this.withScrollKey(state, this.scrollEntryKey);
+      if (keyed !== null) state = keyed;
+      else if (!options.replace) this.scrollEntryKey = null;
+    }
+
     if (options.replace) {
-      h.replaceState(options.state || {}, "", fullPath);
+      h.replaceState(state, "", fullPath);
     } else {
-      h.pushState(options.state || {}, "", fullPath);
+      h.pushState(state, "", fullPath);
     }
   }
 
@@ -2013,7 +2191,7 @@ export class SibuRouter {
    * global object rather than through a detached reference, since browsers
    * reject a bare call with "Illegal invocation".
    */
-  private handleScrollBehavior(to: RouteContext, from: RouteContext): void {
+  private handleScrollBehavior(to: RouteContext, from: RouteContext, savedPosition: ScrollPosition | null): void {
     const scrollBehavior = this.options.scrollBehavior;
     if (!scrollBehavior) return;
 
@@ -2042,7 +2220,7 @@ export class SibuRouter {
     // correctness: report the failure and leave the navigation alone.
     let position: { x: number; y: number } | null | undefined;
     try {
-      position = scrollBehavior(to, from, null);
+      position = scrollBehavior(to, from, savedPosition);
     } catch (error) {
       if (typeof console !== "undefined") console.error("[router] scrollBehavior failed:", error);
       return;
@@ -2118,16 +2296,28 @@ export class SibuRouter {
     return this.navigate(to, { replace: true });
   }
 
+  /**
+   * Move through history by `delta` entries. A memory router moves through its
+   * own entries (running the guards, as any navigation does) and never touches
+   * the global `history`; the other modes call `history.go()`, and the router
+   * follows the resulting `popstate`. Without a global `history` (a server)
+   * it does nothing.
+   */
   go(delta: number): void {
-    history.go(delta);
+    if (this.options.mode === "memory") this.memoryGo(delta);
+    else (globalThis as { history?: History }).history?.go(delta);
   }
 
+  /** Go back one entry; see {@link SibuRouter.go}. */
   back(): void {
-    history.back();
+    if (this.options.mode === "memory") this.memoryGo(-1);
+    else (globalThis as { history?: History }).history?.back();
   }
 
+  /** Go forward one entry; see {@link SibuRouter.go}. */
   forward(): void {
-    history.forward();
+    if (this.options.mode === "memory") this.memoryGo(1);
+    else (globalThis as { history?: History }).history?.forward();
   }
 
   // State getters
@@ -2164,6 +2354,7 @@ export class SibuRouter {
     this.withdrawServerHead?.();
     this.withdrawServerHead = null;
     this.serverHeadRoute = null;
+    this.scrollPositions.clear();
     // Nothing is left to wait for.
     this.resolveReady();
   }
@@ -2179,15 +2370,17 @@ export class SibuRouter {
 
   // Route management
   updateRoutes(routes: RouteDef[]): void {
-    this.matcher.rebuild(routes);
+    this.matcher.rebuild(normalizeRoutes(routes));
     this.clearCache();
   }
 
   /**
-   * Add a route dynamically at runtime.
+   * Add a route dynamically at runtime. The `{ path, lazy }` shorthand is
+   * accepted here exactly as in `createRouter()`; `parentPath` is the full
+   * path of the parent record to nest it under.
    */
   addRoute(route: RouteDef, parentPath?: string): void {
-    this.matcher.addRoute(route, parentPath);
+    this.matcher.addRoute(normalizeRoutes([route])[0], parentPath);
     this.clearCache();
   }
 
@@ -2910,7 +3103,9 @@ export function replace(to: NavigationTarget): Promise<NavigationResult> {
 }
 
 /**
- * Move through history by a relative offset, as `history.go` does.
+ * Move through history by a relative offset, as `history.go` does. A memory
+ * router moves through its own entries instead (with the usual guards) and
+ * never touches the global `history`.
  *
  * @param delta Number of entries to move; negative goes back.
  * @returns Nothing — history moves asynchronously, so nothing is awaited here.
@@ -2992,7 +3187,9 @@ function ownParamNames(record: RouteDef): readonly string[] {
   const aliases = record.alias == null ? [] : Array.isArray(record.alias) ? record.alias : [record.alias];
   const names = new Set<string>();
   for (const pattern of [record.path, ...aliases]) {
-    for (const m of pattern.matchAll(/\/:([^/]+)/g)) {
+    // Read with a leading slash: a nested record may be written without one
+    // (`":id"` under `/users`), and it declares the param all the same.
+    for (const m of `/${pattern}`.matchAll(/\/:([^/]+)/g)) {
       names.add(m[1].endsWith("?") || m[1].endsWith("*") ? m[1].slice(0, -1) : m[1]);
     }
     // A `*` tail (`pathMatch`) is deliberately NOT part of the default key. A
@@ -3525,7 +3722,9 @@ export function Route(): Node {
  * position survive navigation.
  *
  * Uses the `keepAlive` option from RouterOptions if set, or accepts
- * explicit options.
+ * explicit options. `keepAlive: false` on the router caches nothing (unless
+ * the outlet's `include` names routes), and `keepAlive: false` on a route
+ * keeps that route out of the cache.
  *
  * ## Cache identity
  *
@@ -3541,7 +3740,7 @@ export function Route(): Node {
  * | navigated away from | detached, kept in cache, **not** disposed |
  * | navigated back to | the same node is re-attached — no remount |
  * | evicted past `max` (LRU) | disposed and dropped |
- * | excluded by `include` | never cached; disposed on navigation away |
+ * | excluded by `include` or `keepAlive: false` | never cached; disposed on navigation away |
  * | outlet disposed | whole cache disposed and cleared |
  *
  * ## Inactive pages: live by default, suspended on request
@@ -3625,6 +3824,9 @@ export function KeepAliveRoute(options?: {
   const keepAliveOpt = routerOpts.keepAlive;
   const maxCache = options?.max ?? (typeof keepAliveOpt === "number" ? keepAliveOpt : 20);
   const includeNames = options?.include ?? (Array.isArray(keepAliveOpt) ? keepAliveOpt : undefined);
+  // `keepAlive: false` on the router caches nothing, unless the outlet's own
+  // `include` names routes to cache.
+  const cacheNone = keepAliveOpt === false && options?.include === undefined;
 
   // `suspendInactive`: the cached pages that are paused, with what pauses them
   // (the instance's own lifecycle, and a hold on its DOM for bindings created
@@ -3721,7 +3923,11 @@ export function KeepAliveRoute(options?: {
     const cacheKey = JSON.stringify([route.path, queryIdentity(route.queryAll), route.hash]);
 
     // Check if this route should be cached
-    const shouldCache = !includeNames || (routeDef.name != null && includeNames.includes(routeDef.name));
+    // A route opts out with `keepAlive: false`, whatever the include list says.
+    const shouldCache =
+      !cacheNone &&
+      routeDef.keepAlive !== false &&
+      (!includeNames || (routeDef.name != null && includeNames.includes(routeDef.name)));
 
     // Same route — skip
     if (cacheKey === currentKey && currentNode) {
@@ -3984,6 +4190,14 @@ export function RouterLink(
     nodes?: NodeChildren;
     target?: string;
     rel?: string;
+    /**
+     * Listeners for the anchor, as on a tag factory. A `click` listener runs
+     * before the router's own click handling; `preventDefault()` in it keeps
+     * the router from navigating.
+     */
+    on?: TagEventHandlers;
+    /** Called with the anchor once it is built, as on a tag factory. */
+    onElement?: (el: HTMLAnchorElement) => void;
     [key: string]: unknown;
   },
   children?: NodeChildren,
@@ -3995,7 +4209,19 @@ export function RouterLink(
 ): HTMLAnchorElement {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
 
-  const { to, replace = false, activeClass, exactActiveClass, nodes, target, rel, class: classAttr, ...attrs } = props;
+  const {
+    to,
+    replace = false,
+    activeClass,
+    exactActiveClass,
+    nodes,
+    target,
+    rel,
+    class: classAttr,
+    on,
+    onElement,
+    ...attrs
+  } = props;
   // Children pass positionally (the framework-wide convention); `nodes` is kept
   // only as a deprecated fallback for existing callers.
   const content = children !== undefined ? children : nodes;
@@ -4087,7 +4313,7 @@ export function RouterLink(
     const lkey = key.toLowerCase();
     // Skip the canonical href (already sanitized) and anything `on`-prefixed:
     // stricter than the shared `on[a-z]` guard, and kept so no name the link
-    // previously refused becomes writable.
+    // previously refused becomes writable. Listeners come through `on`.
     if (lkey === "href" || (lkey[0] === "o" && lkey[1] === "n")) return;
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       // Stringified first: RouterLink has always written `download: true` as
@@ -4100,6 +4326,18 @@ export function RouterLink(
   // switch dropped getters silently, so `RouterLink({ to }, translated("nav.home"))`
   // or a live cart count rendered an empty link; numbers were dropped too.
   if (content !== undefined) appendChildren(link, content);
+
+  // The caller's listeners, attached BEFORE the router's click handler so a
+  // `click` listener runs first and a `preventDefault()` in it is honoured
+  // (`onLinkClick` checks `defaultPrevented`). Dropping `on` left a
+  // `pointerenter` preload or a click tracker silently unattached.
+  if (on) {
+    for (const ev in on) {
+      if (!Object.hasOwn(on, ev)) continue;
+      const handler: unknown = on[ev];
+      if (typeof handler === "function") link.addEventListener(ev, handler as EventListener);
+    }
+  }
 
   // Handle click for internal navigation
   const onLinkClick = (e: MouseEvent) => {
@@ -4135,6 +4373,8 @@ export function RouterLink(
   registerDisposer(link, () => {
     link.removeEventListener("click", onLinkClick);
   });
+
+  if (typeof onElement === "function") onElement(link);
 
   return link;
 }
@@ -4825,7 +5065,9 @@ export function Outlet(): Node {
 // ============================================================================
 
 /**
- * Add a route at runtime.
+ * Add a route at runtime, nested under the record whose full path is
+ * `parentPath` when one is given (joined like a child in the route table).
+ * Accepts the `{ path, lazy }` shorthand, as `createRouter()` does.
  */
 export function addRoute(route: RouteDef, parentPath?: string): void {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
@@ -4944,19 +5186,22 @@ export function getRouteTransition(): RouteTransitionOptions | null {
 // ============================================================================
 
 /**
- * createMemoryRouter creates a router that doesn't interact with browser history.
- * Useful for testing and SSR.
+ * createMemoryRouter creates a `"memory"` router starting at `initialPath`: it
+ * keeps its location and its history entries itself and never reads or writes
+ * `window.location` or `history` (`back()`, `forward()` and `go()` move
+ * through its own entries). Useful for testing and SSR.
  */
 export function createMemoryRouter(
   routes: RouteDef[],
-  _initialPath = "/",
+  initialPath = "/",
 ): {
   router: SibuRouter;
   currentPath: () => string;
   push: (path: string) => Promise<NavigationResult>;
 } {
-  // Override mode to avoid browser history
-  const router = createRouter(routes, { mode: "hash" });
+  // A memory router: a hash-mode router here wrote `history` on every push,
+  // listened to `hashchange`, and ignored `initialPath`.
+  const router = createRouter(routes, { mode: "memory", url: initialPath });
 
   return {
     router,

@@ -11,6 +11,19 @@
 import type { Component } from "../core/rendering/types";
 
 /**
+ * Merge `props` over `defaults`, treating an explicitly passed `undefined` as
+ * missing (like `validateProps`). A plain spread let `{ x: undefined }`
+ * override the default. `null` is a real value and is kept.
+ */
+function mergeDefaults(defaults: object, props: object | undefined): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...defaults, ...props };
+  for (const key of Object.keys(defaults)) {
+    if (merged[key] === undefined) merged[key] = (defaults as Record<string, unknown>)[key];
+  }
+  return merged;
+}
+
+/**
  * Wraps a component with additional behavior that runs before/after rendering.
  *
  * @param WrappedComponent The component to wrap
@@ -33,7 +46,8 @@ export function withWrapper<P, R extends Node = HTMLElement, W extends Node = R>
 }
 
 /**
- * Adds default props to a component. Missing props are filled from defaults.
+ * Adds default props to a component. Missing props are filled from defaults;
+ * a prop passed as `undefined` counts as missing, while `null` is kept.
  *
  * @param component The component to wrap
  * @param defaults Default prop values
@@ -59,7 +73,7 @@ export function withDefaults<P extends object, const D extends Partial<P> = Part
 ): Component<WithDefaultsProps<P, D>, R> {
   // Returning `Component<Partial<P>>` made EVERY prop optional, so a required
   // prop without a default could be omitted and arrive as `undefined`.
-  return (props: WithDefaultsProps<P, D>) => component({ ...defaults, ...props } as unknown as P);
+  return (props: WithDefaultsProps<P, D>) => component(mergeDefaults(defaults, props) as unknown as P);
 }
 
 /**

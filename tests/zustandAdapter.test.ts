@@ -86,4 +86,19 @@ describe("zustandAdapter", () => {
     api.destroy();
     expect(store.destroy).toHaveBeenCalled();
   });
+
+  it("destroys a store without destroy() (Zustand v5 vanilla) and still unsubscribes", () => {
+    const store = createMockZustandStore({ bears: 0, fish: 0 }) as Partial<ZustandStore<TestState>> & {
+      _trigger: (s: TestState) => void;
+    };
+    delete store.destroy;
+    plugin(zustandAdapter({ store: store as ZustandStore<TestState> }));
+    const api = inject<ZustandAdapterAPI<TestState>>("zustand");
+    const bears = api.select((s) => s.bears);
+
+    expect(() => api.destroy()).not.toThrow();
+    store._trigger({ bears: 9, fish: 0 });
+    expect(api.getState().bears).toBe(0);
+    expect(bears()).toBe(0);
+  });
 });

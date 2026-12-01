@@ -64,7 +64,8 @@ export function strict<T>(fn: () => T): T {
 /**
  * Dev-only wrapper that re-runs an effect twice the first time to catch
  * accidental side-effect bleeding. The returned teardown disposes both
- * invocations.
+ * invocations; called before the next microtask, it also cancels the queued
+ * second run.
  *
  * This is a thin wrapper around `effect()` — use it instead of `effect()`
  * in any place where you suspect a cleanup bug.
@@ -86,8 +87,13 @@ export function strictEffect(fn: () => void): () => void {
 
   const firstTeardown = effect(fn);
   let secondTeardown: (() => void) | null = null;
+  // Set by the teardown. A teardown called before the microtask has no second
+  // effect to dispose yet, so the queued run checks this flag and is skipped;
+  // otherwise it would create an effect nothing could ever dispose.
+  let disposed = false;
 
   queueMicrotask(() => {
+    if (disposed) return;
     try {
       secondTeardown = effect(fn);
     } catch (err) {
@@ -96,6 +102,8 @@ export function strictEffect(fn: () => void): () => void {
   });
 
   return () => {
+    if (disposed) return;
+    disposed = true;
     firstTeardown();
     if (secondTeardown) secondTeardown();
   };

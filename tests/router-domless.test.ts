@@ -99,6 +99,26 @@ describe("router navigation without a DOM", () => {
     destroyRouter();
   });
 
+  it("a memory router moves back and forward without a global history", async () => {
+    const router = createRouter(
+      [
+        { path: "/", component: () => null as never },
+        { path: "/about", component: () => null as never },
+      ],
+      { mode: "memory", url: "/" },
+    );
+    await flushBootstrap();
+    await router.push("/about");
+    // Called the global `history.back()`, a ReferenceError here.
+    expect(() => router.back()).not.toThrow();
+    await flushBootstrap();
+    expect(router.currentRoute.path).toBe("/");
+    expect(() => router.forward()).not.toThrow();
+    await flushBootstrap();
+    expect(router.currentRoute.path).toBe("/about");
+    destroyRouter();
+  });
+
   it("push and replace both commit without a history global", async () => {
     const router = createRouter(
       [
@@ -160,8 +180,8 @@ describe("router navigation without a DOM", () => {
   });
 
   // Note on reachability: `createMemoryRouter(routes, initialPath)` takes no
-  // options object, so `scrollBehavior` cannot be passed to it directly — it
-  // builds a hash-mode router internally. The configuration that reaches
+  // options object, so `scrollBehavior` cannot be passed to it directly (it
+  // builds a memory router internally). The configuration that reaches
   // `handleScrollBehavior()` in a DOM-less runtime is therefore an explicit
   // `createRouter(routes, { scrollBehavior })` running server-side, which is the
   // same code path a memory router executes on every navigation.
