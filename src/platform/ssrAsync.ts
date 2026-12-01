@@ -235,8 +235,12 @@ function byteLength(text: string): number {
 /**
  * Serialize the transferred data, dropping the largest entries until it fits.
  * Data that cannot be serialized (a cycle, a BigInt) is dropped with it.
+ * Shared by every async renderer (`renderToStringAsync`,
+ * `renderToDocumentAsync`, `renderToReadableStream`), so all of them apply the
+ * same cap policy and the same development warning.
+ * @internal
  */
-function buildTransfer(
+export function buildTransfer(
   data: Record<string, unknown>,
   maxBytes: number,
   nonce: string | undefined,

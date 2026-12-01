@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { dispose, registerDisposer } from "../src/core/rendering/dispose";
+import { signal } from "../src/core/signals/signal";
 import { createSlots, RenderProp, withBoundary } from "../src/patterns/composable";
 
 // composable() was removed in 1.4.0 — it was an identity wrapper that added
@@ -17,6 +19,63 @@ describe("RenderProp", () => {
     });
 
     expect(el.textContent).toBe("Hello");
+  });
+});
+
+describe("RenderProp reactivity", () => {
+  it("re-renders when the data getter changes", () => {
+    const [name, setName] = signal("Ada");
+    const el = RenderProp({
+      data: () => name(),
+      render: (data) => {
+        const span = document.createElement("span");
+        span.textContent = data;
+        return span;
+      },
+    });
+    expect(el.textContent).toBe("Ada");
+    setName("Grace");
+    expect(el.textContent).toBe("Grace");
+  });
+
+  it("disposes the previous output on re-render and everything on dispose", () => {
+    const [count, setCount] = signal(0);
+    const disposed: number[] = [];
+    let renders = 0;
+    const el = RenderProp({
+      data: () => count(),
+      render: (n) => {
+        renders++;
+        const span = document.createElement("span");
+        span.textContent = String(n);
+        registerDisposer(span, () => disposed.push(n));
+        return span;
+      },
+    });
+    setCount(1);
+    expect(disposed).toEqual([0]);
+    expect(el.children).toHaveLength(1);
+    dispose(el);
+    expect(disposed).toEqual([0, 1]);
+    setCount(2);
+    expect(renders).toBe(2);
+  });
+
+  it("does not track signals read inside render", () => {
+    const [count] = signal(0);
+    const [other, setOther] = signal("x");
+    let renders = 0;
+    RenderProp({
+      data: () => count(),
+      render: () => {
+        renders++;
+        const span = document.createElement("span");
+        span.textContent = other();
+        return span;
+      },
+    });
+    setOther("y");
+    expect(renders).toBe(1);
   });
 });
 

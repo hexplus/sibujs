@@ -252,6 +252,20 @@ export function effect(effectFn: EffectBody | (() => void), options?: EffectOpti
         (ctx.fn as EffectBody)(ctx.onCleanup);
       };
 
+  // Devtools count effect runs through `effect:run`. Decided once, when the
+  // effect is created, so an app without a devtools hook pays nothing per run;
+  // an effect created before devtools were installed is not counted (the same
+  // rule devtools applies to deriveds). The initial run happens before
+  // `effect:create`, so devtools count re-runs.
+  const runHook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
+  if (runHook) {
+    const body = ctx.bodyFn;
+    ctx.bodyFn = () => {
+      body();
+      emitDevtools(runHook, "effect:run", { effectFn });
+    };
+  }
+
   // Subscriber closure with runSubscriber's hot-path logic INLINED. Same
   // allocation count as before (one closure per effect), but one fewer
   // function frame per invocation. For Cascading (4000 invocations / run)

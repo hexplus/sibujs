@@ -118,6 +118,39 @@ export function routeParamValue(
   return compiled.raw[i] ? raw : decodeRouteParam(raw);
 }
 
+/**
+ * The full path of a nested route record: the parent's full path and the
+ * child's path joined with ONE slash, repeated slashes collapsed and a leading
+ * slash ensured. Under `/settings` the children `"profile"` and `"/profile"`
+ * are both `/settings/profile`; `""` and `"/"` are `/settings` itself (the
+ * parent's index route). Aliases join the same way. The browser and SSR
+ * routers both build their tables with it.
+ *
+ * A trailing slash is dropped (root stays `/`), unless `keepTrailingSlash`
+ * (strict trailing-slash matching) and the path it belongs to ends with one:
+ * the child's, so `"profile/"` is `/settings/profile/`, a different path from
+ * `/settings/profile`, as the same route at the top level would be; or, for
+ * an index child (`""`, `"/"`), the parent's, so under `/settings/` it is
+ * `/settings/`, the parent's own path.
+ * @internal
+ */
+export function joinRoutePath(parentPath: string, childPath: string, keepTrailingSlash = false): string {
+  let joined = `${parentPath}/${childPath}`.replace(/\/+/g, "/");
+  if (!joined.startsWith("/")) joined = `/${joined}`;
+  if (joined.length > 1 && joined.endsWith("/")) {
+    const owner = /^\/*$/.test(childPath) ? parentPath : childPath;
+    if (!(keepTrailingSlash && hasOwnTrailingSlash(owner))) joined = joined.slice(0, -1);
+  }
+  return joined;
+}
+
+/** `path` ends with a slash that follows a segment (`"a/"`, not `""` or `"/"`). */
+function hasOwnTrailingSlash(path: string): boolean {
+  let end = path.length;
+  while (end > 0 && path.charCodeAt(end - 1) === 47) end--;
+  return end > 0 && end < path.length;
+}
+
 /** A route path with params or wildcards, matched by pattern instead of by exact lookup. @internal */
 export function isPatternRoutePath(routePath: string): boolean {
   return routePath.includes(":") || routePath.includes("*");

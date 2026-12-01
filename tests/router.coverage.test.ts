@@ -690,7 +690,7 @@ describe("Hash mode", () => {
     window.history.replaceState({}, "", "/");
   });
 
-  it("createMemoryRouter uses hash mode and supports push", async () => {
+  it("createMemoryRouter is a memory router and supports push", async () => {
     const mem = createMemoryRouter(
       [
         { path: "/", component: makeComp("Home") },

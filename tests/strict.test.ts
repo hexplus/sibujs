@@ -70,4 +70,20 @@ describe("strictEffect", () => {
     // No further runs after teardown
     expect(runs).toBe(before);
   });
+
+  it("disposing before the microtask cancels the second run", async () => {
+    const [value, setValue] = signal(0);
+    let runs = 0;
+    const dispose = strictEffect(() => {
+      value();
+      runs++;
+    });
+    expect(runs).toBe(1);
+    dispose();
+    await flushMicro();
+    // The queued second effect must not be created after disposal.
+    expect(runs).toBe(1);
+    setValue(1);
+    expect(runs).toBe(1);
+  });
 });

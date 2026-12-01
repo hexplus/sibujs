@@ -8,7 +8,11 @@ export interface ZustandStore<S> {
   getState(): S;
   setState(partial: Partial<S> | ((state: S) => Partial<S>), replace?: boolean): void;
   subscribe(listener: (state: S, prevState: S) => void): () => void;
-  destroy(): void;
+  /**
+   * Zustand v4 only (deprecated there): clears every listener. Zustand v5
+   * vanilla stores have no `destroy()`; the adapter calls it only when present.
+   */
+  destroy?(): void;
 }
 
 export interface ZustandAdapterOptions<S> {
@@ -26,7 +30,11 @@ export interface ZustandAdapterAPI<S> {
   select: <R>(selector: (state: S) => R) => DerivedAccessor<R>;
   /** Set state on the Zustand store */
   setState: ZustandStore<S>["setState"];
-  /** Destroy the subscription and the Zustand store */
+  /**
+   * Remove the adapter's own store subscription, then call the store's
+   * `destroy()` when it has one (Zustand v4). A Zustand v5 store has none and
+   * keeps its other listeners.
+   */
   destroy: () => void;
 }
 
@@ -72,7 +80,8 @@ export function zustandAdapter<S>(options: ZustandAdapterOptions<S>): SibuPlugin
       setState: store.setState.bind(store),
       destroy() {
         unsubscribe();
-        store.destroy();
+        // Zustand v5 vanilla stores dropped `destroy()`; calling it threw.
+        if (typeof store.destroy === "function") store.destroy();
       },
     };
 

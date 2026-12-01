@@ -251,3 +251,42 @@ describe("withProps", () => {
     expect(el.textContent).toBe("10"); // "5" -> 5 -> 10
   });
 });
+
+describe("defaults: an explicit undefined prop is treated as missing", () => {
+  it("defineComponent fills it from defaults", () => {
+    const C = defineComponent<{ variant?: string; label: string }>({
+      defaults: { variant: "primary" },
+      setup(props) {
+        const el = document.createElement("button");
+        el.className = String(props.variant);
+        return el;
+      },
+    });
+    expect(C({ variant: undefined, label: "x" }).className).toBe("primary");
+  });
+
+  it("defineComponent keeps an explicit null", () => {
+    let seen: unknown = "unset";
+    const C = defineComponent<{ value?: string | null }>({
+      defaults: { value: "d" },
+      setup(props) {
+        seen = props.value;
+        return document.createElement("div");
+      },
+    });
+    C({ value: null });
+    expect(seen).toBeNull();
+  });
+
+  it("defineSlottedComponent fills it from defaults", () => {
+    const C = defineSlottedComponent<{ variant?: string }>({
+      defaults: { variant: "primary" },
+      setup(props) {
+        const el = document.createElement("div");
+        el.className = String(props.variant);
+        return el;
+      },
+    });
+    expect(C({ variant: undefined }).className).toBe("primary");
+  });
+});

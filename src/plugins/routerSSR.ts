@@ -22,6 +22,7 @@ import {
   compareRouteSpecificity,
   compileRoutePattern,
   isPatternRoutePath,
+  joinRoutePath,
   matchRoutePath,
 } from "./routePattern";
 import type { RouteDef } from "./router";
@@ -55,6 +56,21 @@ export interface SSRRouteDef {
   /** Other paths for the same route, as in the browser router. */
   alias?: string | string[];
   children?: SSRRouteDef[];
+}
+
+/**
+ * How the server resolver treats a trailing slash, as the browser router's
+ * option of the same name does.
+ */
+export interface SSRRouteOptions {
+  /**
+   * `"strict"` (default, as in the browser router): `/about/` and `/about` are
+   * different paths, and a route declared `"about/"` matches only `/about/`.
+   * `"ignore"`: a trailing slash is dropped from the URL and from route paths
+   * before matching. Use the same value as the browser router the page
+   * hydrates into (`hydrateRouter` passes it on).
+   */
+  trailingSlash?: "strict" | "ignore";
 }
 
 // ============================================================================
@@ -146,20 +162,23 @@ interface TableEntry {
  */
 function buildRouteTable(
   routes: SSRRouteDef[],
+  keepTrailingSlash: boolean,
   parentPath = "",
   ancestors: SSRRouteDef[] = [],
   table = new Map<string, TableEntry>(),
 ): Map<string, TableEntry> {
   for (const route of routes) {
-    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+    const fullPath = joinRoutePath(parentPath, route.path, keepTrailingSlash);
     const chain = [...ancestors, route];
     table.set(fullPath, { route, chain, compiled: null });
     if (route.alias) {
       for (const alias of Array.isArray(route.alias) ? route.alias : [route.alias]) {
-        table.set(normalizePath(`${parentPath}/${alias}`), { route, chain, compiled: null });
+        table.set(joinRoutePath(parentPath, alias, keepTrailingSlash), { route, chain, compiled: null });
       }
     }
-    if (route.children && route.children.length > 0) buildRouteTable(route.children, fullPath, chain, table);
+    if (route.children && route.children.length > 0) {
+      buildRouteTable(route.children, keepTrailingSlash, fullPath, chain, table);
+    }
   }
   return table;
 }
@@ -170,8 +189,8 @@ function buildRouteTable(
  *
  * Security: params object is prototype-free; forbidden keys are silently dropped.
  */
-function matchRoute(path: string, routes: SSRRouteDef[]): MatchResult | null {
-  const table = buildRouteTable(routes);
+function matchRoute(path: string, routes: SSRRouteDef[], keepTrailingSlash: boolean): MatchResult | null {
+  const table = buildRouteTable(routes, keepTrailingSlash);
 
   const exact = table.get(path);
   if (exact) return { route: exact.route, params: nullObject(), matched: exact.chain };
@@ -193,17 +212,18 @@ function matchRoute(path: string, routes: SSRRouteDef[]): MatchResult | null {
 }
 
 /**
- * Normalize a path by collapsing repeated slashes and ensuring a leading slash.
+ * Normalize a path by collapsing repeated slashes and ensuring a leading slash;
+ * the trailing slash is removed only when `keepTrailingSlash` is false.
  */
-function normalizePath(path: string): string {
+function normalizePath(path: string, keepTrailingSlash: boolean): string {
   // Collapse repeated slashes
   let normalized = path.replace(/\/+/g, "/");
   // Ensure leading slash
   if (!normalized.startsWith("/")) {
     normalized = `/${normalized}`;
   }
-  // Remove trailing slash (except for root)
-  if (normalized.length > 1 && normalized.endsWith("/")) {
+  // Remove trailing slash (except for root) unless it is significant
+  if (!keepTrailingSlash && normalized.length > 1 && normalized.endsWith("/")) {
     normalized = normalized.slice(0, -1);
   }
   return normalized;
@@ -230,19 +250,21 @@ const MAX_REDIRECT_DEPTH = 10;
 export function resolveServerRoute(
   url: string,
   routes: SSRRouteDef[],
+  options?: SSRRouteOptions,
 ): { route: SSRRouteState; component: (() => HTMLElement) | null; redirect?: string } {
-  return resolveServerRouteInternal(url, routes, 0);
+  return resolveServerRouteInternal(url, routes, 0, options?.trailingSlash !== "ignore");
 }
 
 function resolveServerRouteInternal(
   url: string,
   routes: SSRRouteDef[],
   depth: number,
+  keepTrailingSlash: boolean,
 ): { route: SSRRouteState; component: (() => HTMLElement) | null; redirect?: string } {
   const { path, query, hash } = parseURL(url);
-  const normalizedPath = normalizePath(path);
+  const normalizedPath = normalizePath(path, keepTrailingSlash);
 
-  const match = matchRoute(normalizedPath, routes);
+  const match = matchRoute(normalizedPath, routes, keepTrailingSlash);
 
   if (!match) {
     // No route matched -- return a state with the requested path and null component
@@ -285,7 +307,7 @@ function resolveServerRouteInternal(
       );
     }
     // Follow the redirect
-    return resolveServerRouteInternal(matchedDef.redirect, routes, depth + 1);
+    return resolveServerRouteInternal(matchedDef.redirect, routes, depth + 1, keepTrailingSlash);
   }
 
   const routeState: SSRRouteState = {
@@ -307,13 +329,27 @@ function resolveServerRouteInternal(
 /**
  * Render a route's component to HTML string on the server.
  * Combines route resolution with renderToString.
+ *
+ * The result is the route's markup and its state only: a title, scripts and
+ * links belong to the document, so pass them to {@link renderRouteToDocument}.
+ *
+ * @param options `trailingSlash` (see {@link SSRRouteOptions}). Its `title`,
+ * `scripts` and `links` are unused, accepted only so existing calls keep
+ * compiling; they never affected the output.
  */
 export function renderRouteToString(
   url: string,
   routes: SSRRouteDef[],
-  _options?: { title?: string; scripts?: string[]; links?: Record<string, string>[] },
+  options?: SSRRouteOptions & {
+    /** @deprecated Unused: pass it to `renderRouteToDocument()`. */
+    title?: string;
+    /** @deprecated Unused: pass it to `renderRouteToDocument()`. */
+    scripts?: string[];
+    /** @deprecated Unused: pass it to `renderRouteToDocument()`. */
+    links?: Record<string, string>[];
+  },
 ): { html: string; state: SSRRouteState } {
-  const resolved = resolveServerRoute(url, routes);
+  const resolved = resolveServerRoute(url, routes, options);
 
   // The route component builds a tree for this render only: disposed after
   // serialization so its bindings do not outlive the request.
@@ -337,7 +373,7 @@ export function renderRouteToString(
 export function renderRouteToDocument(
   url: string,
   routes: SSRRouteDef[],
-  options?: {
+  options?: SSRRouteOptions & {
     title?: string;
     meta?: Record<string, string>[];
     links?: Record<string, string>[];
@@ -346,7 +382,7 @@ export function renderRouteToDocument(
     nonce?: string;
   },
 ): string {
-  const { html, state } = renderRouteToString(url, routes, options);
+  const { html, state } = renderRouteToString(url, routes, { trailingSlash: options?.trailingSlash });
   const opts = options || {};
 
   // The SAME shared pipeline `renderToDocument` and `Head()` run: raw duplicate
@@ -422,17 +458,26 @@ export function deserializeRouteState(): SSRRouteState | undefined {
 
 /**
  * Initialize the client-side router from server-rendered state.
- * Hydrates the existing HTML and picks up where server left off.
- * Skips initial route resolution and guard execution since the server
- * already resolved and rendered the correct route.
+ *
+ * Creates the global router with `createRouter(routes)`, which resolves the
+ * live URL as its initial navigation, guards included, exactly as on a page
+ * that was not server-rendered. When the page carries server route state, the
+ * container (`options.container`, else `#app`) is then hydrated with the
+ * component of the route the browser is actually on: the live URL wins over
+ * the server's path, and a navigation committed before the hydration module
+ * loads cancels it.
  */
-export function hydrateRouter(routes: SSRRouteDef[], options?: { container?: HTMLElement }): void {
+export function hydrateRouter(routes: SSRRouteDef[], options?: SSRRouteOptions & { container?: HTMLElement }): void {
+  // The browser router and the resolver below compare paths the same way.
+  const trailingSlash = options?.trailingSlash;
+  const routerOptions = trailingSlash ? { trailingSlash } : undefined;
+
   // 1. Deserialize route state from server
   const serverState = deserializeRouteState();
   if (!serverState) {
     // No server state found -- fall back to creating a normal client-side router.
     // This can happen when the page was not server-rendered.
-    createRouter(routes as RouteDef[]);
+    createRouter(routes as RouteDef[], routerOptions);
     return;
   }
 
@@ -444,7 +489,7 @@ export function hydrateRouter(routes: SSRRouteDef[], options?: { container?: HTM
   //    exactly what hydration must avoid. If the address bar and
   //    `serverState.path` ever diverge (e.g. a server-side normalization), the
   //    location-driven resolution reconciles to the live URL.
-  createRouter(routes as RouteDef[]);
+  createRouter(routes as RouteDef[], routerOptions);
 
   // 3. Hydrate the existing DOM — for the route the BROWSER is actually on.
   //
@@ -464,7 +509,7 @@ export function hydrateRouter(routes: SSRRouteDef[], options?: { container?: HTM
   // decides WHETHER this bootstrap is still allowed to commit. Those are two
   // different questions and must not be conflated — see RM-002.
   const liveUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const resolved = resolveServerRoute(liveUrl, routes);
+  const resolved = resolveServerRoute(liveUrl, routes, { trailingSlash });
   const bootstrapEpoch = __getNavigationEpoch();
 
   import("../platform/ssr")
@@ -498,7 +543,10 @@ export function hydrateRouter(routes: SSRRouteDef[], options?: { container?: HTM
  * renderToString, and renderToDocument methods -- none of which require
  * window, history, or document.
  */
-export function createSSRRouter(routes: SSRRouteDef[]): {
+export function createSSRRouter(
+  routes: SSRRouteDef[],
+  options?: SSRRouteOptions,
+): {
   resolve: (url: string) => { route: SSRRouteState; component: (() => HTMLElement) | null; redirect?: string };
   renderToString: (url: string) => { html: string; state: SSRRouteState };
   renderToDocument: (
@@ -515,15 +563,15 @@ export function createSSRRouter(routes: SSRRouteDef[]): {
 } {
   return {
     resolve(url: string) {
-      return resolveServerRoute(url, routes);
+      return resolveServerRoute(url, routes, options);
     },
 
     renderToString(url: string) {
-      return renderRouteToString(url, routes);
+      return renderRouteToString(url, routes, options);
     },
 
-    renderToDocument(url: string, options?) {
-      return renderRouteToDocument(url, routes, options);
+    renderToDocument(url: string, documentOptions?) {
+      return renderRouteToDocument(url, routes, { ...documentOptions, trailingSlash: options?.trailingSlash });
     },
   };
 }

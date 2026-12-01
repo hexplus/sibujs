@@ -11,6 +11,13 @@ import { batch } from "../reactivity/batch";
  *
  * Returns a named object with `value`, `pending`, and `update`.
  *
+ * The promise `update()` returns resolves whether the action succeeds or
+ * fails: a rejection is absorbed (the value reverts) and is not rethrown, so a
+ * fire-and-forget call from an event handler never produces an unhandled
+ * rejection. To react to a failure, handle it inside the action, for example
+ * `() => api.like().catch((err) => { showError(err); throw err; })`; rethrow
+ * so the value still reverts.
+ *
  * CONCURRENCY MODEL — last writer wins, deliberately.
  *
  * A scalar has exactly one logical row, so "which operation owns the value" and
@@ -303,6 +310,12 @@ interface Row<T> {
  * touch the same row the later one is visible — including when the later one
  * was started by a reactive subscriber, by the outer operation's own predicate,
  * or by one of its patch's property getters.
+ *
+ * Like `optimistic()`, the promises `add`, `remove` and `update` return resolve
+ * whether the action succeeds or fails: a rejection is absorbed (the change is
+ * reverted) and is not rethrown. To react to a failure, handle it inside the
+ * action and rethrow, for example
+ * `() => api.createTodo(t).catch((err) => { showError(err); throw err; })`.
  *
  * `pending()` is true while any operation is unsettled and becomes false exactly
  * when the last one settles, in any settlement order. It is always published in

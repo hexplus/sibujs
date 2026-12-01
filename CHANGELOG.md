@@ -6,6 +6,120 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [5.0.1] - 2026-12-01
+
+### Upgrade notes
+
+- No API removals. A few fixes change observable behavior:
+  - `RenderProp` now returns a `display: contents` wrapper around the rendered
+    output (it re-renders when its data changes) instead of the element
+    `render` produced.
+  - `enhance()`'s `ctx.attr()` follows the tag-factory attribute rules: `false`
+    removes the attribute and `true` writes it present (empty), except
+    `aria-*`, which keeps `"true"` / `"false"`. A non-aria `true` used to be
+    written as the text `"true"`.
+  - Nested child routes join their parent with one slash in the browser, as on
+    the server: a child written `"profile"` under `/settings` now matches
+    `/settings/profile` (it used to match `/settingsprofile`).
+  - The server route resolver (`resolveServerRoute()`, `renderRouteToString()`,
+    `renderRouteToDocument()`, `createSSRRouter()`) matches trailing slashes
+    strictly by default, as the browser router does: a request for `/about/`
+    no longer renders the `/about` route. Pass `{ trailingSlash: "ignore" }`
+    (also to `hydrateRouter()`, which hands it to its browser router) for the
+    old behavior.
+  - A route path's trailing slash now counts at every depth: under strict
+    matching a child written `"profile/"` matches only `/settings/profile/`,
+    an index child (`""` or `"/"`) under a parent written `"/settings/"`
+    matches `/settings/`, and under `trailingSlash: "ignore"` a route written
+    with a trailing slash (top level or nested) matches with or without it.
+  - `createMemoryRouter(routes, initialPath)` is now a real memory router: it
+    starts at `initialPath` and never writes browser history.
+  - Router `keepAlive: false` now disables `KeepAliveRoute()` caching.
+- The default CDN global grows by about 60 B gzip.
+
+### Fixed: router
+
+- Trailing slashes in route paths are kept under strict matching and dropped
+  under `trailingSlash: "ignore"`, nested routes included, and the server
+  resolver takes the same `trailingSlash` option (new `SSRRouteOptions` type),
+  so the server and the browser select the same route for every URL.
+
+- Nested child route paths join their parent with a single slash in the
+  browser router, matching the SSR router: `profile` and `/profile` under
+  `/settings` both match `/settings/profile`, and `/about` under `/` no longer
+  becomes `//about`.
+- Named nested routes resolve to their full path in `navigate({ name })`,
+  `RouterLink` and `buildURL()`.
+- `addRoute()` accepts the `{ path, lazy }` shorthand.
+- Memory routers: `back()`, `forward()` and `go(n)` move through the router's
+  own entries, with guards, and never touch `history`. In history and hash
+  modes they no longer throw when there is no global `history`.
+- `KeepAliveRoute()`: router option `keepAlive: false` disables caching (unless
+  the outlet's `include` names routes); new route option `keepAlive: false`
+  keeps a route out of the cache.
+- `scrollBehavior` receives the saved scroll position of the destination entry
+  on back/forward navigations, including between two entries with the same
+  URL (a duplicate route, which otherwise skips the navigation).
+- An explicit falsy `state` (`null`, `false`, `0`, `""`) passed to
+  `navigate()` is written to `history.state` as given, instead of being
+  replaced by `{}` (and tagged with the scroll key when `scrollBehavior` is
+  set).
+- `RouterLink` forwards `on` listeners and `onElement` to its anchor; a user
+  `click` listener runs first, and `preventDefault()` in it cancels the
+  navigation.
+- `renderRouteToString()`: the unused `options` argument is documented as such
+  and deprecated. `hydrateRouter()`'s documentation now says the initial
+  navigation, guards included, runs as usual.
+
+### Fixed: core, data and patterns
+
+- `strictEffect()`: calling the returned disposer before the next microtask
+  cancels the queued second run instead of leaking an undisposable effect.
+- `stream()`: a new `events` option receives named Server-Sent Events
+  (`event: <name>`); each updates `data()` and sets `event()` to its name, and
+  the listeners are removed on close, dispose and reconnect.
+- `asyncDerived()` computes during async server renders:
+  `renderToStringAsync()`, `renderToDocumentAsync()` and streaming wait for it
+  and render the resolved value or error.
+- `RenderProp` is reactive: `render` re-runs when the `data` getter changes and
+  the previous output is disposed.
+- `withDefaults()`, `defineComponent()` and `defineSlottedComponent()`: a prop
+  passed as `undefined` gets its default, as in `validateProps()`; `null` is
+  kept.
+- `FocusTrap` autofocuses whenever it becomes connected, even when inserted
+  later, and restores focus when it is removed from the page as well as when
+  disposed.
+- `enhance()`: `ctx.attr()` follows the tag-factory attribute rules (see the
+  upgrade notes); `ctx.show()`'s documentation now says it toggles `hidden`.
+- `urlState()`: a pushed entry no longer inherits the router's saved-scroll
+  identity (`__sibuRouterScrollKey`), so two entries never share one saved
+  position.
+- `optimistic()` / `optimisticList()`: documented that the returned promises
+  resolve even when the action fails, and how to observe a failure.
+
+### Fixed: SSR, devtools and tooling
+
+- `renderToReadableStream()` no longer drops the whole transferred state when
+  it exceeds `maxStateBytes`: like `renderToStringAsync()` and
+  `renderToDocumentAsync()`, it leaves out the largest entries first, keeps the
+  rest, and names the dropped entries in development.
+- `captureSignalGraph()` reports real `evalCount` values for deriveds and for
+  effects created after `initDevTools()` (effects now emit `effect:run`), so
+  `diffSignalGraphs().reevaluated` lists what re-ran between two captures.
+- `initDevTools({ maxSignals })` caps the number of tracked reactive nodes;
+  the oldest leaves the devtools inventory first. There is no cap by default.
+- `zustandAdapter().destroy()` no longer throws with Zustand v5 stores, which
+  have no `destroy()`: it removes its own subscription and calls
+  `store.destroy()` only when the store has one.
+- `sibuRouteSplitting({ chunkPrefix })` names route chunks under Vite: the
+  prefix goes into the `[name]` slot of
+  `build.rollupOptions.output.chunkFileNames` (for example
+  `assets/route-about-[hash].js`).
+- Corrected the `MockRoute.method` documentation: a route without `method`
+  matches every method (it never defaulted to GET).
+
+---
+
 ## [5.0.0] - 2026-12-01
 
 A size and scope release. The framework keeps reactivity, rendering, routing,
@@ -43,10 +157,10 @@ moved or removed export and its replacement.
 - **Script-tag pages:** `cdn.global.js` no longer contains `store`,
   `deepSignal`, `deepEqual`, `KeepAlive`, `strict` or `strictEffect`;
   `cdn.full.global.js` carries all of them.
-- `strict()` and `strictEffect()` decide dev mode once, at load, like every
-  other dev-only path. Setting `__SIBU_DEV__` after the library has loaded no
-  longer turns the double run on or off, and production builds contain no
-  double run.
+- `strict()` and `strictEffect()` compile out of production builds: with a
+  `__SIBU_DEV__` define (the bundler plugins, the CDN files) dev mode is fixed
+  at build time and production contains no double run. An unbundled load (no
+  define) still reads a global `__SIBU_DEV__` on each call.
 - Sizes: the default CDN global is about 5,490 B gzip (13%) smaller than in
   4.15.7 (36,105 B against 41,591 B), and a bundled app importing `signal`,
   `div` and `mount` is about 1,230 B gzip smaller.

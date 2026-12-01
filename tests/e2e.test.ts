@@ -68,6 +68,20 @@ describe("createHttpMock", () => {
     mock.restore();
   });
 
+  it("a route without method matches any method (it does not default to GET)", async () => {
+    const mock = createHttpMock([{ url: "/api/any", response: { body: "hit" } }]);
+    mock.install();
+    try {
+      for (const method of ["GET", "POST", "DELETE"]) {
+        const res = await fetch("/api/any", { method });
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe("hit");
+      }
+    } finally {
+      mock.restore();
+    }
+  });
+
   it("matches routes by method", async () => {
     const mock = createHttpMock([
       {

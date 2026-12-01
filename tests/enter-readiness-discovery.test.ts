@@ -38,6 +38,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// A deadline no test here waits for: these tests are about content keeping the
+// enter open, and 2000 ms could pass between the switch and the last gate on a
+// loaded machine (the full suite under a pre-push hook), closing the enter early.
+const OPEN = 10_000;
+
 const flush = async (turns = 6) => {
   for (let i = 0; i < turns; i++) await new Promise<void>((r) => setTimeout(r, 0));
 };
@@ -76,7 +81,7 @@ function nested(levels: number, transition: DirectiveTransition) {
 
 describe("class-based enter: dependencies revealed by committed content", () => {
   it("nested Suspense: the inner boundary keeps the enter open, and its content joins", async () => {
-    const { setOn, gates } = nested(2, { enterClass: "in", waitForContent: 2000 });
+    const { setOn, gates } = nested(2, { enterClass: "in", waitForContent: OPEN });
     await flush();
     setOn(true);
     end(q(".heading"));
@@ -95,7 +100,7 @@ describe("class-based enter: dependencies revealed by committed content", () => 
   });
 
   it("three levels", async () => {
-    const { setOn, gates } = nested(3, { enterClass: "in", waitForContent: 2000 });
+    const { setOn, gates } = nested(3, { enterClass: "in", waitForContent: OPEN });
     await flush();
     setOn(true);
     end(q(".heading"));
@@ -127,7 +132,7 @@ describe("class-based enter: dependencies revealed by committed content", () => 
               },
             }),
           ]),
-        { transition: { enterClass: "in", waitForContent: 2000 } },
+        { transition: { enterClass: "in", waitForContent: OPEN } },
       ),
     );
     await flush();
@@ -167,7 +172,7 @@ describe("class-based enter: dependencies revealed by committed content", () => 
     const [on, setOn] = signal(false);
     host.appendChild(
       when(on, () => Fragment([span({ class: "heading" }, "h"), Route()]), {
-        transition: { enterClass: "in", waitForContent: 2000 },
+        transition: { enterClass: "in", waitForContent: OPEN },
       }),
     );
     await flush();
@@ -220,7 +225,7 @@ describe("class-based enter: dependencies revealed by committed content", () => 
 
   it("cancellation: switching away while the inner boundary is pending leaves no class and no listener", async () => {
     const before = pendingCount();
-    const { setOn, gates } = nested(2, { enterClass: "in", waitForContent: 2000 });
+    const { setOn, gates } = nested(2, { enterClass: "in", waitForContent: OPEN });
     await flush();
     setOn(true);
     gates[0].resolve();
@@ -253,7 +258,7 @@ describe("class-based enter: dependencies revealed by committed content", () => 
 describe("custom enter: the same dependencies", () => {
   it("waits for the inner boundary the outer content revealed", async () => {
     const enter = vi.fn();
-    const { setOn, gates } = nested(2, { enter, waitForContent: 2000 });
+    const { setOn, gates } = nested(2, { enter, waitForContent: OPEN });
     await flush();
     setOn(true);
     gates[0].resolve();
@@ -285,7 +290,7 @@ describe("no compounded animation on content inside an element still entering", 
     const [on, setOn] = signal(false);
     host.appendChild(
       when(on, () => div({ class: "card" }, [Suspense({ nodes: () => content.promise })]), {
-        transition: { enterClass: "in", waitForContent: 2000 },
+        transition: { enterClass: "in", waitForContent: OPEN },
       }),
     );
     await flush();
@@ -306,7 +311,7 @@ describe("no compounded animation on content inside an element still entering", 
     const [on, setOn] = signal(false);
     host.appendChild(
       when(on, () => Fragment([span({ class: "heading" }, "h"), Suspense({ nodes: () => content.promise })]), {
-        transition: { enterClass: "in", waitForContent: 2000 },
+        transition: { enterClass: "in", waitForContent: OPEN },
       }),
     );
     await flush();
@@ -327,7 +332,7 @@ describe("no compounded animation on content inside an element still entering", 
           div({ class: "card" }, [
             when(inner, () => span({ class: "inner" }, "i"), { transition: { enterClass: "in" } }),
           ]),
-        { transition: { enterClass: "in", waitForContent: 2000 } },
+        { transition: { enterClass: "in", waitForContent: OPEN } },
       ),
     );
     await flush();

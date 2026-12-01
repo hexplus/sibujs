@@ -204,21 +204,28 @@ describe("streaming: unclaimed errors after the shell", () => {
   });
 
   it("still streams successful boundaries out of order, then the state", async () => {
+    // The data arrives only once the shell has been read: a fixed delay could
+    // elapse before the shell went out on a loaded machine, and the shell then
+    // carried the content instead of the fallback.
+    const data = deferred<string>();
     const App = () =>
       section([
         p("shell"),
         Suspense({
           nodes: () => {
-            const q = query("/api/ok", () => delay(10).then(() => "ok data"));
+            const q = query("/api/ok", () => data.promise);
             return div({ class: "ok" }, [span(() => q.data() ?? "")]);
           },
           fallback: () => p("loading ok"),
         }),
       ]);
-    const { chunks, error } = await readAll(renderToReadableStream(App));
+    const reader = renderToReadableStream(App).getReader();
+    const shell = (await reader.read()).value ?? "";
+    expect(shell).toContain("loading ok");
+    data.resolve("ok data");
+    const { chunks, error } = await drain(reader);
     expect(error).toBeNull();
-    const all = chunks.join("");
-    expect(chunks[0]).toContain("loading ok");
+    const all = shell + chunks.join("");
     expect(all).toContain("ok data");
     expect(all).toContain("window.__SIBU_TRANSFER__=");
     expect(all.trim().endsWith("</html>")).toBe(true);

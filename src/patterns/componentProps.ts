@@ -29,6 +29,19 @@ export type ComponentProps<T> = T extends (props: infer P) => Node ? P : never;
  */
 type WithNodes<Props> = Props & { nodes?: Node | Node[] };
 
+/**
+ * Merge `props` over `defaults`, treating an explicitly passed `undefined` as
+ * missing (like `validateProps`). A plain spread let `{ x: undefined }`
+ * override the default. `null` is a real value and is kept.
+ */
+function mergeDefaults(defaults: object, props: object | undefined): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...defaults, ...props };
+  for (const key of Object.keys(defaults)) {
+    if (merged[key] === undefined) merged[key] = (defaults as Record<string, unknown>)[key];
+  }
+  return merged;
+}
+
 // ============================================================================
 // defineComponent
 // ============================================================================
@@ -37,7 +50,8 @@ type WithNodes<Props> = Props & { nodes?: Node | Node[] };
  * Define a typed component with props inference, defaults, and a setup function.
  *
  * The `setup` function receives merged props (defaults + provided) and
- * returns the component's root. TypeScript infers the full props type from the
+ * returns the component's root. A prop passed as `undefined` counts as
+ * missing and gets its default; `null` is kept. TypeScript infers the full props type from the
  * generic. `R` is the root type; it defaults to `HTMLElement` (every HTML tag
  * factory's result fits) — pass it explicitly for an SVG root
  * (`defineComponent<Props, SVGSVGElement>`).
@@ -67,7 +81,7 @@ export function defineComponent<Props extends object, R extends Node = HTMLEleme
   const { defaults, setup } = config;
 
   return (props: Props): R => {
-    const merged = defaults ? ({ ...defaults, ...props } as Props) : props;
+    const merged = defaults ? (mergeDefaults(defaults, props) as Props) : props;
 
     return setup(merged);
   };
@@ -82,7 +96,8 @@ export function defineComponent<Props extends object, R extends Node = HTMLEleme
  *
  * Nodes are passed as a special `nodes` prop alongside the component's
  * own props. This enables composition patterns where a parent component
- * wraps arbitrary child content.
+ * wraps arbitrary child content. Defaults merge as in `defineComponent`: a
+ * prop passed as `undefined` gets its default.
  *
  * @param config Component configuration with optional defaults and a setup function
  * @returns A component function that accepts props (including nodes) and returns the root
@@ -111,7 +126,7 @@ export function defineSlottedComponent<Props extends object, R extends Node = HT
   const { defaults, setup } = config;
 
   return (props: WithNodes<Props>): R => {
-    const merged = defaults ? ({ ...defaults, ...props } as WithNodes<Props>) : props;
+    const merged = defaults ? (mergeDefaults(defaults, props) as WithNodes<Props>) : props;
 
     return setup(merged);
   };

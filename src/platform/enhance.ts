@@ -147,11 +147,23 @@ export interface EnhanceContext {
   ): void;
   /** Reactively drive `textContent` of an existing node. */
   text(target: string | Element | null, value: () => unknown): void;
-  /** Reactively drive an attribute; a `null`/`false`/`undefined` value removes it. */
+  /**
+   * Reactively drive an attribute, with the same rules as the tag factories:
+   * `null`/`undefined`/`false` remove it and `true` sets it present (empty),
+   * except on `aria-*`, where booleans are written as `"true"`/`"false"`. Any
+   * other value is stringified and passes the attribute security policy.
+   */
   attr(target: string | Element | null, name: string, value: () => unknown): void;
   /** Reactively toggle a class on a node. */
   classed(target: string | Element | null, name: string, on: () => boolean): void;
-  /** Reactively toggle visibility (sets `display:none` when `false`). */
+  /**
+   * Reactively toggle visibility through the element's `hidden` property
+   * (`hidden` when `false`, removed when `true`), so it also reveals an element
+   * the server rendered with `hidden`. The original `hidden` state is restored
+   * when the binding is disposed. A stylesheet rule that sets `display` on the
+   * element overrides `hidden`; such elements need their own CSS rule for
+   * `[hidden]`.
+   */
   show(target: string | Element | null, when: () => boolean): void;
   /** Two-way bind a form control to a `[get, set]` signal tuple. */
   model<T>(target: string | Element, state: readonly [() => T, (value: T) => void], options?: { event?: string }): void;
@@ -474,13 +486,13 @@ export function enhance(target: Element | string, setup: EnhanceSetup): () => vo
       bind("attr", t, (el) => {
         teardowns.push(
           bindNode(el, () => {
-            const v = value();
-            // null/undefined removes the attribute; everything else (including
-            // booleans) is serialized literally — so `aria-expanded` reads
-            // "true"/"false" instead of being dropped. For boolean HTML
-            // attributes (disabled, hidden…), return `cond || null` to get
-            // presence/absence.
-            const next = v == null ? null : String(v);
+            // The raw value goes to the shared writer, which applies the same
+            // rules as the tag factories: `null`/`undefined`/`false` remove the
+            // attribute, `true` writes it empty (present), and `aria-*` keeps the
+            // "true"/"false" tokens because ARIA absence and `false` differ.
+            // Stringifying here first wrote `false` as the text "false", so a
+            // boolean HTML attribute (`disabled`, `hidden`) stayed present.
+            const next = value();
 
             // Committed through the shared attribute primitive, like every
             // other attribute writer. `attr()`'s VALUE is a runtime getter —

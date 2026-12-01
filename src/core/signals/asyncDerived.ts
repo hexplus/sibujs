@@ -1,4 +1,5 @@
 import { batch } from "../../reactivity/batch";
+import { trackPending } from "../ssr-context";
 import { effect } from "./effect";
 import { signal } from "./signal";
 
@@ -70,6 +71,16 @@ export interface AsyncDerivedContext {
  * not attached to an enclosing scope automatically — dispose it from the
  * owning component's cleanup.
  *
+ * ## Server rendering
+ *
+ * The derivation also runs during a server render. Under
+ * `renderToStringAsync()` / `renderToDocumentAsync()` (and the streaming
+ * renderer) each run is registered with the request, so the render waits for
+ * it and serializes the resolved `value` (or the `error` state). The result is
+ * not transferred to the browser: the client starts from `initial` and computes
+ * again. For data the browser should reuse, use `query()` or `resource()` with
+ * a key. A synchronous `renderToString()` does not wait, so it shows `initial`.
+ *
  * Unlike `query()` or `resource()`, `asyncDerived` has no caching or retry
  * logic — it's a minimal async-reactivity primitive suited for ad-hoc
  * derivations (parsing, formatting, validation against a server).
@@ -118,7 +129,7 @@ export function asyncDerived<T>(
     }
   };
 
-  const stopEffect = effect(() => {
+  const run = (): void => {
     tick(); // track so `refresh()` re-runs
     if (disposed) return;
 
@@ -150,25 +161,37 @@ export function asyncDerived<T>(
       return;
     }
 
-    promise.then(
-      (result) => {
-        if (stale()) return;
-        controller = null;
-        batch(() => {
-          setValue(result);
-          setLoading(false);
-        });
-      },
-      (err) => {
-        if (stale()) return;
-        controller = null;
-        batch(() => {
-          setError(err);
-          setLoading(false);
-        });
-      },
+    // The settlement chain, not the factory's promise, is what a server render
+    // waits for, so the state is committed before it serializes. It never
+    // rejects. Outside a request scope `trackPending` is a no-op.
+    trackPending(
+      Promise.resolve(promise).then(
+        (result) => {
+          if (stale()) return;
+          controller = null;
+          batch(() => {
+            setValue(result);
+            setLoading(false);
+          });
+        },
+        (err) => {
+          if (stale()) return;
+          controller = null;
+          batch(() => {
+            setError(err);
+            setLoading(false);
+          });
+        },
+      ),
+      "asyncDerived",
+      false,
     );
-  });
+  };
+
+  // `server: true`: a plain effect is a no-op under SSR, which left `value` at
+  // `initial` in every server render. Each run's settlement is registered with
+  // the request (`trackPending`) so an async server render waits for it.
+  const stopEffect = effect(run, { server: true });
 
   return {
     value,

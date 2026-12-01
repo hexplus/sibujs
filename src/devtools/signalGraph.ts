@@ -58,7 +58,12 @@ export interface SignalNodeSnapshot {
   subscribers: string[];
   /** Ids of nodes this one reads from. */
   dependencies: string[];
-  /** Number of times the node has been re-evaluated since creation. */
+  /**
+   * Number of times the node has been re-evaluated since DevTools registered it
+   * (its first run excluded). The default hook counts a derived's
+   * recomputations and the `effect:run` events of an effect; a plain signal
+   * stays at 0.
+   */
   evalCount: number;
 }
 
@@ -77,8 +82,11 @@ export interface SignalGraphSnapshot {
  * not run, so no hook / node registry exists).
  *
  * Coverage note: the default devtools hook reports the live node **inventory**
- * (id / name / kind / current value) — useful for inspecting state and for
- * leak-detection (how many signals/effects are alive). It does not yet report
+ * (id / name / kind / current value / `evalCount`), useful for inspecting
+ * state, for leak-detection (how many signals/effects are alive) and, through
+ * {@link diffSignalGraphs}, for asserting which deriveds recomputed between two
+ * captures. `initDevTools({ maxSignals })` bounds the inventory (the oldest
+ * nodes leave it first). It does not yet report
  * the dependency **edges**: the lightweight registry tracks only a subscriber
  * *count*, not subscriber/dependency identities, so `subscribers`/`dependencies`
  * are empty and `edgeCount` is 0 unless a richer hook supplies them. Wiring real

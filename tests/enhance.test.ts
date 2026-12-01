@@ -80,6 +80,27 @@ describe("enhance() — attach to existing DOM (the moat)", () => {
     expect(msg.hidden).toBe(false); // revealed (style.display alone couldn't do this)
   });
 
+  it('attr(): false removes the attribute like the tag factories (aria-* keeps "false")', () => {
+    const root = serverRender(`<div><button data-ref="b" data-open="yes" disabled>x</button></div>`);
+    const b = root.querySelector('[data-ref="b"]') as HTMLButtonElement;
+    const [on, setOn] = signal(false);
+
+    enhance(root, (ctx) => {
+      ctx.attr("@b", "data-open", () => on());
+      ctx.attr("@b", "disabled", () => on());
+      ctx.attr("@b", "aria-pressed", () => on());
+    });
+
+    expect(b.hasAttribute("data-open")).toBe(false);
+    expect(b.hasAttribute("disabled")).toBe(false);
+    expect(b.getAttribute("aria-pressed")).toBe("false");
+
+    setOn(true);
+    expect(b.getAttribute("data-open")).toBe("");
+    expect(b.hasAttribute("disabled")).toBe(true);
+    expect(b.getAttribute("aria-pressed")).toBe("true");
+  });
+
   it("two-way binds a control with model()", () => {
     const root = serverRender(`<form><input data-ref="name" value="seed" /></form>`);
     const input = root.querySelector('[data-ref="name"]') as HTMLInputElement;
