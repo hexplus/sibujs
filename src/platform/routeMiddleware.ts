@@ -43,15 +43,34 @@ export function composeMiddleware(
       // A repeated call is kept too, so its "called multiple times" rejection
       // fails the chain even when the middleware ignores it.
       const calls: Promise<void>[] = [];
-      await fns[i](context, () => {
-        const pending = dispatch(i + 1);
-        // Awaited below; this only keeps a rejection that lands before the
-        // middleware returns from being reported as unhandled.
-        pending.catch(() => {});
-        calls.push(pending);
-        return pending;
-      });
-      for (const pending of calls) await pending;
+      let own: { error: unknown } | undefined;
+      try {
+        await fns[i](context, () => {
+          const pending = dispatch(i + 1);
+          // Awaited below; this only keeps a rejection that lands before the
+          // middleware returns from being reported as unhandled.
+          pending.catch(() => {});
+          calls.push(pending);
+          return pending;
+        });
+      } catch (error) {
+        own = { error };
+      }
+      // Downstream work this middleware started is waited for even when the
+      // middleware itself failed: rejecting at once let that work keep running,
+      // and mutating state, after the chain had already failed.
+      const downstream: unknown[] = [];
+      for (let k = 0; k < calls.length; k++) {
+        try {
+          await calls[k];
+        } catch (error) {
+          downstream.push(error);
+        }
+      }
+      // The middleware's own failure wins; it is what this level reports (and
+      // usually the downstream error itself, rethrown after awaiting next()).
+      if (own) throw own.error;
+      if (downstream.length > 0) throw downstream[0];
     };
 
     await dispatch(0);

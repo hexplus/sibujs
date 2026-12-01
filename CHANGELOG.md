@@ -94,8 +94,11 @@ middleware that called `next()` without awaiting it let the composed promise
 (and the navigation behind it) settle while later middleware was still
 running, and their failures were lost. The composer now owns the promise each
 `next()` returns: it settles after the downstream chain settles and rejects
-with its failure. Calling `next()` twice rejects even when neither call is
-awaited.
+with its failure. That holds when the middleware itself throws or rejects
+after starting `next()`: the chain still waits for the downstream work, so it
+cannot change state after the navigation failed, then rejects with the
+middleware's own error. Calling `next()` twice rejects even when neither call
+is awaited.
 
 ### Fixed — `query().isStale()` turns true when `staleTime` passes
 
@@ -211,8 +214,10 @@ anything is written.
 serialized it and dropped it with its reactive bindings still subscribed, so a
 long-lived server retained subscriptions, detached DOM and request closures per
 render. The tree is now disposed once it is serialized, also when
-serialization throws. A node passed to `renderToString()` by its caller is not
-disposed.
+serialization throws. A factory that throws part-way returns no tree to
+dispose, so it runs as a render transaction: the bindings it created before
+throwing are rolled back, while bindings that existed before the render are
+kept. A node passed to `renderToString()` by its caller is not disposed.
 
 ### Fixed — `refetch()` called from an effect does not subscribe the effect
 

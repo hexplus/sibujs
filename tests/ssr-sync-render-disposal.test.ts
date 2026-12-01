@@ -1,8 +1,10 @@
 /**
  * The synchronous SSR helpers that build a tree from a factory dispose it once
  * it is serialized, so a long-lived server does not retain one set of
- * reactive subscriptions per render. A node the caller built and handed to
- * `renderToString` stays the caller's: it is not disposed.
+ * reactive subscriptions per render. A factory that throws part-way has its
+ * bindings rolled back, though it returned no tree to dispose. A node the
+ * caller built and handed to `renderToString` stays the caller's: it is not
+ * disposed.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { div } from "../src/core/rendering/html";
@@ -58,6 +60,45 @@ describe("synchronous SSR helpers dispose the trees they build", () => {
     });
     expect(html).toContain("<!--");
     expect(subscribers(label)).toBe(0);
+  });
+
+  describe("rolls back a factory that binds and then throws", () => {
+    /** Binds `label` on an element (and on a nested one), then throws. */
+    const failing = (label: () => string) => (): HTMLElement => {
+      div(
+        { class: () => label() },
+        div(() => label()),
+      );
+      throw new Error("factory failed");
+    };
+
+    it("renderToDocument", () => {
+      const [label] = signal("x");
+      const html = renderToDocument(failing(label));
+      expect(html).toContain("<!--");
+      expect(subscribers(label)).toBe(0);
+    });
+
+    it("renderRouteToString", () => {
+      const [label] = signal("x");
+      expect(() => renderRouteToString("/", [{ path: "/", component: failing(label) }])).toThrow("factory failed");
+      expect(subscribers(label)).toBe(0);
+    });
+
+    it("prerenderRoutes", () => {
+      const [label] = signal("x");
+      expect(() => prerenderRoutes([{ path: "/", component: failing(label) }])).toThrow("factory failed");
+      expect(subscribers(label)).toBe(0);
+    });
+
+    it("keeps bindings that existed before the render", () => {
+      const [label, setLabel] = signal("outer");
+      const outer = div(() => label());
+      renderToDocument(failing(label));
+      expect(subscribers(label)).toBe(1);
+      setLabel("still bound");
+      expect(outer.textContent).toBe("still bound");
+    });
   });
 
   it("leaves a caller-owned node passed to renderToString alone", () => {

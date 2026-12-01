@@ -28,7 +28,7 @@
 //    to block prototype-pollution lookups on the islands map.
 
 import { DEV } from "../core/dev";
-import { dispose, replaceChildrenSafely } from "../core/rendering/dispose";
+import { dispose, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { getSSRStore } from "../core/ssr-context";
 import { isCodeTextElement, isForbiddenMetaSnapshot, isRefusedAnimationAttribute } from "../utils/elementPolicy";
 import {
@@ -741,11 +741,14 @@ export function renderToString(element: HTMLElement | DocumentFragment | Node): 
  * drop it with its reactive bindings still subscribed, so a long-lived server
  * retained subscriptions, detached DOM and request-scoped closures per render.
  * The tree is disposed once, after serialization, whether or not that throws.
+ * A factory that throws part-way leaves no tree to dispose, so it runs as a
+ * render transaction: the bindings it registered before throwing are rolled
+ * back, then the error propagates.
  * A node handed in by the caller is never passed here: the caller owns it.
  * @internal
  */
 export function renderOwnedToString(build: () => Node): string {
-  const node = build();
+  const node = withDisposerRollback(build);
   try {
     return renderToString(node);
   } finally {

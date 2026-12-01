@@ -147,4 +147,62 @@ describe("routeMiddleware", () => {
 
     await expect(composed({ path: "/x", params: {} }, () => {})).rejects.toThrow("next() called multiple times");
   });
+
+  it("waits for downstream work a middleware started before it threw", async () => {
+    const order: string[] = [];
+    const composed = composeMiddleware(
+      (_ctx, next) => {
+        void next();
+        throw new Error("upstream failed");
+      },
+      async (_ctx, next) => {
+        await new Promise((r) => setTimeout(r, 10));
+        order.push("downstream");
+        await next();
+      },
+    );
+    const settled = composed({ path: "/x", params: {} }, () => {
+      order.push("final");
+    }).catch((err: Error) => {
+      order.push(`rejected: ${err.message}`);
+    });
+    await settled;
+    // The chain rejects only once the downstream work has finished, and with
+    // the middleware's own error.
+    expect(order).toEqual(["downstream", "final", "rejected: upstream failed"]);
+  });
+
+  it("waits for downstream work when an async middleware rejects, and reports its own error", async () => {
+    let downstreamDone = false;
+    const composed = composeMiddleware(
+      async (_ctx, next) => {
+        void next();
+        await Promise.resolve();
+        throw new Error("upstream rejected");
+      },
+      async () => {
+        await new Promise((r) => setTimeout(r, 10));
+        downstreamDone = true;
+        throw new Error("downstream failed too");
+      },
+    );
+    await expect(composed({ path: "/x", params: {} }, () => {})).rejects.toThrow("upstream rejected");
+    expect(downstreamDone).toBe(true);
+  });
+
+  it("reports the downstream error a middleware rethrows after awaiting next()", async () => {
+    const composed = composeMiddleware(
+      async (_ctx, next) => {
+        try {
+          await next();
+        } catch (err) {
+          throw new Error(`wrapped: ${(err as Error).message}`);
+        }
+      },
+      () => {
+        throw new Error("inner");
+      },
+    );
+    await expect(composed({ path: "/x", params: {} }, () => {})).rejects.toThrow("wrapped: inner");
+  });
 });
