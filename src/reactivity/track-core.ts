@@ -102,6 +102,18 @@ type SignalWithList = ReactiveSignal & {
   // notified and have run — so `propagateDirty` must not treat "already dirty"
   // as "dependents already enqueued" for it. Cleared when the walk passes it.
   _f?: boolean;
+  // Set on computeds by `derived()`, for `settleComputedInputs`: `_sub` is the
+  // computed's own subscriber (whose dep list is its inputs) and `_attempt`
+  // recomputes it once; `_e` is true while it recomputes, `_q` while an
+  // interrupted recompute waits in a trampoline (see derived.ts), `_x` once
+  // disposed, `_p` while a failure waits for its reader. Any of the four means
+  // "cannot be settled now".
+  _sub?: Subscriber;
+  _attempt?: (inputsSettled?: boolean) => void;
+  _e?: boolean;
+  _q?: boolean;
+  _x?: boolean;
+  _p?: boolean;
 };
 
 // ---------- Node pool -----------------------------------------------------
@@ -285,6 +297,9 @@ type SubWithList = Subscriber & {
   // suppress the run, and walking its dep list is pure overhead on the hottest
   // path in the engine. Only a dirty computed can turn out to be unchanged.
   _hasComputedDep?: boolean;
+  // On a computed's subscriber (whose state object is `_sig`): true while
+  // `settleComputedInputs` has it on its walk stack.
+  _w?: boolean;
   // Cached disposer returned by track() — allocated once on first track(),
   // reused for the life of the subscriber. Avoids per-invocation closure
   // allocation in hot paths (Wide Graph sink: 10k+ calls, Memory benchmark:
@@ -390,6 +405,127 @@ function depsChanged(sub: SubWithList): boolean {
   }
 
   return false;
+}
+
+// ---------- Settling a computed's inputs before it recomputes ------------
+//
+// Reading a dirty computed recomputes it, and its getter reads its inputs: a
+// dirty input recomputes in turn, inside that call. Left alone, a fully
+// invalidated chain of N computeds is therefore N nested recomputations, one
+// group of JS frames per link, and a deep enough chain overflows the stack.
+//
+// This walk runs just before a computed recomputes and settles its dirty
+// computed inputs first, deepest first, with an explicit stack instead of
+// recursion. By the time the getter runs, the inputs it read last time are
+// clean and each read returns at once.
+//
+// It settles exactly what the getter itself would have: inputs in the order
+// they were recorded, stopping at the first one whose value changed (the rule
+// `depsChanged` applies for effects). Up to that point every input has the
+// value the last run saw, so a getter that depends only on its tracked inputs
+// reads the same inputs in the same order and reaches the same next one; past
+// it the getter may branch elsewhere, so whatever comes after is left to the
+// getter to read, or not. A computed that cannot be settled here (in the middle
+// of a recompute, interrupted, disposed, holding a failure, or from a runtime
+// copy without this protocol) also stops the scan: the getter reads it and
+// decides.
+//
+// Inputs the getter reaches for the first time (a branch it did not take last
+// run) are not on any list yet; derived.ts bounds the recursion those reads
+// can cause with a trampoline.
+//
+// A settled input is recomputed through `_attempt(true)`: its own inputs are
+// already settled, so it skips its own walk, and the trampoline entry is not
+// needed because the walk only runs inside a recompute that already has one.
+// ---------------------------------------------------------------------------
+
+/** Whether a dirty computed can be recomputed by the walk right now. */
+function settleable(sig: SignalWithList, s: SubWithList | undefined): s is SubWithList {
+  return (
+    s !== undefined &&
+    s._w !== true &&
+    sig._attempt !== undefined &&
+    sig._e !== true &&
+    sig._q !== true &&
+    sig._x !== true &&
+    sig._p !== true
+  );
+}
+
+const walkSubs: SubWithList[] = [];
+const walkCursor: (SubNode | null)[] = [];
+// Where `scan` stopped when it returned an input to descend into.
+let scanStop: SubNode | null = null;
+
+/**
+ * Scan inputs from `node` in record order. A dirty input whose own inputs are
+ * plain signals is recomputed in place; the scan ends at the first input whose
+ * value changed or that cannot be settled. Returns the first dirty input with
+ * computed inputs of its own (its edge left in `scanStop`), or null.
+ */
+function scan(node: SubNode | null): SubWithList | null {
+  for (; node !== null; node = node.subNext) {
+    const sig = node.sig as SignalWithList | null;
+    if (sig === null) break;
+    if (sig._d === true) {
+      const s = sig._sub as SubWithList | undefined;
+      if (!settleable(sig, s)) break;
+      if (s._hasComputedDep === true) {
+        scanStop = node;
+        return s;
+      }
+      (sig._attempt as (settled: boolean) => void)(true);
+    }
+    if (node.depVersion !== sig.__v) break;
+  }
+  return null;
+}
+
+/**
+ * Settle the dirty computed inputs of the computed whose subscriber is
+ * `subscriber`, without recursion. The computed itself is left dirty. @internal
+ */
+export function settleComputedInputs(subscriber: Subscriber): void {
+  const root = subscriber as SubWithList;
+  // Inputs that are all plain signals are never dirty: nothing to settle.
+  if (root._hasComputedDep !== true) return;
+  // No frames until an input needs a walk of its own (the common case never
+  // does: shallow graphs settle in this first scan).
+  const child = scan(root.depsHead ?? null);
+  if (child === null) return;
+  // Re-entrant: a computed recomputed below can start another walk for an
+  // input its getter reaches for the first time, on top of these frames.
+  const base = walkSubs.length;
+  root._w = true;
+  walkSubs.push(root);
+  walkCursor.push(scanStop);
+  try {
+    let next: SubWithList | null = child;
+    for (;;) {
+      if (next !== null) {
+        // Descend; the parent resumes at the same edge once `next` has
+        // settled, to compare its new version.
+        walkCursor[walkSubs.length - 1] = scanStop;
+        next._w = true;
+        walkSubs.push(next);
+        walkCursor.push(next.depsHead ?? null);
+      } else {
+        const done = walkSubs.pop() as SubWithList;
+        walkCursor.pop();
+        done._w = false;
+        if (walkSubs.length === base) return;
+        // An input whose own inputs are now settled: recompute it. (The root
+        // is recomputed by its caller, so it never gets here.)
+        const sig = done._sig as SignalWithList | undefined;
+        if (sig?._d === true) (sig._attempt as (settled: boolean) => void)(true);
+      }
+      next = scan(walkCursor[walkSubs.length - 1]);
+    }
+  } finally {
+    for (let i = walkSubs.length - 1; i >= base; i--) walkSubs[i]._w = false;
+    walkSubs.length = base;
+    walkCursor.length = base;
+  }
 }
 
 // ---------- Tracking suspension -------------------------------------------

@@ -1,8 +1,143 @@
 import type { ReactiveSignal } from "../../reactivity/signal";
-import { cleanup, isTrackingSuspended, recordDependency, retrack, track } from "../../reactivity/track";
+import {
+  cleanup,
+  isTrackingSuspended,
+  recordDependency,
+  retrack,
+  settleComputedInputs,
+  track,
+} from "../../reactivity/track";
+import { globalSingleton } from "../../utils/globalSingleton";
 import { devAssert } from "../dev";
 import { emitDevtools } from "../devtoolsHook";
 import type { Accessor } from "./signal";
+
+// ---------- Bounded recursion: the evaluation trampoline --------------------
+//
+// Before a computed recomputes, `settleComputedInputs` settles the inputs it
+// read last time without recursion (see track-core.ts). What that walk cannot
+// see is an input the getter reaches for the first time: a branch it did not
+// take on its previous run. Reading such an input while it is dirty recomputes
+// it inside the getter, and a chain whose every link switches branch at once
+// nests one recomputation per link.
+//
+// So recomputations count their nesting. Below MAX_EVAL_DEPTH nothing changes.
+// A read of a dirty computed at that depth does not recompute it: it records
+// the computed as the target and throws the private `token`. Every recompute
+// on the way out leaves its computed dirty and rethrows, up to the OUTERMOST
+// validation (depth 0), which runs a trampoline: it recomputes the target
+// (again starting at depth 0), then retries the computed that was interrupted,
+// which now finds the target clean. An interrupted getter therefore runs again,
+// but only in a chain nested deeper than MAX_EVAL_DEPTH; shallower graphs never
+// see a retry.
+//
+// A getter that catches the token (a `try`/`catch` around a read) would
+// return a value computed without the input it needed: a recompute that ends
+// while a target is pending discards its result and rethrows the token.
+//
+// Shared between runtime copies, so a token thrown by one copy's accessor is
+// recognized by another copy's validation.
+const evalState = globalSingleton(Symbol.for("sibujs.derivedEval.v1"), () => ({
+  depth: 0,
+  target: null as DerivedState | null,
+  token: Object.freeze({ sibujsDerivedSuspend: true }) as object,
+}));
+
+/**
+ * Nested recomputations allowed before a read defers to the trampoline. Each
+ * level costs a handful of JS frames (accessor, validation, retrack, getter),
+ * so 200 levels stay far below every engine's stack limit even when the
+ * outermost read itself happens deep in application code.
+ */
+const MAX_EVAL_DEPTH = 200;
+
+/** Fields of a computed's state object used across computeds. */
+interface DerivedState {
+  _d: boolean;
+  _e: boolean;
+  _q: boolean;
+  _x: boolean;
+  _p: boolean;
+  _attempt: (inputsSettled?: boolean) => void;
+}
+
+/**
+ * Recompute `first` from depth 0, settling whatever its getter (or the getters
+ * it nests) defers. Throws only an error the trampoline itself raises.
+ */
+function settleRoot(first: DerivedState): void {
+  try {
+    first._attempt();
+    return;
+  } catch (err) {
+    if (err !== evalState.token) throw err;
+  }
+  // A computed on this stack is waiting for the one above it. `_q` marks it, so
+  // that reading it again before it settles reports a circular dependency, as
+  // reading a computed in the middle of its own recomputation does.
+  const stack: DerivedState[] = [first];
+  first._q = true;
+  let steps = 0;
+  try {
+    for (;;) {
+      const target = evalState.target;
+      evalState.target = null;
+      if (target !== null) {
+        target._q = true;
+        stack.push(target);
+      }
+      // Pop what is settled (or can no longer be: disposed, failed) and retry
+      // the newest computed still dirty.
+      let top = stack[stack.length - 1];
+      while (!(top._d && !top._x && !top._p)) {
+        top._q = false;
+        stack.pop();
+        if (stack.length === 0) return;
+        top = stack[stack.length - 1];
+      }
+      // Each retry either settles `top` or defers to a computed it needs, so
+      // the stack makes progress; a getter that keeps re-dirtying its own
+      // inputs does not, and is stopped here instead of looping forever.
+      if (++steps > 10_000_000) {
+        throw new Error("[SibuJS] derived evaluation did not settle: a getter keeps invalidating its own inputs.");
+      }
+      top._q = false;
+      try {
+        top._attempt();
+      } catch (err) {
+        if (err !== evalState.token) throw err;
+        top._q = true;
+      }
+    }
+  } finally {
+    for (const s of stack) s._q = false;
+    evalState.target = null;
+  }
+}
+
+/**
+ * Settle a dirty computed: `this` is its state object. Shared by every
+ * computed and called as a method (`cs._validate()`), including by the
+ * scheduler, which holds the state object rather than the accessor (see
+ * `depsChanged` in track-core).
+ *
+ * The outermost validation (no recomputation in progress) owns the trampoline;
+ * a nested one is a plain attempt, whose token travels up to it.
+ */
+function validateDerived(this: DerivedState): void {
+  // A disposed computed must not recompute: `retrack` would re-link the very
+  // source edges `dispose()` released. A failure still waiting for its reader
+  // must not be overwritten by a retry that nobody has asked for yet.
+  if (!this._d || this._x || this._p) return;
+  if (evalState.depth === 0) settleRoot(this);
+  else this._attempt();
+}
+
+/** A dirty read too deep for another nested recomputation: defer it to the trampoline. */
+function defer(cs: DerivedState): never {
+  evalState.target = cs;
+  throw evalState.token;
+}
 
 /**
  * derived creates a derived reactive signal whose value updates when dependencies change.
@@ -33,13 +168,22 @@ import type { Accessor } from "./signal";
  * propagation, with recomputation still fully lazy: `_validate` only ever runs
  * when an effect is genuinely about to observe the value.
  *
- * DISPOSAL — a derived subscribes to its sources when it is created, and those
- * edges live as long as the sources do. A derived created per mount (one per
- * virtualized row, say) must be released when its owner goes away:
- * `flag.dispose()`, or `onCleanup(flag.dispose, rowNode)` to tie it to a node.
- * A disposed accessor is inert: it keeps returning the last value it settled,
- * never recomputes, never re-subscribes, and never wakes downstream readers.
- * Disposal is idempotent.
+ * OWNERSHIP IS EXPLICIT: a derived subscribes to its sources when it is
+ * created and stays subscribed until `dispose()` is called. Nothing disposes
+ * it for you: not the component that created it, not the row or branch it was
+ * created in, not removing or disposing its nodes. A derived created for
+ * something short-lived (one per row, per branch, per component instance) must
+ * be tied to that lifetime when it is created, with
+ * `onCleanup(flag.dispose, rowNode)` or `lifecycleScope().register(...)`;
+ * otherwise its sources keep it, and everything its getter closes over, alive.
+ * An app-wide derived needs no owner. A disposed accessor is inert: it keeps
+ * returning the last value it settled, never recomputes, never re-subscribes,
+ * and never wakes downstream readers. Disposal is idempotent.
+ *
+ * DEPTH: reading the end of a fully invalidated chain does not recurse once per
+ * link, so chain depth is bounded by memory, not by the JS stack. See
+ * `settleComputedInputs` in reactivity/track-core.ts and the trampoline at the
+ * top of this file.
  *
  * ERRORS — a recomputation that throws is thrown to the next reader, in that
  * reader's context: a binding reports it with its node (so the nearest
@@ -64,36 +208,55 @@ export function derived<T>(
   devAssert(typeof getter === "function", "derived: argument must be a getter function.");
   const debugName = options?.name;
   const equals = options?.equals;
-  const cs: any = {};
-  cs._d = false;
-  // Becomes true once the getter has produced at least one value. Used to gate
-  // the custom-`equals` short-circuit: comparing against `_v !== undefined`
-  // wrongly disabled `equals` whenever the previous value was a legitimate
-  // `undefined`, causing spurious version bumps / downstream notifications.
-  cs._init = false;
-  // A live recompute threw; see `_f` in track-core's SignalWithList.
-  cs._f = false;
-  cs._g = getter;
-  // __v: monotonic version counter, bumped only when re-evaluation produces
-  // a value different from the previous (Object.is comparison). Kept on the
-  // computed so future read-side short-circuit work can compare against it.
-  cs.__v = 0;
+  // Every field is declared in this one literal, so all computeds share one
+  // object shape from the start instead of growing it field by field (which
+  // made creation measurably slower). The reactive core adds nothing later.
+  const cs: any = {
+    _v: undefined,
+    _d: false,
+    // Becomes true once the getter has produced at least one value. Used to
+    // gate the custom-`equals` short-circuit: comparing against
+    // `_v !== undefined` wrongly disabled `equals` whenever the previous value
+    // was a legitimate `undefined`, causing spurious version bumps and
+    // downstream notifications.
+    _init: false,
+    // A live recompute threw; see `_f` in track-core's SignalWithList.
+    _f: false,
+    _g: getter,
+    // Monotonic version counter, bumped only when re-evaluation produces a
+    // value different from the previous (Object.is comparison).
+    __v: 0,
+    // Read from outside by the input walk (track-core) and the trampoline:
+    // `_e` while the getter runs, `_q` while an interrupted recompute waits on
+    // the trampoline's stack, `_x` once disposed (inert), `_p` while a failure
+    // waits for its reader.
+    _e: false,
+    _q: false,
+    _x: false,
+    _p: false,
+    _sub: undefined,
+    _attempt: undefined,
+    _validate: validateDerived,
+    __name: undefined,
+    // Owned by the reactive core (see SignalWithList in track-core).
+    subsHead: null,
+    subsTail: null,
+    __sc: 0,
+    __activeNode: null,
+  };
 
-  // Declared before `markDirty` and the initial track so every closure below
-  // sees the binding (no temporal-dead-zone reads).
-  let evaluating = false;
-  let disposed = false;
   // The exception from the last failed recomputation, kept until one reader
-  // takes it. See `validate` for why it cannot be thrown on the spot.
+  // takes it. See `attempt` for why it cannot be thrown on the spot.
   let pendingError: { error: unknown } | undefined;
 
   const markDirty = (): void => {
     // Inert once disposed: nothing may make a released computed dirty again.
-    if (cs._d || disposed) return;
+    if (cs._d || cs._x) return;
     cs._d = true;
   };
   (markDirty as any)._c = 1;
   (markDirty as any)._sig = cs;
+  cs._sub = markDirty;
 
   // Recompute body, allocated ONCE per derived (not per recompute). Hoisting it
   // out of the getter avoids a closure allocation on every propagation — the
@@ -102,15 +265,16 @@ export function derived<T>(
   // getter succeeds, so a throwing getter simply leaves the computed dirty (it
   // will retry) without any extra `threw` bookkeeping.
   //
-  // NOTE on stack depth: dirty MARKING is iterative (see propagateDirty in
-  // track.ts), but VALUE recomputation is pull-based and therefore recursive in
-  // chain depth — reading a dirty computed whose upstream is also dirty calls
-  // `getter()` → upstream `computedGetter()` → `retrack(recompute)` → … one JS
-  // frame per level. Practically this only matters for derived-of-derived
-  // chains thousands of levels deep that are fully invalidated and then read;
-  // such depths are unusual (the engine's own stack limit is the bound).
+  // Stack depth: dirty MARKING is iterative (see propagateDirty in track.ts),
+  // and so is settling the inputs a recompute read last time (see
+  // settleComputedInputs in track-core.ts). Inputs a getter reaches for the
+  // first time can still nest recomputations; the trampoline above bounds that
+  // nesting at MAX_EVAL_DEPTH.
   const recompute = (): void => {
     const next = getter();
+    // A deeper read deferred to the trampoline and this getter caught the
+    // token: `next` was computed without the input it needed.
+    if (evalState.target !== null) throw evalState.token;
     cs._v = equals && cs._init ? (equals(cs._v, next) ? cs._v : next) : next;
     cs._d = false;
     cs._init = true;
@@ -122,12 +286,14 @@ export function derived<T>(
   // through it this whole computed — alive for as long as they live.
   try {
     track(() => {
-      cs._v = getter();
+      const first = getter();
+      if (evalState.target !== null) throw evalState.token;
+      cs._v = first;
       cs._d = false;
       cs._init = true;
     }, markDirty);
   } catch (err) {
-    disposed = true;
+    cs._x = true;
     cleanup(markDirty);
     throw err;
   }
@@ -135,25 +301,32 @@ export function derived<T>(
   // DevTools: emit computed:create
   const hook = (globalThis as any).__SIBU_DEVTOOLS_GLOBAL_HOOK__;
 
-  // Settle a dirty computed: recompute, then bump `__v` ONLY if the result
-  // differs from the previous value. `recompute` already applies the custom
-  // comparator by keeping the OLD reference when `equals` says they match, so
-  // the `Object.is` here covers both the default and custom-`equals` cases.
+  // One recomputation of a dirty computed: settle its inputs, recompute, then
+  // bump `__v` ONLY if the result differs from the previous value. `recompute`
+  // already applies the custom comparator by keeping the OLD reference when
+  // `equals` says they match, so the `Object.is` here covers both the default
+  // and custom-`equals` cases.
   //
-  // Published on the state object because the scheduler needs to settle a
-  // computed's value before deciding whether dependents must run — it holds a
-  // reference to `cs`, not to this getter. See `depsChanged` in track-core.
-  const validate = (): void => {
-    // A disposed computed must not recompute: `retrack` would re-link the very
-    // source edges `dispose()` released. A failure still waiting for its reader
-    // must not be overwritten by a retry that nobody has asked for yet.
-    if (!cs._d || disposed || pendingError !== undefined) return;
+  // Throws only the trampoline's token, leaving the computed dirty for the
+  // retry; every other failure is kept for the next reader.
+  const attempt = (inputsSettled?: boolean): void => {
+    // Before this getter runs (and before `_e` is set, so the walk may settle
+    // anything but this computed), recompute the dirty inputs it read last time
+    // without recursion. The walk itself passes `true`: it has just done that.
+    // (Skipped without a call when every input is a plain signal, the common
+    // leaf case: nothing there can be dirty.)
+    if (inputsSettled !== true && (markDirty as { _hasComputedDep?: boolean })._hasComputedDep === true) {
+      settleComputedInputs(markDirty);
+    }
     const oldValue = cs._v;
-    evaluating = true;
+    cs._e = true;
+    evalState.depth++;
     try {
       retrack(recompute, markDirty);
       if (!Object.is(oldValue, cs._v)) cs.__v++;
     } catch (err) {
+      // Interrupted, not failed: the outermost validation retries it.
+      if (err === evalState.token) throw err;
       // The failure is kept for the NEXT reader, which takes it exactly once,
       // instead of being thrown from here.
       //
@@ -177,26 +350,28 @@ export function derived<T>(
       // recomputes on the read after the one that takes the error; a disposed
       // one is marked dirty only so readers check for the pending error.
       pendingError = { error: err };
+      cs._p = true;
       cs.__v++;
-      if (disposed) cs._d = true;
+      if (cs._x) cs._d = true;
       else cs._f = true;
     } finally {
-      evaluating = false;
+      evalState.depth--;
+      cs._e = false;
       // The getter may have disposed this computed mid-run. `dispose()` already
       // released the edges that existed at that moment, but any source read
       // AFTER the call was linked by this very retrack — and its stale-dep pass
       // only prunes edges that were not re-read, so those survive it. Release
       // them now that the run is over, so a disposed computed holds no edges.
-      if (disposed) cleanup(markDirty);
+      if (cs._x) cleanup(markDirty);
     }
     // A getter that disposed this computed has already emitted
     // `computed:destroy`; an update after it would describe a node DevTools no
     // longer tracks.
-    if (hook && !disposed && !Object.is(oldValue, cs._v)) {
+    if (hook && !cs._x && !Object.is(oldValue, cs._v)) {
       emitDevtools(hook, "computed:update", { signal: cs, oldValue, newValue: cs._v });
     }
   };
-  cs._validate = validate;
+  cs._attempt = attempt;
 
   // Hand the pending failure to exactly one reader. A disposed computed is
   // clean again afterwards and keeps returning its frozen value; a live one
@@ -204,12 +379,13 @@ export function derived<T>(
   const throwPending = (): never => {
     const { error } = pendingError as { error: unknown };
     pendingError = undefined;
-    if (disposed) cs._d = false;
+    cs._p = false;
+    if (cs._x) cs._d = false;
     throw error;
   };
 
   function computedGetter(): T {
-    if (evaluating) {
+    if (cs._e || cs._q) {
       throw new Error(
         `[SibuJS] Circular dependency detected in derived${debugName ? ` "${debugName}"` : ""}. ` +
           "A derived signal cannot read itself (directly or through a chain).",
@@ -222,9 +398,10 @@ export function derived<T>(
     // update — and folding the check into the callee turned every one of those
     // reads into a function call that immediately returned. Inline, the clean
     // path is a single boolean load again.
-    if (isTrackingSuspended() || disposed) {
+    if (isTrackingSuspended() || cs._x) {
       if (cs._d) {
-        validate();
+        if (evalState.depth >= MAX_EVAL_DEPTH && !cs._x && !cs._p) defer(cs);
+        cs._validate();
         if (pendingError !== undefined) throwPending();
       }
       return cs._v;
@@ -235,7 +412,13 @@ export function derived<T>(
     // stamping a pre-recompute version would make the reader look permanently
     // stale and re-run it on every unrelated upstream write.
     if (cs._d) {
-      validate();
+      if (evalState.depth >= MAX_EVAL_DEPTH && !cs._p) {
+        // Record the edge first, as below: the interrupted reader is retried,
+        // but until then it must stay subscribed to this computed.
+        recordDependency(cs as ReactiveSignal);
+        defer(cs);
+      }
+      cs._validate();
       if (pendingError !== undefined) {
         // Record the edge BEFORE delivering the error. A reader that catches it
         // (a binding, `bindBoolAttr`) otherwise ends its run without having
@@ -257,12 +440,12 @@ export function derived<T>(
   (computedGetter as unknown as Record<string, unknown>).__signal = cs;
 
   (computedGetter as DerivedAccessor<T>).dispose = () => {
-    if (disposed) return;
-    disposed = true;
+    if (cs._x) return;
+    cs._x = true;
     // Clearing the dirty flag keeps the drain's stabilization check from
     // treating this computed as pending, and `cleanup` unlinks every source
     // edge so the sources stop retaining it. When called from inside this
-    // computed's own recomputation, `validate()` runs `cleanup` once more after
+    // computed's own recomputation, `attempt()` runs `cleanup` once more after
     // the run, for edges the rest of the getter records.
     //
     // A failure still waiting for its reader keeps the flag set: readers only

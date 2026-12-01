@@ -133,8 +133,11 @@ describe("island / enhancement entry points stay tree-shakeable", () => {
     // state in server HTML — the attribute writer mirrors `checked`,
     // `selected` and `value` into the markup under `isServer()`, which has to
     // live in the shared writer because the pre-renderer runs the client
-    // bundle — about 800 bytes more.)
-    expect(withEach.length).toBeLessThan(28 * 1024);
+    // bundle: about 800 bytes more; then to 29 KB for depth-unlimited derived
+    // evaluation: the reactive core settles a computed's dirty inputs with an
+    // explicit stack, and `derived()` bounds first-time reads with a
+    // trampoline, about 850 bytes more.)
+    expect(withEach.length).toBeLessThan(29 * 1024);
     expect(subsystemsIn(withEach)).toEqual([]);
   });
 
