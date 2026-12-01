@@ -235,6 +235,159 @@ export function resolveInsideOutDir(
 }
 
 /**
+ * Real path of `p`: the real path of its nearest existing ancestor plus the
+ * components below it that do not exist yet (`mkdir` creates those as plain
+ * directories, so no link can hide among them).
+ */
+async function canonicalPath(
+  fs: typeof import("node:fs/promises"),
+  path: typeof import("node:path"),
+  p: string,
+): Promise<string> {
+  const missing: string[] = [];
+  let existing = p;
+  for (;;) {
+    try {
+      return path.join(await fs.realpath(existing), ...missing.reverse());
+    } catch (err) {
+      const parent = path.dirname(existing);
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || parent === existing) throw err;
+      missing.push(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+/**
+ * Whether names under `dir` (a real, existing path) are compared without case.
+ * Probed by looking the directory up with its letters' case flipped: the same
+ * directory answering means the filesystem ignores case. A path without cased
+ * letters cannot be probed and counts as case-sensitive.
+ */
+async function ignoresCase(fs: typeof import("node:fs/promises"), dir: string): Promise<boolean> {
+  const flipped = dir.replace(/\p{L}/gu, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+  if (flipped === dir) return false;
+  try {
+    const [a, b] = await Promise.all([fs.stat(dir), fs.stat(flipped)]);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check that every planned destination is distinct, routes and generated
+ * files (the shell, `404.html`, `sitemap.xml`, …) alike, before anything is
+ * written. Two writers aimed at one file left whichever wrote last, so a
+ * route could be silently replaced by a generated file and the build still
+ * pass.
+ *
+ * Destinations are compared as the filesystem will see them: `a/../b.html`
+ * and `b.html` are one file, so are `alias/page.html` and `real/page.html`
+ * when `alias` is a link to `real` inside the output dir (`writeInsideOutDir`
+ * permits such links), and so are `About.html` and `about.html` when the
+ * output dir is on a case-insensitive filesystem.
+ * @internal
+ */
+export async function assertDistinctOutputs(
+  fs: typeof import("node:fs/promises"),
+  path: typeof import("node:path"),
+  outDir: string,
+  outputs: Array<{ file: string; owner: string }>,
+): Promise<void> {
+  // Lexical containment first, for every output, before touching the disk.
+  const targets = outputs.map(({ file }) => resolveInsideOutDir(path, outDir, file));
+  const foldCase = await ignoresCase(fs, await canonicalPath(fs, path, path.resolve(outDir)));
+  const seen = new Map<string, string>();
+  for (let i = 0; i < outputs.length; i++) {
+    const { file, owner } = outputs[i];
+    // Through the parent only: a link at the file itself is refused when it is
+    // written, so it can never redirect one output onto another.
+    const real = path.join(await canonicalPath(fs, path, path.dirname(targets[i])), path.basename(targets[i]));
+    const target = foldCase ? real.toLowerCase() : real;
+    const other = seen.get(target);
+    if (other !== undefined) {
+      throw new Error(
+        `[sibu prerender] ${other} and ${owner} would both be written to ${file}; ` +
+          "give the route its own `output` file.",
+      );
+    }
+    seen.set(target, owner);
+  }
+}
+
+/**
+ * Write `contents` to `file` inside `outDir`, refusing a destination that
+ * reaches outside it through a symbolic link.
+ *
+ * `resolveInsideOutDir` checks the path lexically, but the filesystem follows
+ * links: a symlinked directory inside the output dir, or a symlink at the
+ * target itself, would carry the write elsewhere. So the real path of the
+ * nearest existing ancestor is checked before directories are created, the
+ * real path of the parent after, and the file is opened without following a
+ * link at its last component where the platform supports it (O_NOFOLLOW) and
+ * refused when `lstat` finds one otherwise.
+ *
+ * This guards a build against links it did not create; it is not race-free
+ * against a process that swaps directories for links while the build runs.
+ * @internal
+ */
+export async function writeInsideOutDir(
+  fs: typeof import("node:fs/promises"),
+  path: typeof import("node:path"),
+  outDir: string,
+  file: string,
+  contents: string,
+): Promise<string> {
+  const target = resolveInsideOutDir(path, outDir, file);
+  const root = path.resolve(outDir);
+  await fs.mkdir(root, { recursive: true });
+  const realRoot = await fs.realpath(root);
+  const assertInside = (real: string): void => {
+    const rel = path.relative(realRoot, real);
+    if (rel === ".." || /^\.\.[\\/]/.test(rel) || path.isAbsolute(rel)) {
+      throw new Error(`[sibu prerender] refusing to write "${file}": a symbolic link leads outside ${root}`);
+    }
+  };
+  // The nearest ancestor that already exists: `mkdir` would follow it.
+  let existing = path.dirname(target);
+  for (;;) {
+    try {
+      assertInside(await fs.realpath(existing));
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT" || existing === root) throw err;
+      existing = path.dirname(existing);
+    }
+  }
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  assertInside(await fs.realpath(path.dirname(target)));
+  const { constants } = await import("node:fs");
+  const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+  if (noFollow === 0) {
+    const stat = await fs.lstat(target).catch(() => null);
+    if (stat?.isSymbolicLink()) {
+      throw new Error(`[sibu prerender] refusing to write "${file}": it is a symbolic link`);
+    }
+  }
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    handle = await fs.open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow, 0o666);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ELOOP") {
+      throw new Error(`[sibu prerender] refusing to write "${file}": it is a symbolic link`);
+    }
+    throw err;
+  }
+  try {
+    await handle.writeFile(contents, "utf8");
+  } finally {
+    await handle.close();
+  }
+  return target;
+}
+
+/**
  * Pre-render `options.routes` into `ctx.outDir`. Called by
  * `sibuVitePlugin({ prerender })` after the client build; callable directly
  * from a build script too.
@@ -256,6 +409,8 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
     return prerenderFromServerEntry(options, ctx, {
       outputFileFor,
       resolveInsideOutDir,
+      assertDistinctOutputs,
+      writeInsideOutDir,
       loadViteBuild: () => loadViteBuild(requireFromRoot, fs, path, pathToFileURL),
       childEnv: PRERENDER_CHILD_ENV,
     });
@@ -273,11 +428,13 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
   const outDir = options.outDir ? path.resolve(ctx.root, options.outDir) : ctx.outDir;
   // Every destination is validated before anything is built or rendered, so an
   // unsafe route fails the build without touching the disk.
-  const planned = routes.map((route) => {
-    const file = outputFileFor(route, trailingSlash);
-    resolveInsideOutDir(path, outDir, file);
-    return { route, file };
-  });
+  const planned = routes.map((route) => ({ route, file: outputFileFor(route, trailingSlash) }));
+  await assertDistinctOutputs(fs, path, outDir, [
+    ...planned.map(({ route, file }) => ({ file, owner: `"${route.path}"` })),
+    ...(options.shell !== false ? [{ file: options.shell ?? "200.html", owner: "the SPA shell (`shell`)" }] : []),
+    ...(options.sitemap ? [{ file: "sitemap.xml", owner: "the sitemap (`sitemap`)" }] : []),
+    ...(options.robots ? [{ file: "robots.txt", owner: "robots.txt (`robots`)" }] : []),
+  ]);
   const origin = (options.origin ?? "http://localhost").replace(/\/+$/, "");
   const timeout = options.timeout ?? 15_000;
   const settle = options.settle ?? 50;
@@ -349,7 +506,7 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
 
   await fs.mkdir(outDir, { recursive: true });
   if (options.shell !== false) {
-    await fs.writeFile(path.join(outDir, options.shell ?? "200.html"), template, "utf8");
+    await writeInsideOutDir(fs, path, outDir, options.shell ?? "200.html", template);
   }
 
   const results: PrerenderResult[] = [];
@@ -371,10 +528,8 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
             timeout,
             settle,
           });
-          // Re-checked at the write boundary itself.
-          const target = resolveInsideOutDir(path, outDir, file);
-          await fs.mkdir(path.dirname(target), { recursive: true });
-          await fs.writeFile(target, html, "utf8");
+          // Re-checked at the write boundary itself, symbolic links included.
+          await writeInsideOutDir(fs, path, outDir, file, html);
           results.push({ route: route.path, file, ms: Date.now() - started });
           if (file !== "404.html" && !/<meta\b[^>]*name=["']robots["'][^>]*content=["'][^"']*noindex/i.test(html)) {
             const pathname = route.path.split(/[?#]/)[0];
@@ -391,12 +546,12 @@ export async function prerender(options: PrerenderOptions, ctx: PrerenderBuildCo
   // Opt-in here: a 4.13 build writes exactly what it wrote before.
   if (options.sitemap && indexable.length > 0) {
     const { buildSitemap } = await import("./prerenderServer");
-    await fs.writeFile(path.join(outDir, "sitemap.xml"), buildSitemap(origin, indexable.sort()), "utf8");
+    await writeInsideOutDir(fs, path, outDir, "sitemap.xml", buildSitemap(origin, indexable.sort()));
   }
   if (options.robots) {
     const extra = typeof options.robots === "string" ? `${options.robots.trim()}\n` : "";
     const sitemapLine = options.sitemap && indexable.length > 0 ? `Sitemap: ${origin}/sitemap.xml\n` : "";
-    await fs.writeFile(path.join(outDir, "robots.txt"), `User-agent: *\nAllow: /\n${extra}${sitemapLine}`, "utf8");
+    await writeInsideOutDir(fs, path, outDir, "robots.txt", `User-agent: *\nAllow: /\n${extra}${sitemapLine}`);
   }
   return results;
 }

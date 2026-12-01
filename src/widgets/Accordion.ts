@@ -1,5 +1,4 @@
 import { createId, idSegment } from "../core/rendering/createId";
-import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { domBinding } from "../reactivity/domBinding";
 import { snapshotAttributes } from "./attributeSnapshot";
@@ -50,12 +49,16 @@ export function accordion(options: AccordionOptions): {
 
   const [expandedIds, setExpandedIds] = signal<Set<string>>(new Set(initialExpanded));
 
-  const items = derived(() =>
+  // A plain reactive getter, not a `derived`: a derived subscribes to its
+  // sources for as long as it lives and must be disposed, but nothing owns this
+  // controller to dispose it, so every mount/unmount cycle left one behind.
+  // Read in a tracked scope it still subscribes the READER to `expandedIds`,
+  // and that edge goes away with the reader.
+  const items = (): Array<{ id: string; label: string; isExpanded: boolean }> =>
     itemDefs.map((item) => ({
       ...item,
       isExpanded: expandedIds().has(item.id),
-    })),
-  );
+    }));
 
   function expand(id: string): void {
     if (!itemDefs.some((item) => item.id === id)) return;

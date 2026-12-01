@@ -13,10 +13,17 @@
 //  - `serializeRouteState` escapes `<`, `>`, `&`, `U+2028`, `U+2029` and
 //    supports an optional `nonce` for strict-CSP compatibility.
 
-import { escapeScriptJson, renderToString, type TrustedHTML } from "../platform/ssr";
+import { escapeScriptJson, renderOwnedToString, type TrustedHTML } from "../platform/ssr";
 import { isUnsafeKey, readOwnGlobal } from "../utils/guards";
 import { serializeHeadEntry } from "../utils/headEntry";
 import { sanitizeUrl } from "../utils/sanitize";
+import {
+  type CompiledRoutePattern,
+  compareRouteSpecificity,
+  compileRoutePattern,
+  isPatternRoutePath,
+  matchRoutePath,
+} from "./routePattern";
 import type { RouteDef } from "./router";
 import { __getNavigationEpoch, createRouter } from "./router";
 
@@ -45,21 +52,14 @@ export interface SSRRouteDef {
   meta?: Record<string, unknown>;
   component: () => HTMLElement;
   redirect?: string;
+  /** Other paths for the same route, as in the browser router. */
+  alias?: string | string[];
   children?: SSRRouteDef[];
 }
 
 // ============================================================================
 // INTERNAL: SECURITY HELPERS
 // ============================================================================
-
-/** `decodeURIComponent` that never throws. Returns the raw input on malformed percent-sequences. */
-function safeDecode(raw: string): string {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
 
 /** Create a plain object without `Object.prototype` in its chain, for use as an untrusted-key map. */
 function nullObject(): Record<string, string> {
@@ -71,8 +71,9 @@ function nullObject(): Record<string, string> {
 // ============================================================================
 
 /**
- * Parse a URL string into its constituent parts without using any browser APIs.
- * Handles path, query string, and hash fragment.
+ * Parse a URL string into its constituent parts without any DOM API (the query
+ * uses `URLSearchParams`, a global in every server runtime, as the browser
+ * router does). Handles path, query string, and hash fragment.
  *
  * Security: resilient to malformed percent-sequences (never throws) and
  * blocks prototype-pollution keys.
@@ -99,22 +100,13 @@ function parseURL(url: string): { path: string; query: Record<string, string>; h
   // The remaining part is the path
   const path = remaining || "/";
 
-  // Parse query string into key=value pairs
+  // Parse the query exactly as the browser router does (`URLSearchParams`:
+  // `+` is a space, `%XX` is decoded, a repeated key keeps its last value), so
+  // `?q=hello+world` gives the server and the hydrated client the same value.
+  // Decoding with `decodeURIComponent` kept the `+`, so the two disagreed.
   const query = nullObject();
   if (queryString) {
-    const pairs = queryString.split("&");
-    for (const pair of pairs) {
-      if (!pair) continue;
-      const eqIndex = pair.indexOf("=");
-      let key: string;
-      let value: string;
-      if (eqIndex === -1) {
-        key = safeDecode(pair);
-        value = "";
-      } else {
-        key = safeDecode(pair.slice(0, eqIndex));
-        value = safeDecode(pair.slice(eqIndex + 1));
-      }
+    for (const [key, value] of new URLSearchParams(queryString)) {
       if (isUnsafeKey(key)) continue;
       query[key] = value;
     }
@@ -127,76 +119,12 @@ function parseURL(url: string): { path: string; query: Record<string, string>; h
 // INTERNAL: ROUTE PATTERN MATCHING (no browser APIs)
 // ============================================================================
 
-interface CompiledPattern {
-  regex: RegExp;
-  keys: string[];
-}
-
-/**
- * Compile a route path pattern into a RegExp for matching.
- * Supports:
- *   - Static paths: /about
- *   - Dynamic params: /user/:id
- *   - Optional params: /user/:id?
- *   - Wildcard/catch-all: /files/* or /files/:path*
- */
-function compilePattern(routePath: string): CompiledPattern {
-  const keys: string[] = [];
-  let pattern = "";
-  const segments = routePath.split("/");
-
-  for (let i = 0; i < segments.length; i++) {
-    const segment = segments[i];
-    if (i > 0) pattern += "\\/";
-
-    if (!segment) {
-      // Empty segment (leading slash or double slash)
-      continue;
-    }
-
-    // Wildcard catch-all: * at end
-    if (segment === "*") {
-      keys.push("pathMatch");
-      pattern += "(.*)";
-      continue;
-    }
-
-    // Named wildcard catch-all: :name*
-    const namedWildcardMatch = segment.match(/^:([^*]+)\*$/);
-    if (namedWildcardMatch) {
-      keys.push(namedWildcardMatch[1]);
-      pattern += "(.*)";
-      continue;
-    }
-
-    // Optional param: :name?
-    const optionalMatch = segment.match(/^:([^?]+)\?$/);
-    if (optionalMatch) {
-      keys.push(optionalMatch[1]);
-      // Make the entire segment (including the leading slash) optional
-      // We need to go back and make the preceding slash optional too
-      pattern = pattern.replace(/\\\/$/g, "");
-      pattern += "(?:\\/([^\\/]+))?";
-      continue;
-    }
-
-    // Dynamic param: :name
-    const paramMatch = segment.match(/^:(.+)$/);
-    if (paramMatch) {
-      keys.push(paramMatch[1]);
-      pattern += "([^\\/]+)";
-      continue;
-    }
-
-    // Static segment - escape regex special characters
-    pattern += segment.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  }
-
-  return {
-    regex: new RegExp(`^${pattern}$`),
-    keys,
-  };
-}
+// Routes are selected exactly as the browser router selects them (see
+// ./routePattern): the table is flattened with nested and alias paths, an exact
+// path wins, and pattern routes are tried most-specific-first with the shared
+// matcher. Trying routes in declaration order (children before their parent)
+// let `/:slug` declared before `/settings` win `/settings` here while the
+// browser picked `/settings`, so hydration started from another route.
 
 interface MatchResult {
   route: SSRRouteDef;
@@ -204,48 +132,60 @@ interface MatchResult {
   matched: SSRRouteDef[];
 }
 
+interface TableEntry {
+  route: SSRRouteDef;
+  chain: SSRRouteDef[];
+  compiled: CompiledRoutePattern | null;
+}
+
 /**
- * Match a path against a single route definition (and its children).
- * Returns the matched route, extracted params, and the chain of matched routes.
+ * Every full path (nested and alias paths included) mapped to its route and
+ * the chain of routes leading to it, indexed the way the browser router
+ * indexes its table: a later route with the same full path replaces an earlier
+ * one.
+ */
+function buildRouteTable(
+  routes: SSRRouteDef[],
+  parentPath = "",
+  ancestors: SSRRouteDef[] = [],
+  table = new Map<string, TableEntry>(),
+): Map<string, TableEntry> {
+  for (const route of routes) {
+    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+    const chain = [...ancestors, route];
+    table.set(fullPath, { route, chain, compiled: null });
+    if (route.alias) {
+      for (const alias of Array.isArray(route.alias) ? route.alias : [route.alias]) {
+        table.set(normalizePath(`${parentPath}/${alias}`), { route, chain, compiled: null });
+      }
+    }
+    if (route.children && route.children.length > 0) buildRouteTable(route.children, fullPath, chain, table);
+  }
+  return table;
+}
+
+/**
+ * Match a path against the route table. Returns the matched route, extracted
+ * params, and the chain of matched routes.
  *
  * Security: params object is prototype-free; forbidden keys are silently dropped.
  */
-function matchRoute(
-  path: string,
-  routes: SSRRouteDef[],
-  parentPath: string = "",
-  parentChain: SSRRouteDef[] = [],
-): MatchResult | null {
-  for (const route of routes) {
-    const fullPath = normalizePath(`${parentPath}/${route.path}`);
+function matchRoute(path: string, routes: SSRRouteDef[]): MatchResult | null {
+  const table = buildRouteTable(routes);
 
-    // If this route has children, try to match against them first
-    // using the parent path prefix
-    if (route.children && route.children.length > 0) {
-      const childResult = matchRoute(path, route.children, fullPath, [...parentChain, route]);
-      if (childResult) {
-        return childResult;
-      }
-    }
+  const exact = table.get(path);
+  if (exact) return { route: exact.route, params: nullObject(), matched: exact.chain };
 
-    // Try matching the full path
-    const compiled = compilePattern(fullPath);
-    const match = path.match(compiled.regex);
-
-    if (match) {
-      const params = nullObject();
-      for (let i = 0; i < compiled.keys.length; i++) {
-        const key = compiled.keys[i];
-        if (isUnsafeKey(key)) continue;
-        if (match[i + 1] !== undefined) {
-          params[key] = safeDecode(match[i + 1]);
-        }
-      }
-      return {
-        route,
-        params,
-        matched: [...parentChain, route],
-      };
+  const patterns = [...table].filter(([p]) => isPatternRoutePath(p));
+  patterns.sort(([a], [b]) => compareRouteSpecificity(a, b));
+  for (const [routePath, entry] of patterns) {
+    const params = nullObject();
+    const compiled = (): CompiledRoutePattern => {
+      entry.compiled ??= compileRoutePattern(routePath);
+      return entry.compiled;
+    };
+    if (matchRoutePath(path, routePath, compiled, params)) {
+      return { route: entry.route, params, matched: entry.chain };
     }
   }
 
@@ -375,11 +315,9 @@ export function renderRouteToString(
 ): { html: string; state: SSRRouteState } {
   const resolved = resolveServerRoute(url, routes);
 
-  let html = "";
-  if (resolved.component) {
-    const element = resolved.component();
-    html = renderToString(element);
-  }
+  // The route component builds a tree for this render only: disposed after
+  // serialization so its bindings do not outlive the request.
+  const html = resolved.component ? renderOwnedToString(resolved.component) : "";
 
   return {
     html,

@@ -6,6 +6,8 @@
  * because one new code path forgot a key or used `in` instead of an own check.
  */
 
+import { isNode } from "./isNode";
+
 // Keys that corrupt an object's prototype when assigned via bracket notation
 // (`obj["__proto__"] = …` invokes the setter) or merged from untrusted JSON
 // (where `__proto__`/`constructor`/`prototype` can be own enumerable keys).
@@ -33,7 +35,7 @@ export function readOwnGlobal(key: string): unknown {
   if (typeof window === "undefined") return undefined;
   if (!Object.hasOwn(window, key)) return undefined;
   const value = (window as unknown as Record<string, unknown>)[key];
-  if (typeof Node !== "undefined" && value instanceof Node) return undefined;
+  if (isNode(value)) return undefined;
   return value;
 }
 

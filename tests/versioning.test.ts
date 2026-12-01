@@ -465,6 +465,27 @@ describe("createMigrationRunner", () => {
       await expect(runner.rollback("1.0.0")).rejects.toThrow("does not have a down() function");
     });
 
+    it("rejects a target newer than the applied version and leaves the marker alone", async () => {
+      const ups: string[] = [];
+      const runner = createMigrationRunner({
+        currentVersion: "2.0.0",
+        migrations: [
+          { version: "1.0.0", description: "Initial", up: () => void ups.push("1.0.0"), down: () => {} },
+          { version: "1.5.0", description: "Middle", up: () => void ups.push("1.5.0"), down: () => {} },
+          { version: "2.0.0", description: "Next", up: () => void ups.push("2.0.0"), down: () => {} },
+        ],
+      });
+      localStorage.setItem("__sibu_migration_version__", "1.0.0");
+      expect(runner.getAppliedVersion()).toBe("1.0.0");
+
+      await expect(runner.rollback("2.0.0")).rejects.toThrow(RangeError);
+      expect(runner.getAppliedVersion()).toBe("1.0.0");
+
+      // The skipped migrations still run.
+      const result = await runner.migrate();
+      expect(result.applied).toEqual(["1.5.0", "2.0.0"]);
+    });
+
     it("should remove storage key when rolling back to 0.0.0", async () => {
       const runner = createMigrationRunner({
         currentVersion: "1.0.0",

@@ -8,7 +8,7 @@
  */
 
 import { reportError } from "../core/errors";
-import { renderToString } from "../platform/ssr";
+import { renderOwnedToString } from "../platform/ssr";
 import { sanitizeUrl } from "../utils/sanitize";
 
 // ─── Critical Resource Preloader ────────────────────────────────────────────
@@ -143,7 +143,8 @@ export function prerenderRoutes(
   // (`maxCacheSize: 0`) there is nowhere to keep the HTML, so nothing is rendered.
   for (const route of routes) {
     if (!makeRoomFor(cache, route.path, maxCacheSize, isValid)) break;
-    const html = renderToString(route.component());
+    // Built for the cache only: disposed once serialized (see renderOwnedToString).
+    const html = renderOwnedToString(route.component);
     cache.set(route.path, { html, timestamp: Date.now() });
   }
 

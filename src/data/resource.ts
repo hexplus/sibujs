@@ -267,7 +267,17 @@ export function resource<T, S = void>(
   }
 
   // Each fetch is registered with a server render, which waits for it.
-  const run = (sourceValue: S) => trackPending(doFetch(sourceValue), "resource", false);
+  //
+  // Untracked: the synchronous start of a fetch (the fetcher's first slice,
+  // `onStart`) must not subscribe whoever triggered it. From `refetch()` inside
+  // a caller's effect that was the caller; from the source effect below it was
+  // that effect, which then re-fetched on every signal the fetcher read.
+  const run = (sourceValue: S) =>
+    trackPending(
+      untracked(() => doFetch(sourceValue)),
+      "resource",
+      false,
+    );
 
   if (source) {
     // Auto-refetch when source changes. Runs on the server too (`server`), so
@@ -297,7 +307,11 @@ export function resource<T, S = void>(
     data,
     loading,
     error,
-    refetch: () => run(source ? source() : (undefined as S)),
+    // The source is read untracked: an imperative refetch() called from an
+    // effect or derived used to subscribe that caller to the source, so a
+    // source change fetched twice — once from the resource's own effect and
+    // once from the caller re-running, the second aborting the first.
+    refetch: () => run(source ? untracked(source as () => S) : (undefined as S)),
     mutate: (value) => {
       const newValue = typeof value === "function" ? (value as (prev: T | undefined) => T)(currentData) : value;
       commitData(newValue, true);

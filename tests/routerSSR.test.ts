@@ -147,16 +147,18 @@ describe("resolveServerRoute", () => {
 
   it("should match wildcard catch-all routes", () => {
     const { route } = resolveServerRoute("/files/docs/readme.md", routes);
-    expect(route.params).toEqual({ pathMatch: "docs/readme.md" });
+    // Same shape as the browser router: the remainder with its leading slash.
+    expect(route.params).toEqual({ pathMatch: "/docs/readme.md" });
     expect(route.name).toBe("files");
   });
 
-  it("should not match wildcard route when trailing slash normalizes away the wildcard segment", () => {
-    // "/files/" normalizes to "/files" which does not match the pattern "/files/*"
-    // because the wildcard segment expects "/files/(.*)" with content after the slash.
+  it("matches a trailing wildcard route at its base path, as the browser router does", () => {
+    // "/files/" normalizes to "/files", the base of "/files/*", which the
+    // browser router matches with an empty `pathMatch`.
     const { route, component } = resolveServerRoute("/files/", routes);
-    expect(component).toBeNull();
+    expect(component).not.toBeNull();
     expect(route.path).toBe("/files");
+    expect(route.params).toEqual({ pathMatch: "" });
   });
 
   it("should follow redirects", () => {

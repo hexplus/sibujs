@@ -1,4 +1,3 @@
-import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { domBinding } from "../reactivity/domBinding";
 import { claimWidgetKey, isWidgetKeyEvent } from "./keyOwnership";
@@ -83,7 +82,13 @@ export function datePicker(options?: DatePickerOptions): {
     setViewDate((prev) => new Date(prev.getFullYear() - 1, prev.getMonth(), 1));
   }
 
-  const daysInMonth = derived(() => {
+  // A plain reactive getter, not a `derived`: a derived subscribes to its
+  // sources for as long as it lives and must be disposed, but nothing owns this
+  // controller to dispose it, so every mount/unmount cycle left one behind.
+  // Read in a tracked scope it subscribes the READER to `viewDate` and
+  // `selectedDate`, and that edge goes away with the reader. It also reads
+  // "today" afresh on every call instead of when the view last changed.
+  const daysInMonth = () => {
     const vd = viewDate();
     const year = vd.getFullYear();
     const month = vd.getMonth();
@@ -148,7 +153,7 @@ export function datePicker(options?: DatePickerOptions): {
     }
 
     return days;
-  });
+  };
 
   /** Check if a specific date is selected (reactive — safe inside each/map) */
   function isSelected(date: Date): boolean {

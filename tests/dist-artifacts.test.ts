@@ -472,6 +472,13 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // sorts a copy. Measured: raw ~116,010 B, gzip ~40,800 B (+~60 B raw,
     // +~40 B gzip).
     //
+    // Gzip baseline 40,050 B for the deep-review fixes in core: child nodes
+    // from another realm are recognized by `nodeType`/`nodeName` in every
+    // child position (one shared `isNode()`), and the browser router compiles
+    // route patterns with the tokenizer it now shares with SSR (`:name*` rest
+    // params). Measured: raw ~115,955 B, gzip ~40,840 B (-~50 B raw,
+    // +~40 B gzip).
+    //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
     // on disk stays flat or shrinks. Level 9 keeps this deterministic, and the
@@ -480,7 +487,7 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
     expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(116_200);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(40_010 * 1.02));
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(40_050 * 1.02));
   });
 });
 

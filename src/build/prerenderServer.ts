@@ -248,6 +248,19 @@ export async function prerenderFromServerEntry(
   helpers: {
     outputFileFor: (route: PrerenderRoute, trailingSlash?: "always" | "never") => string;
     resolveInsideOutDir: (path: typeof import("node:path"), outDir: string, file: string) => string;
+    assertDistinctOutputs: (
+      fs: typeof import("node:fs/promises"),
+      path: typeof import("node:path"),
+      outDir: string,
+      outputs: Array<{ file: string; owner: string }>,
+    ) => Promise<void>;
+    writeInsideOutDir: (
+      fs: typeof import("node:fs/promises"),
+      path: typeof import("node:path"),
+      outDir: string,
+      file: string,
+      contents: string,
+    ) => Promise<string>;
     loadViteBuild: () => Promise<(config: Record<string, unknown>) => Promise<unknown>>;
     childEnv: string;
   },
@@ -357,19 +370,27 @@ export async function prerenderFromServerEntry(
         : (await expandRoutes(entry.routes)).map((p): PrerenderRoute => ({ path: p }))
     ).filter((r) => r.path !== options.notFound);
     const trailingSlash = options.trailingSlash === "never" ? "never" : "always";
-    const planned = listed.map((route) => ({ route, file: helpers.outputFileFor(route, trailingSlash) }));
-    const seen = new Map<string, string>();
-    for (const { route, file } of planned) {
-      helpers.resolveInsideOutDir(path, outDir, file);
-      const other = seen.get(file);
-      if (other !== undefined) {
-        throw new Error(
-          `[sibu prerender] "${other}" and "${route.path}" would both be written to ${file}; ` +
-            "a query variant needs its own `output` file.",
-        );
-      }
-      seen.set(file, route.path);
-    }
+    const notFoundPath = options.notFound ?? "/404";
+    const notFoundTarget = path.resolve(outDir, "404.html");
+    const planned = listed
+      .map((route) => ({ route, file: helpers.outputFileFor(route, trailingSlash) }))
+      // The not-found route listed as a page that lands on 404.html anyway
+      // (`trailingSlash: "never"`) is the same page the `notFound` step writes.
+      .filter(
+        ({ route, file }) =>
+          !(notFoundPath && route.path === notFoundPath && path.resolve(outDir, file) === notFoundTarget),
+      );
+    // Every file this run may write is reserved up front, generated ones
+    // included: a route whose `output` named one of them was silently replaced
+    // by it (or replaced it), depending on write order.
+    await helpers.assertDistinctOutputs(fs, path, outDir, [
+      ...planned.map(({ route, file }) => ({ file, owner: `"${route.path}"` })),
+      ...(options.shell !== false ? [{ file: options.shell ?? "200.html", owner: "the SPA shell (`shell`)" }] : []),
+      ...(notFoundPath ? [{ file: "404.html", owner: `the not-found page ("${notFoundPath}")` }] : []),
+      { file: "redirects.json", owner: "the redirect map (redirects.json)" },
+      ...(options.sitemap !== false ? [{ file: "sitemap.xml", owner: "the sitemap (`sitemap`)" }] : []),
+      ...(options.robots ? [{ file: "robots.txt", owner: "robots.txt (`robots`)" }] : []),
+    ]);
 
     const renderOptions = {
       router: { ...(entry.routerOptions ?? {}), head: entry.head },
@@ -389,7 +410,7 @@ export async function prerenderFromServerEntry(
       return result;
     };
 
-    if (options.shell !== false) await fs.writeFile(path.join(outDir, options.shell ?? "200.html"), shell, "utf8");
+    if (options.shell !== false) await helpers.writeInsideOutDir(fs, path, outDir, options.shell ?? "200.html", shell);
 
     // 3 — render and write.
     const redirects: Array<{ from: string; to: string; status: number }> = [];
@@ -397,9 +418,7 @@ export async function prerenderFromServerEntry(
     const queue = [...planned];
     const concurrency = Math.max(1, options.concurrency ?? 4);
     const write = async (file: string, html: string) => {
-      const target = helpers.resolveInsideOutDir(path, outDir, file);
-      await fs.mkdir(path.dirname(target), { recursive: true });
-      await fs.writeFile(target, html, "utf8");
+      await helpers.writeInsideOutDir(fs, path, outDir, file, html);
     };
     await Promise.all(
       Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
@@ -469,7 +488,7 @@ export async function prerenderFromServerEntry(
     );
 
     // The `*` route, as the static server's 404 page.
-    const notFound = options.notFound ?? "/404";
+    const notFound = notFoundPath;
     if (notFound) {
       const started = Date.now();
       const result = await render(notFound);

@@ -3,6 +3,7 @@ import { bindAttribute } from "../../reactivity/bindAttribute";
 import { bindChildNode } from "../../reactivity/bindChildNode";
 import { reactiveBinding } from "../../reactivity/track";
 import { isBlockedElement } from "../../utils/elementPolicy";
+import { isNode } from "../../utils/isNode";
 import { isEventHandlerAttr, sanitizeCSSDeclaration, sanitizeStyleAttribute } from "../../utils/sanitize";
 import { setSafeAttribute } from "../../utils/setSafeAttribute";
 import { styleKeyToProperty } from "../../utils/styleKey";
@@ -296,7 +297,7 @@ export function appendChildren(el: Element, nodes: NodeChildren) {
     registerDisposer(el, bindChildNode(ph, nodes as () => NodeChild));
     return;
   }
-  if (nodes instanceof Node) {
+  if (isNode(nodes)) {
     el.appendChild(nodes);
     return;
   }
@@ -307,7 +308,7 @@ export function appendChildren(el: Element, nodes: NodeChildren) {
         const ph = document.createComment("");
         el.appendChild(ph);
         registerDisposer(el, bindChildNode(ph, c as () => NodeChild));
-      } else if (c instanceof Node) {
+      } else if (isNode(c)) {
         el.appendChild(c);
       } else if (Array.isArray(c)) {
         for (let j = 0; j < c.length; j++) {
@@ -316,7 +317,7 @@ export function appendChildren(el: Element, nodes: NodeChildren) {
             const ph = document.createComment("");
             el.appendChild(ph);
             registerDisposer(el, bindChildNode(ph, inner as () => NodeChild));
-          } else if (inner instanceof Node) {
+          } else if (isNode(inner)) {
             el.appendChild(inner);
           } else if (inner != null && typeof inner !== "boolean") {
             el.appendChild(document.createTextNode(String(inner)));
@@ -512,7 +513,7 @@ export function tagFactory(tag: string, ns?: string): TagFunction<Element> {
     // Array / Node / function first arg — children-only shorthand
     // (`tag([children])`, `tag(existingNode)`, `tag(() => reactiveChild)`).
     // The second arg is ignored in these forms.
-    if (Array.isArray(first) || first instanceof Node || typeof first === "function") {
+    if (Array.isArray(first) || isNode(first) || typeof first === "function") {
       appendChildren(el, first as NodeChildren);
       return el;
     }

@@ -83,6 +83,20 @@ describe("timeline", () => {
     expect(value()).toBe(1);
   });
 
+  it("ignores a jumpTo index that is not an integer", () => {
+    const { value, set, jumpTo, index, undo } = timeline(0);
+    set(1);
+    set(2);
+    jumpTo(0.5);
+    expect(index()).toBe(2);
+    expect(value()).toBe(2);
+    jumpTo(Number.NaN);
+    jumpTo(Number.POSITIVE_INFINITY);
+    expect(index()).toBe(2);
+    undo();
+    expect(value()).toBe(1);
+  });
+
   it("should use updater function", () => {
     const { value, set } = timeline(0);
     set((prev) => prev + 10);

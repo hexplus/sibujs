@@ -1,5 +1,4 @@
 import { createId, idSegment } from "../core/rendering/createId";
-import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { domBinding } from "../reactivity/domBinding";
 import { snapshotAttributes } from "./attributeSnapshot";
@@ -50,12 +49,14 @@ export function tabs(options: TabsOptions): {
     }
   }
 
-  const tabs = derived(() =>
+  // A plain reactive getter, not a `derived` (see accordion): nothing owns
+  // this controller to dispose a derived, and a reader that tracks it holds the
+  // only subscription, released with the reader.
+  const tabs = (): Array<{ id: string; label: string; disabled?: boolean; isActive: boolean }> =>
     tabDefs.map((t) => ({
       ...t,
       isActive: t.id === activeTab(),
-    })),
-  );
+    }));
 
   function findCurrentIndex(): number {
     return tabDefs.findIndex((t) => t.id === activeTab());

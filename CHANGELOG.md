@@ -6,6 +6,244 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [4.15.6] — 2026-11-30
+
+### Upgrade notes
+
+- Fifteen fixes: dotted and compound `offlineStore()` key paths, middleware
+  that calls `next()` without awaiting it, `query().isStale()` once
+  `staleTime` passes, disposing `pointerLock()` with a request pending, child
+  nodes from another realm, subscriptions kept by `accordion()`, `tabs()` and
+  `datePicker()`, prerender outputs that collide (with generated files, through
+  a symlinked directory, or by case alone) or reach outside the output dir
+  through a symbolic link, SSR route selection, wildcards and query values,
+  named URLs with an omitted optional or rest param, rolling a migration "back" to a newer version,
+  trees built by the synchronous SSR helpers, `refetch()` called from an
+  effect, readonly arrays in `each()`, and fractional `timeline().jumpTo()`
+  indices.
+- **Behavior change — SSR decodes `+` in query values as a space.** The server
+  router now parses the query with `URLSearchParams`, as the browser router
+  always has: `?q=hello+world` is `"hello world"` on both sides. Encode a
+  literal plus as `%2B`.
+- **Behavior change — `:name*` route params capture the rest of the path in the
+  browser.** `/files/:path*` matches `/files` (`path` is `""`) and
+  `/files/a/b` (`path` is `"a/b"`) in both routers. The browser router used
+  to match one segment under the key `"path*"`; the server router did not
+  match `/files`.
+- **Behavior change — SSR selects routes as the browser router does.** An exact
+  path wins, then pattern routes are tried most-specific-first (static before
+  `:param` before wildcards, per segment), nested and alias paths included.
+  The server used to take the first match in declaration order, children
+  before their parent, so `/:slug` declared before `/settings` won
+  `/settings` on the server only. `SSRRouteDef` gains `alias`.
+- **Behavior change — SSR wildcards capture `pathMatch` as the browser router
+  does.** `*` captures the whole path (`"/a/b"`), and `/files/*` captures the
+  remainder with its leading slash (`"/a/b"`) and matches `/files` itself
+  (`""`). The server used to drop the leading slash and not match `/files`.
+  A trailing `*` after params now matches in both routers: `/users/:id/*`
+  matches `/users/42/posts` (`id` `"42"`, `pathMatch` `"/posts"`); its prefix
+  used to be compared as literal text, so it matched nothing.
+- **Behavior change — building a URL refuses a `.` or `..` param segment.**
+  `buildURL()`, `RouterLink` and `navigate()` with a named or patterned target
+  throw (`navigate()` resolves to a failure) when a param value, or a segment of
+  a `:name*` value, is exactly `.` or `..`: the URL parser would resolve it away,
+  so `/files/:path*` with `path: "../secret"` built `/files/../secret`, which is
+  `/secret`.
+- **Behavior change — `rollback()` rejects a target newer than the applied
+  version** with a `RangeError` and changes nothing. Use `migrate()` to move
+  forward.
+- `composeMiddleware()`'s `next()` is typed `() => Promise<void>`
+  (`MiddlewareNext`). A middleware declared with the older
+  `() => void | Promise<void>` parameter still type-checks.
+- `accordion().items`, `tabs().tabs` and `datePicker().daysInMonth` are plain
+  reactive getters instead of deriveds: each call builds a new array.
+- `offlineStore()` accepts `keyPath: string | string[]`, and `get()` /
+  `remove()` take any IndexedDB key (an array for a compound key path). An
+  invalid key path now throws a `SyntaxError` when the store opens.
+- The default CDN global shrinks by about 50 B raw and grows by about 40 B
+  gzip.
+
+### Fixed — `offlineStore()` resolves dotted and compound key paths
+
+A key path such as `"user.id"` was read as a property literally named
+`user.id`, so coalescing never matched a record's earlier pending change and
+the conflict check during `sync()` never saw a pending local edit: a pull
+could overwrite an unpushed edit, and repeated edits each stayed queued. Keys
+are now read with IndexedDB's semantics everywhere — each dotted segment is a
+nested own property, `length` reads a string's or array's length, `size` and
+`type` a Blob's, `name` and `lastModified` a File's (so `attachment.name`
+works), and an array of paths forms a compound key — and keys are compared by
+value, so compound, date and binary keys match, including dates
+and buffers created in another realm (an iframe, a worker message), which are
+recognized without `instanceof`. A key path IndexedDB would reject throws when
+the store opens instead of making every lookup miss. Each segment is checked
+as an ECMAScript identifier name, so Unicode paths such as `café.id` are
+accepted, and `""` is accepted as a member of a compound key path. A segment
+spelled with an escape sequence (`\u0061`) is refused: the identifier grammar
+derives it, but IndexedDB would read it as a property literally named `\u0061`,
+and Chromium, Firefox and WebKit all refuse it. A real-browser test checks
+that `offlineStore()` accepts exactly the key paths each engine accepts. A
+compound key path is copied when the store opens, as IndexedDB captures it
+then: mutating the array passed as `keyPath` afterwards no longer changes
+which records local matching treats as one.
+
+### Fixed — composed middleware waits for the whole downstream chain
+
+`composeMiddleware()` resolved as soon as each middleware returned. A
+middleware that called `next()` without awaiting it let the composed promise
+(and the navigation behind it) settle while later middleware was still
+running, and their failures were lost. The composer now owns the promise each
+`next()` returns: it settles after the downstream chain settles and rejects
+with its failure. That holds when the middleware itself throws or rejects
+after starting `next()`: the chain still waits for the downstream work, so it
+cannot change state after the navigation failed, then rejects with the
+middleware's own error. Calling `next()` twice rejects even when neither call
+is awaited.
+
+### Fixed — `query().isStale()` turns true when `staleTime` passes
+
+`isStale()` was recomputed only when the data or its update time changed, so
+fresh data read as fresh forever. While the query is fresh, one timer is now
+armed for the moment it goes stale; readers are notified then. New data or a
+key change re-arms it, `dispose()` clears it, an infinite `staleTime` arms
+nothing, no timer runs during a server render, and the timer never keeps a
+Node process alive.
+
+### Fixed — disposing `pointerLock()` settles a pending request
+
+In a browser with only the event-based API, `request()` waits for
+`pointerlockchange` or `pointerlockerror`. `dispose()` left those listeners on
+the document and the promise pending forever, and a late event still settled
+it. `dispose()` now removes them and resolves the pending request, as for an
+element without Pointer Lock support (`locked()` stays false), so a
+fire-and-forget `request()` cannot turn into an unhandled rejection at
+teardown; a later browser event changes nothing. A `request()` made after
+`dispose()` resolves without requesting the lock.
+
+### Fixed — child nodes from another realm are inserted, not stringified
+
+Tag factories, `Fragment`, reactive children, `each()` rows, `when()` /
+`match()` branches and `html` template values recognized nodes with this
+realm's `Node`. A node created in an iframe failed that check and was rendered
+as the text `[object HTMLSpanElement]`, and a fragment from an iframe returned
+by a reactive child was not expanded. Nodes are now recognized by `nodeType`
+and `nodeName` in every child position, so a foreign node is inserted, a
+foreign fragment's children are tracked and replaced like a local one's, and
+their bindings are disposed with them.
+
+### Fixed — `accordion()`, `tabs()` and `datePicker()` leave no subscriptions behind
+
+Their `items`, `tabs` and `daysInMonth` getters were deriveds created with the
+controller. A derived subscribes to its sources until `dispose()`, which
+nothing called, so each mount kept a subscription and a DevTools entry alive.
+They are now plain reactive getters: a binding or effect that reads one
+subscribes to the controller's state itself, and the subscription ends with
+that reader. `datePicker().daysInMonth()` also reads "today" on every call
+instead of when the view last changed.
+
+### Fixed — prerender refuses outputs that collide with generated files
+
+A route whose `output` named the shell (`200.html`), `404.html`,
+`redirects.json`, `sitemap.xml` or `robots.txt` was written to the same file as
+that generated output, and whichever was written last won while the build
+passed. Every destination this run may write is now checked before anything
+is written, compared after resolution, and a collision fails the build naming
+both owners. The jsdom mode also refuses two routes aimed at one file, as the
+server-entry mode already did.
+
+Destinations are compared as the filesystem sees them: through the real path
+of each output's nearest existing directory, so `alias/page.html` and
+`real/page.html` collide when `alias` links to `real` inside the output dir,
+and without case when the output dir is on a case-insensitive filesystem, so
+`About/index.html` and `about/index.html` collide there.
+
+### Fixed — prerender never writes outside the output dir through a symbolic link
+
+The output path was checked only as text, and the filesystem follows links: a
+symlinked directory inside the output dir, or a symlink in place of a target
+file, carried the write elsewhere. The real path of the nearest existing
+directory is now checked before directories are created and the parent's real
+path after, and the file is opened without following a link at its last
+component (`O_NOFOLLOW`, or an `lstat` check where the platform has no such
+flag). Links that stay inside the output dir still work. This guards against
+links the build did not create; it is not race-free against a process swapping
+directories for links during the build.
+
+### Fixed — SSR and the browser router select the same route with the same params
+
+The server decoded query values with `decodeURIComponent`, keeping `+`, while
+the browser used `URLSearchParams`, which reads `+` as a space: `?q=a+b` gave
+two different values across hydration. And `/files/:path*` captured the rest
+of the path on the server but one segment, under the key `"path*"`, in the
+browser. Both routers now parse the query with `URLSearchParams` and compile
+route patterns with one shared tokenizer, so `:id`, `:id?` and `:name*` match
+and decode identically. A `:name*` param is ordered after static and `:param`
+segments when routes compete.
+
+Route selection differed too: the browser tried an exact path first and then
+pattern routes most-specific-first, while the server took the first match in
+declaration order, so `/:slug` declared before `/settings` rendered the slug
+page on the server for `/settings`. And bare wildcards captured `pathMatch`
+without its leading slash on the server, where `/files/*` did not match
+`/files`. The server now flattens the route table with nested and alias paths
+and selects with the browser's order and matcher, wildcards included.
+
+Building a named route's URL keeps a `:name*` value's slashes, drops the `?`
+of a supplied `:id?`, and drops an optional or rest param left out of
+`params` (or given `""`) with its slash: `/users/:id?` builds `/users` and
+`/files/:path*` builds `/files`. The token used to stay in the URL. A param
+value or rest segment that is exactly `.` or `..` is refused with an error
+naming the route and the param, instead of building a URL the browser would
+resolve to another path.
+
+A trailing `*` whose prefix holds params (`/users/:id/*`) compared that prefix
+as literal text and matched nothing, in both routers. It is now compiled with
+the rest of the pattern, capturing the params and the remainder.
+
+### Fixed — `rollback()` never records a version that was not applied
+
+Rolling back from `1.0.0` to `2.0.0` found no `down()` steps and then stored
+`2.0.0` as applied, so `migrate()` skipped every migration up to it although
+none had run. A target newer than the applied version is now rejected before
+anything is written.
+
+### Fixed — the synchronous SSR helpers dispose the trees they build
+
+`renderToDocument()`, `renderRouteToString()` (and so `createSSRRouter()` and
+`renderRouteToDocument()`) and `prerenderRoutes()` built a tree from a factory,
+serialized it and dropped it with its reactive bindings still subscribed, so a
+long-lived server retained subscriptions, detached DOM and request closures per
+render. The tree is now disposed once it is serialized, also when
+serialization throws. A factory that throws part-way returns no tree to
+dispose, so it runs as a render transaction: the bindings it created before
+throwing are rolled back, while bindings that existed before the render are
+kept. A node passed to `renderToString()` by its caller is not disposed.
+
+### Fixed — `refetch()` called from an effect does not subscribe the effect
+
+`resource().refetch()` read the source, and started the fetcher, in the
+caller's tracking context: a refetch from inside an effect subscribed the
+effect to the source, so a source change fetched twice and the second request
+aborted the first. The source is now read untracked and a fetch starts
+untracked, which also stops the resource's own source effect from re-fetching
+whenever a signal the fetcher reads synchronously changes. `query().refetch()`
+no longer subscribes its caller to signals the fetcher reads either.
+
+### Fixed — `each()` accepts a readonly array
+
+`each()` typed its getter as returning `T[]`, so the readonly accessor of
+`reactiveArray()` needed a cast or a copy. The getter now returns
+`readonly T[]`.
+
+### Fixed — `timeline().jumpTo()` ignores a fractional index
+
+`jumpTo()` checked only the range, so `jumpTo(0.5)` stored `0.5` as the
+index: `value()` was `undefined` and `undo()` or `set()` worked from a position
+that does not exist. An index that is not an integer within the history is now
+ignored, like one out of range.
+
+---
+
 ## [4.15.5] — 2026-11-29
 
 ### Upgrade notes

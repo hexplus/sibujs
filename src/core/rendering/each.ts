@@ -7,6 +7,7 @@ import {
   structuralBinding,
   suspendTracking,
 } from "../../reactivity/track";
+import { isNode } from "../../utils/isNode";
 import { DEV, devAssert, devWarn, devWarnLazy } from "../dev";
 import { reportError } from "../errors";
 import { type Accessor, signal } from "../signals/signal";
@@ -27,7 +28,7 @@ function resolveNodeChild(child: NodeChild): Node {
   if (typeof child === "function") {
     return resolveNodeChild((child as () => NodeChild)());
   }
-  if (child instanceof Node) {
+  if (isNode(child)) {
     return child;
   }
   return document.createTextNode(String(child));
@@ -215,7 +216,7 @@ function withPeek<V>(get: Accessor<V>): Accessor<V> & { peek(): V } {
  * @returns A Comment node serving as the anchor for the list.
  */
 export function each<T>(
-  getArray: () => T[],
+  getArray: () => readonly T[],
   render: (item: EachItem<T>, index: EachIndex) => NodeChild,
   options: { key: (item: T) => string | number },
 ): Comment {

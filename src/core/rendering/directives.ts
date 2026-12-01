@@ -7,6 +7,7 @@ import {
   untracked,
 } from "../../reactivity/track";
 import type { StructuralBinding } from "../../reactivity/track-core";
+import { isNode } from "../../utils/isNode";
 import { devWarnLazy } from "../dev";
 import { reportError } from "../errors";
 import { isServer } from "../ssr-context";
@@ -149,7 +150,7 @@ export interface DirectiveOptions {
  * plain object (nodes, primitives, functions, null/undefined only).
  */
 function isDirectiveOptions(value: unknown): value is DirectiveOptions {
-  return typeof value === "object" && value !== null && !(value instanceof Node);
+  return typeof value === "object" && value !== null && !isNode(value);
 }
 
 /**
@@ -240,7 +241,7 @@ function resolveBranch(branch: NodeChild, attachedOnce: WeakSet<Node>, where: st
   const result = typeof branch === "function" ? (branch as () => NodeChild)() : branch;
   if (result == null || typeof result === "boolean") return null;
 
-  const node = result instanceof Node ? result : document.createTextNode(String(result));
+  const node = isNode(result) ? result : document.createTextNode(String(result));
   const handedIn = node === (branch as unknown as Node);
   const seenBefore = attachedOnce.has(node);
   const owned = !handedIn && !seenBefore;
