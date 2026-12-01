@@ -20,8 +20,23 @@ import { afterEach, describe, expect, it } from "vitest";
 // tests read `dist/`. `scripts/certify/bundler-matrix.mjs` makes the same point
 // through the packed tarball and four bundlers at release time.
 //
-// The caps sit about 8% above the measured sizes. They are there to catch the
-// namespace coming back (which adds about 25 KB), not to police every fix.
+// The caps live in `scripts/size-budgets.json` (shared with the CDN budget and
+// `npm run size`). They were set about 8% above the measured sizes to catch the
+// namespace coming back (which adds about 25 KB), then ratcheted down to about
+// 300 B above the measured sizes when the two leaks below were fixed, so that
+// saving cannot be spent quietly. A raise gets the same review as a CDN raise.
+//
+// Two leaks only the published build had, each worth about 500 B gzip on a
+// three-import app, and both invisible to a source build:
+//
+// - esbuild emits every top-level `const` as a `var` when it bundles, so `DEV`
+//   reached consumers as a runtime value and no `if (DEV)` block or
+//   `DEV ? "explanation" : ""` ternary folded. `tsup.config.ts` re-declares it
+//   as a `const`; the dev-only marker below guards that.
+// - A published chunk merges modules, so one module's top-level side effect
+//   keeps it alive for anyone importing a neighbour. The action registry
+//   registered its five built-ins at load and rode along with `mount()`; it is
+//   now created on first use. The action marker below guards that.
 // ---------------------------------------------------------------------------
 
 const ROOT = resolve(__dirname, "..");
@@ -29,6 +44,19 @@ const DIST = resolve(ROOT, "dist");
 const INDEX = resolve(DIST, "index.js");
 const BUILD = resolve(DIST, "build.js");
 const ISLANDS_MARKER = "sibujs.islands.registry.v1";
+const ACTIONS_MARKER = "sibujs.actions.v1";
+// Explanatory text behind a `DEV ? … : ""` ternary in the attribute policy,
+// which every DOM app pulls in. It survives only if `DEV` does not fold.
+const DEV_ONLY_MARKER = "missing or non-numeric delay";
+
+const budgets = JSON.parse(readFileSync(resolve(ROOT, "scripts/size-budgets.json"), "utf8")) as {
+  apps: Array<{ name: string; imports: string[]; gzipMax: number }>;
+};
+const budget = (imports: string[]): number => {
+  const app = budgets.apps.find((a) => a.imports.join() === imports.join());
+  if (!app) throw new Error(`no budget for ${imports.join(", ")} in scripts/size-budgets.json`);
+  return app.gzipMax;
+};
 
 const built = existsSync(INDEX) && existsSync(BUILD);
 const onCI = !!process.env.CI;
@@ -50,21 +78,39 @@ async function consumer(names: string[]): Promise<{ text: string; gzip: number }
 
 describe.skipIf(!built && !onCI)("minimal imports from the built package", () => {
   it("keeps a signal-only import small", async () => {
-    expect((await consumer(["signal"])).gzip).toBeLessThanOrEqual(5_500);
+    const imports = ["signal"];
+    const { gzip } = await consumer(imports);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(budget(imports));
   });
 
   it("does not retain the root surface for a small DOM app", async () => {
-    const { text, gzip } = await consumer(["signal", "div", "mount"]);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(15_000);
+    const imports = ["signal", "div", "mount"];
+    const { text, gzip } = await consumer(imports);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(budget(imports));
     expect(text).not.toContain(ISLANDS_MARKER);
+    expect(text).not.toContain(ACTIONS_MARKER);
     // A tag factory the app never imported.
     expect(text).not.toContain('"figcaption"');
   });
 
   it("adds only the list renderer for a keyed list", async () => {
-    const { text, gzip } = await consumer(["signal", "each", "li", "ul", "mount"]);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(16_500);
+    const imports = ["signal", "each", "li", "ul", "mount"];
+    const { text, gzip } = await consumer(imports);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(budget(imports));
     expect(text).not.toContain(ISLANDS_MARKER);
+    expect(text).not.toContain(ACTIONS_MARKER);
+  });
+
+  it("folds DEV in a production consumer", async () => {
+    const { text } = await consumer(["signal", "div", "mount"]);
+    expect(text).not.toContain(DEV_ONLY_MARKER);
+  });
+
+  it("declares DEV as a const in the published chunks", () => {
+    const declarations = readdirSync(DIST)
+      .filter((name) => name.endsWith(".js"))
+      .flatMap((name) => readFileSync(resolve(DIST, name), "utf8").match(/^(var|let|const) DEV = /gm) ?? []);
+    expect(declarations).toEqual(["const DEV = "]);
   });
 
   it("emits no namespace object into a shared chunk", () => {

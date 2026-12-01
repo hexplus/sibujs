@@ -1,5 +1,7 @@
-import { isDev } from "./dev";
+import { DEV } from "./dev";
 import { effect } from "./signals/effect";
+
+declare const __SIBU_DEV__: boolean | undefined;
 
 // ============================================================================
 // STRICT MODE
@@ -19,6 +21,12 @@ import { effect } from "./signals/effect";
 //
 // Per-scope opt-in by design: there is no global wrapper — callers pick
 // which setup function gets the double-run treatment.
+//
+// Both guards test the `__SIBU_DEV__` define inline instead of reading `DEV`.
+// A bundler inlines an imported `DEV` only after it has removed dead code, so
+// `if (!DEV) return effect(fn);` left the whole double-run path, warning text
+// included, in the production CDN file. The inline test folds while the file
+// is parsed, so the dead path is removed with everything it references.
 
 /**
  * Dev-only wrapper that runs `fn` twice — once now, once on the next
@@ -41,7 +49,7 @@ import { effect } from "./signals/effect";
  */
 export function strict<T>(fn: () => T): T {
   const result = fn();
-  if (isDev()) {
+  if (typeof __SIBU_DEV__ !== "undefined" ? __SIBU_DEV__ : DEV) {
     queueMicrotask(() => {
       try {
         fn();
@@ -72,7 +80,7 @@ export function strict<T>(fn: () => T): T {
  * ```
  */
 export function strictEffect(fn: () => void): () => void {
-  if (!isDev()) {
+  if (!(typeof __SIBU_DEV__ !== "undefined" ? __SIBU_DEV__ : DEV)) {
     return effect(fn);
   }
 

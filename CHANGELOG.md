@@ -6,6 +6,60 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- No API changes. Bundled production apps and the default CDN global get
+  smaller: about 1,090 B gzip off an app importing `signal`, `div` and
+  `mount`, and about 690 B gzip (3,960 B raw) off `cdn.global.js`.
+- `ErrorBoundary` no longer injects the `.sibu-error-fallback` stylesheet. No
+  element rendered by SibuJS used those classes since `ErrorDisplay` became
+  the default fallback; a custom fallback that borrowed them loses that
+  styling.
+- `strict()` and `strictEffect()` decide dev mode once, at load, like every
+  other dev-only path, instead of on each call. Setting `__SIBU_DEV__` after
+  the library has loaded no longer turns the double run on or off; the
+  production CDN file no longer contains the double run at all (use
+  `cdn.dev.global.js` for it).
+
+### Fixed: dev-only code reached production bundles built from the package
+
+The published ESM chunks declared `DEV` as a `var` (esbuild turns top-level
+`const` into `var` when it bundles), and a consumer's minifier inlines only a
+`const`. So `if (DEV)` blocks and `DEV ? "explanation" : ""` messages stayed in
+production builds made from the npm package, though never in builds made from
+source. The build now emits `DEV` as a `const` and fails if it cannot.
+
+### Fixed: the action registry was kept by apps that never use actions
+
+The registry and its five built-in actions were set up at load. A published
+chunk merges `action.ts` with `mount()` and the other rendering modules, so
+that load-time setup kept all of it in any app importing a neighbour. The
+registry is now created, with the built-ins, on first use.
+
+### Changed: smaller default CDN global
+
+- `ErrorBoundary`'s injected stylesheet is down to the one rule that still
+  applies (see the upgrade notes).
+- `strict()`, `strictEffect()` and two `enhance()` guards fold away in
+  production builds, and the `ctx.each` shape check runs before any binding,
+  as one dev-only pass, so none of its text ships.
+
+### Tooling
+
+- `npm run size` reports where the CDN core's bytes go (per area and per
+  module), the bundled-app sizes with their largest modules, and the headroom
+  left in every budget. `--drop a,b` measures the CDN core without some root
+  exports, and `--check` prints the headroom table for `publish.mjs`, which
+  now asks before publishing with headroom under the 300 B floor.
+- The size budgets live in `scripts/size-budgets.json`, read by the budget
+  tests and the report. The CDN gzip budget is a plain cap (41,200 B) instead
+  of a baseline plus 2%, and every budget was lowered to the new size plus the
+  headroom floor.
+
+---
+
 ## [4.15.7] — 2026-11-30
 
 ### Upgrade notes

@@ -13,7 +13,7 @@
 // and ties every binding to disposal — so static content never re-paints.
 // ---------------------------------------------------------------------------
 
-import { DEV, devAssert, devWarnLazy, isDev } from "../core/dev";
+import { DEV, devAssert, devWarnLazy } from "../core/dev";
 import {
   MAX_DRAIN_TEARDOWNS,
   registerDisposer,
@@ -280,54 +280,57 @@ function writeControlValue(el: HTMLInputElement | HTMLSelectElement | HTMLTextAr
  * Shape mistakes are caught in development with the element's index and the
  * offending key, because a descriptor is data and a typo in it would otherwise
  * fail silently (an unknown key) or as an opaque `x is not a function` on a
- * later drain (a value that is not a getter). The assertion throws inside
- * `setup`, so `enhance`'s transaction rolls the whole enhancement back — the
- * element is left exactly as the server sent it.
+ * later drain (a value that is not a getter). The check runs before anything is
+ * bound and throws inside `setup`, so `enhance`'s transaction rolls the whole
+ * enhancement back: the element is left exactly as the server sent it.
+ *
+ * The check is a separate function behind the inline define test, not
+ * assertions interleaved with the bindings: a folded `devAssert` still leaves
+ * its arguments (the `ctx.each[i]` template strings) at the call site, and a
+ * bundler inlines an imported `DEV` too late to delete an `if (DEV)` loop.
  */
 function applyEachBindings(ctx: EnhanceContext, el: HTMLElement, spec: EachBindings, index: number): void {
-  const where = `ctx.each[${index}]`;
-  if (isDev()) {
-    for (const key of Object.keys(spec)) {
-      devAssert(
-        (EACH_KEYS as readonly string[]).includes(key),
-        `${where}: unknown binding "${key}". Expected one of: ${EACH_KEYS.join(", ")}.`,
-      );
-    }
-  }
+  if (typeof __SIBU_DEV__ !== "undefined" ? __SIBU_DEV__ : DEV) assertEachBindings(spec, index);
 
-  if (spec.text !== undefined) {
-    devAssert(typeof spec.text === "function", `${where}: "text" must be a function returning the value.`);
-    ctx.text(el, spec.text);
-  }
+  if (spec.text !== undefined) ctx.text(el, spec.text);
   if (spec.attr !== undefined) {
-    for (const name of Object.keys(spec.attr)) {
-      const value = spec.attr[name];
-      devAssert(typeof value === "function", `${where}: attr["${name}"] must be a function returning the value.`);
-      ctx.attr(el, name, value);
-    }
+    for (const name of Object.keys(spec.attr)) ctx.attr(el, name, spec.attr[name]);
   }
   if (spec.class !== undefined) {
-    for (const name of Object.keys(spec.class)) {
-      const on = spec.class[name];
-      devAssert(typeof on === "function", `${where}: class["${name}"] must be a function returning a boolean.`);
-      ctx.classed(el, name, on);
-    }
+    for (const name of Object.keys(spec.class)) ctx.classed(el, name, spec.class[name]);
   }
-  if (spec.show !== undefined) {
-    devAssert(typeof spec.show === "function", `${where}: "show" must be a function returning a boolean.`);
-    ctx.show(el, spec.show);
-  }
+  if (spec.show !== undefined) ctx.show(el, spec.show);
   if (spec.on !== undefined) {
     for (const event of Object.keys(spec.on) as Array<keyof HTMLElementEventMap>) {
-      const handler = spec.on[event];
-      devAssert(typeof handler === "function", `${where}: on["${String(event)}"] must be a function.`);
-      ctx.on(el, event, handler as (e: HTMLElementEventMap[typeof event], el: HTMLElement) => void);
+      ctx.on(el, event, spec.on[event] as (e: HTMLElementEventMap[typeof event], el: HTMLElement) => void);
     }
   }
-  if (spec.cleanup !== undefined) {
-    devAssert(typeof spec.cleanup === "function", `${where}: "cleanup" must be a function.`);
-    ctx.cleanup(spec.cleanup);
+  if (spec.cleanup !== undefined) ctx.cleanup(spec.cleanup);
+}
+
+/** Development-only shape check for one {@link EachBindings} descriptor. */
+function assertEachBindings(spec: EachBindings, index: number): void {
+  const where = `ctx.each[${index}]`;
+  for (const key of Object.keys(spec)) {
+    devAssert(
+      (EACH_KEYS as readonly string[]).includes(key),
+      `${where}: unknown binding "${key}". Expected one of: ${EACH_KEYS.join(", ")}.`,
+    );
   }
+  const getter = (value: unknown, what: string, returns: string): void =>
+    devAssert(typeof value === "function", `${where}: ${what} must be a function${returns}.`);
+  if (spec.text !== undefined) getter(spec.text, '"text"', " returning the value");
+  for (const name of Object.keys(spec.attr ?? {})) {
+    getter(spec.attr?.[name], `attr["${name}"]`, " returning the value");
+  }
+  for (const name of Object.keys(spec.class ?? {})) {
+    getter(spec.class?.[name], `class["${name}"]`, " returning a boolean");
+  }
+  if (spec.show !== undefined) getter(spec.show, '"show"', " returning a boolean");
+  for (const event of Object.keys(spec.on ?? {})) {
+    getter(spec.on?.[event as keyof HTMLElementEventMap], `on["${event}"]`, "");
+  }
+  if (spec.cleanup !== undefined) getter(spec.cleanup, '"cleanup"', "");
 }
 
 /**
@@ -386,7 +389,7 @@ export function enhance(target: Element | string, setup: EnhanceSetup): () => vo
   // and warn in dev. The marker tracks live ownership, not history, so a root
   // whose enhancement has been disposed is enhanceable again.
   if (root.getAttribute(ENHANCED_ATTR) === "true") {
-    if (isDev() && typeof console !== "undefined") {
+    if (DEV && typeof console !== "undefined") {
       console.warn("[SibuJS enhance] element is already enhanced; ignoring re-enhance.", root);
     }
     // Inert: this call owns nothing, so its disposer must not release the
@@ -614,10 +617,10 @@ export function enhance(target: Element | string, setup: EnhanceSetup): () => vo
       // The THROW ships in both builds — a guard that stops a broken
       // enhancement being reported as successful cannot be development-only.
       // Only the prose is traded away, via the inline define test rather than
-      // `DEV`: the published `dist` chunk defeats `DEV`'s inlining (see
-      // `src/core/dev.ts`), and a helper taking a message-building callback
-      // does not fold either, because its own body stays live and the argument
-      // is therefore still evaluated. A ternary on the define folds, and the
+      // `DEV`: a bundler inlines an imported `DEV` too late to drop the dead
+      // branch (see `src/core/dev.ts`), and a helper taking a message-building
+      // callback does not fold either, because its own body stays live and the
+      // argument is therefore still evaluated. A ternary on the define folds, and the
       // dead branch's literals go with it.
       throw new Error(
         (typeof __SIBU_DEV__ !== "undefined" ? __SIBU_DEV__ : DEV)

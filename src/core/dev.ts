@@ -30,7 +30,7 @@ declare const __SIBU_DEV__: boolean | undefined;
  *   is exactly why this library used to ship every warning it could emit.
  *
  * Use {@link isDev} only where the answer must be read LIVE at call time rather
- * than snapshotted at import time (devtools opt-in defaults, `strict()`).
+ * than snapshotted at import time (devtools opt-in defaults).
  *
  * THREE THINGS ABOUT THIS DECLARATION ARE LOAD-BEARING. Changing any of them
  * silently un-strips every diagnostic in the library:
@@ -66,8 +66,8 @@ export const DEV: boolean =
  *
  * Unlike {@link DEV} this is a real call, so it observes a `__SIBU_DEV__`
  * global that changed after module load. That also means it cannot be folded
- * away: use it for behavior (devtools defaults, `strict()`), never as the guard
- * on a warning string, or the string ships to production.
+ * away: use it for behavior (devtools defaults), never as the guard on a
+ * warning string, or the string ships to production.
  *
  * @returns `true` in development, `false` in production.
  */
@@ -145,13 +145,12 @@ export function devWarn(message: string): void {
   // The `__SIBU_DEV__` test is repeated INLINE here rather than reusing `DEV`,
   // and that redundancy is the point.
   //
-  // `DEV` folds only when it is the first declaration in the emitted module.
-  // That holds when a consumer bundles this package's SOURCE, but the published
-  // `dist` chunk carries the bundler's own runtime helpers (`__defProp`,
-  // `__export`) above it, which is enough to make the downstream inliner give
-  // up: `DEV` arrives as a runtime `var`, this body never becomes empty, and
-  // every message string in the library ships to production even though none
-  // can ever print.
+  // A bundler inlines an imported `DEV` only when it prints the output, after
+  // dead code has been removed, so a body guarded by `DEV` is never empty when
+  // the bundler decides whether to inline the call, and the message argument
+  // at every call site survives. (Before the build re-declared it as a
+  // `const`, the published chunk delivered `DEV` as a `var`, which never
+  // inlined at all; see `tsup.config.ts`.)
   //
   // Testing the define directly sidesteps that entirely. With
   // `__SIBU_DEV__: false` the condition folds to `false` here regardless of how
