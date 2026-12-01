@@ -92,6 +92,36 @@ describe("scrollBehavior savedPosition", () => {
     });
   }
 
+  it("back between two entries with the same URL still restores the saved position", async () => {
+    const calls: [string, ScrollPosition | null][] = [];
+    const router = createRouter(
+      ["/", "/a", "/b"].map((path) => ({ path, component: page() })),
+      {
+        mode: "history",
+        scrollBehavior: (to, _from, saved) => {
+          calls.push([to.path, saved]);
+          return saved ?? { x: 0, y: 0 };
+        },
+      },
+    );
+    await settle();
+
+    await router.push("/a");
+    setScroll(0, 300);
+    await router.push("/b");
+    // The `/b` entry becomes a second `/a` entry.
+    await router.replace("/a");
+    expect(window.location.pathname).toBe("/a");
+
+    calls.length = 0;
+    setScroll(0, 50);
+    window.history.back();
+    await settle();
+    // Same URL, so the navigation is a duplicate, but the entry changed.
+    expect(calls).toEqual([["/a", { x: 0, y: 300 }]]);
+    expect(window.scrollY).toBe(300);
+  });
+
   it("keeps the application's history state and writes it unchanged without scrollBehavior", async () => {
     const router = createRouter(
       ["/", "/a"].map((path) => ({ path, component: page() })),

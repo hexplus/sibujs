@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [5.0.1] - 2026-12-01
 
 ### Upgrade notes
 
@@ -42,7 +42,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   the outlet's `include` names routes); new route option `keepAlive: false`
   keeps a route out of the cache.
 - `scrollBehavior` receives the saved scroll position of the destination entry
-  on back/forward navigations.
+  on back/forward navigations, including between two entries with the same
+  URL (a duplicate route, which otherwise skips the navigation).
 - `RouterLink` forwards `on` listeners and `onElement` to its anchor; a user
   `click` listener runs first, and `preventDefault()` in it cancels the
   navigation.

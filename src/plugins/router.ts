@@ -458,7 +458,9 @@ export interface RouterOptions {
    * - Returning a falsy value means "do not scroll" and is not an error.
    * - `savedPosition` is the scroll position the destination history entry
    *   had when the user left it, on a back/forward navigation (`popstate`, or
-   *   `hashchange` in hash mode) to an entry this router has seen; `null` on a
+   *   `hashchange` in hash mode) to an entry this router has seen, even one
+   *   with the same URL as the entry being left (the hook still runs, though
+   *   the route does not change); `null` on a
    *   push, a replace, the first navigation, after a reload, and in a memory
    *   router. To recognise its entries the router adds a key to the
    *   `history.state` objects it writes (only while `scrollBehavior` is set);
@@ -569,6 +571,8 @@ interface NavigateOptions {
   initialResolution?: boolean;
   /** @internal A back/forward navigation: the destination entry's saved scroll position. */
   savedPosition?: ScrollPosition | null;
+  /** @internal The browser moved to another history entry (back/forward, hashchange). */
+  traversal?: boolean;
   /** @internal A memory router moving to entry `traverseTo` of its stack. */
   traverseTo?: number;
 }
@@ -1566,13 +1570,23 @@ export class SibuRouter {
     return route;
   }
 
+  /**
+   * Navigate to the browser's current location. `savedPosition` is given (a
+   * position or `null`) only when the browser moved to another history entry.
+   */
   private handleLocationChange(
     skipHistory = true,
     initialResolution = false,
-    savedPosition: ScrollPosition | null = null,
+    savedPosition?: ScrollPosition | null,
   ): Promise<unknown> {
     const path = this.getCurrentPath();
-    return this.navigate(path, { replace: true, skipHistory, initialResolution, savedPosition }).catch((err) => {
+    return this.navigate(path, {
+      replace: true,
+      skipHistory,
+      initialResolution,
+      savedPosition: savedPosition ?? null,
+      traversal: savedPosition !== undefined,
+    }).catch((err) => {
       console.error("[Router] Error during location change navigation:", err);
     });
   }
@@ -1775,11 +1789,14 @@ export class SibuRouter {
         const toContext = this.createRouteContext(targetPath);
 
         // Check for duplicate navigation. A memory router moving to an entry
-        // that holds the current location still moves to that entry.
+        // that holds the current location still moves to that entry, and a
+        // back/forward between two browser entries with the same URL still
+        // restores the destination's scroll position.
         if (this.isSameRoute(from, toContext)) {
           if (options.traverseTo !== undefined && this.options.mode === "memory") {
             this.memoryIndex = options.traverseTo;
           }
+          if (options.traversal) this.handleScrollBehavior(toContext, from, options.savedPosition ?? null);
           throw new NavigationFailureError("duplicated", from, toContext, undefined, "duplicate");
         }
 
