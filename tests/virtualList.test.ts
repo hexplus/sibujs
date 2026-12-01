@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { signal } from "../src/core/signals/signal";
 import { getSubscriberCount } from "../src/devtools/introspect";
-import { VirtualList } from "../src/ui/virtualList";
+import { VirtualList } from "../src/performance/virtualList";
 
 describe("VirtualList", () => {
   it("should create a scrollable container", () => {

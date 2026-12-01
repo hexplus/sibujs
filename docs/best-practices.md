@@ -278,12 +278,12 @@ fine.
 | Scope | Tool | Import | When to use |
 |-------|------|--------|-------------|
 | Local | `signal` | `sibujs` | Single value, one component |
-| Component | `store` | `sibujs` | Object with multiple keys, one component |
+| Component | `store` | `sibujs/patterns` | Object with multiple keys, one component |
 | Global | `globalStore` | `sibujs/patterns` | Shared across components, with actions |
 
 ```ts
-import { signal, store } from "sibujs";
-import { globalStore } from "sibujs/patterns";
+import { signal } from "sibujs";
+import { store, globalStore } from "sibujs/patterns";
 
 // Local: a simple toggle
 const [open, setOpen] = signal(false);
@@ -386,7 +386,7 @@ each(() => users(), (user, index) => Row({ user: user(), n: index() }), { key: (
 Render only the visible window instead of the whole list.
 
 ```ts
-import { VirtualList } from "sibujs/ui";
+import { VirtualList } from "sibujs/performance";
 
 VirtualList({
   items: () => largeArray(),
@@ -500,6 +500,12 @@ function App(): HTMLElement {
 Error messages are rendered as text (never as HTML), so untrusted error content
 cannot inject markup.
 
+Without a `fallback`, `ErrorBoundary` renders an unstyled
+`<div class="sibu-error-fallback" role="alert">` holding a
+`<p class="sibu-error-message">` and a `<button class="sibu-error-retry">Retry</button>`.
+It injects no stylesheet: style those classes yourself, or pass `fallback` for a
+custom look.
+
 ---
 
 ## Code Organization
@@ -508,8 +514,9 @@ cannot inject markup.
 
 ```ts
 import { div, signal, derived, effect, batch, mount, each, show, when } from "sibujs"; // core
-import { globalStore } from "sibujs/patterns"; // patterns
-import { VirtualList, form } from "sibujs/ui"; // UI widgets
+import { store, globalStore } from "sibujs/patterns"; // patterns
+import { VirtualList, KeepAlive } from "sibujs/performance"; // performance
+import { media, FocusTrap } from "sibujs/browser"; // browser APIs
 import { createRouter, RouterLink, Route } from "sibujs/plugins"; // router & plugins
 import { render, fireEvent } from "sibujs/testing"; // test utilities
 import { sibuVitePlugin } from "sibujs/build"; // build tooling

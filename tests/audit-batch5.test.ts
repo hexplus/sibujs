@@ -1,12 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { swipe } from "../src/browser/swipe";
+import { interval } from "../src/browser/timers";
 import { dispose } from "../src/core/rendering/dispose";
 import { effect } from "../src/core/signals/effect";
 import { signal } from "../src/core/signals/signal";
 import { throttle } from "../src/data/throttle";
 import { Head, setStructuredData } from "../src/platform/head";
-import { scrollLock } from "../src/ui/scrollLock";
-import { interval } from "../src/ui/timers";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -262,72 +261,6 @@ describe("swipe touch identity", () => {
     expect(handlers.touchcancel).toHaveLength(0);
     expect(handlers.touchstart).toHaveLength(0);
     expect(handlers.touchend).toHaveLength(0);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 63. scrollLock(): a failed lock leaves the shared count untouched.
-// ---------------------------------------------------------------------------
-describe("scrollLock failure is transactional", () => {
-  beforeEach(() => {
-    document.body.style.overflow = "";
-    document.body.style.paddingRight = "";
-  });
-
-  it("a lock that throws for a missing body does not corrupt later locks", () => {
-    const bodyDescriptor = Object.getOwnPropertyDescriptor(Document.prototype, "body")!;
-    Object.defineProperty(document, "body", { configurable: true, get: () => null });
-    try {
-      expect(() => scrollLock().lock()).toThrow();
-    } finally {
-      delete (document as unknown as Record<string, unknown>).body;
-      Object.defineProperty(Document.prototype, "body", bodyDescriptor);
-    }
-
-    const handle = scrollLock();
-    handle.lock();
-    expect(document.body.style.overflow).toBe("hidden");
-    handle.unlock();
-    expect(document.body.style.overflow).toBe("");
-  });
-
-  it("a style write that throws rolls back and does not count", () => {
-    document.body.style.overflow = "scroll";
-    const style = document.body.style;
-    const original = Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "overflow");
-    let fail = true;
-    Object.defineProperty(style, "overflow", {
-      configurable: true,
-      get: () => "scroll",
-      set: () => {
-        if (fail) throw new Error("style locked");
-      },
-    });
-    try {
-      expect(() => scrollLock().lock()).toThrow("style locked");
-    } finally {
-      fail = false;
-      delete (style as unknown as Record<string, unknown>).overflow;
-      if (original) void original;
-    }
-
-    expect(document.body.style.paddingRight).toBe("");
-    const handle = scrollLock();
-    handle.lock();
-    expect(document.body.style.overflow).toBe("hidden");
-    handle.unlock();
-    expect(document.body.style.overflow).toBe("scroll");
-  });
-
-  it("nested locking and restoration still work", () => {
-    const a = scrollLock();
-    const b = scrollLock();
-    a.lock();
-    b.lock();
-    a.unlock();
-    expect(document.body.style.overflow).toBe("hidden");
-    b.unlock();
-    expect(document.body.style.overflow).toBe("");
   });
 });
 

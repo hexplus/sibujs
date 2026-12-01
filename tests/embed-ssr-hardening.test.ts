@@ -27,11 +27,11 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { embed, setEmbedPolicy } from "../src/browser/embed";
 import { div } from "../src/core/rendering/html";
 import { signal } from "../src/core/signals/signal";
 import { runInSSRContext } from "../src/core/ssr-context";
 import { collectStream, renderToStream, renderToString } from "../src/platform/ssr";
-import { embed, setEmbedPolicy } from "../src/ui/embed";
 import { narrowEmbedAllow } from "../src/utils/embedPolicy";
 
 const YT = "https://www.youtube-nocookie.com";

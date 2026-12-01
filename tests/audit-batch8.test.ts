@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runInSSRContext } from "../src/core/ssr-context";
 import { executeLoader, loaderData, renderWithLoader } from "../src/data/routeLoader";
 import { compareSemVer, createMigrationRunner, VERSION } from "../src/plugins/versioning";
-import { createListbox } from "../src/ui/a11yPrimitives";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -217,85 +216,5 @@ describe("route loader scoping", () => {
       executeLoader(async () => "server", { path: "/s", params: {} }, { initialValue: "server" });
     });
     expect(() => loaderData()).toThrow();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 94. createListbox() never activates or selects disabled options.
-// ---------------------------------------------------------------------------
-describe("createListbox disabled options", () => {
-  function make(markup: string, options: Parameters<typeof createListbox>[1] = {}) {
-    const ul = document.createElement("ul");
-    ul.innerHTML = markup;
-    document.body.appendChild(ul);
-    const onSelect = vi.fn();
-    const lb = createListbox(ul, { ...options, onSelect });
-    const key = (k: string) => ul.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
-    return { ul, lb, onSelect, key };
-  }
-  const opt = (v: string, disabled = false) =>
-    `<li role="option" data-value="${v}"${disabled ? ' aria-disabled="true"' : ""}>${v}</li>`;
-
-  it("arrow navigation skips disabled options, including on wraparound", () => {
-    const { lb, key } = make(opt("a", true) + opt("b") + opt("c", true) + opt("d"));
-    key("ArrowDown");
-    expect(lb.activeValue()).toBe("b");
-    key("ArrowDown");
-    expect(lb.activeValue()).toBe("d");
-    key("ArrowDown");
-    expect(lb.activeValue()).toBe("b");
-    key("ArrowUp");
-    expect(lb.activeValue()).toBe("d");
-    lb.dispose();
-  });
-
-  it("Home and End go to the first and last enabled options", () => {
-    const { lb, key } = make(opt("a", true) + opt("b") + opt("c") + opt("d", true));
-    key("End");
-    expect(lb.activeValue()).toBe("c");
-    key("Home");
-    expect(lb.activeValue()).toBe("b");
-    lb.dispose();
-  });
-
-  it("clicking a disabled option neither activates nor selects it", () => {
-    const { ul, lb, onSelect } = make(opt("a", true) + opt("b"));
-    ul.querySelector<HTMLElement>('[data-value="a"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(lb.selectedValues()).toEqual([]);
-    expect(lb.activeValue()).toBeNull();
-    expect(onSelect).not.toHaveBeenCalled();
-    expect(ul.querySelector('[data-value="a"]')!.getAttribute("aria-selected")).toBe("false");
-    lb.dispose();
-  });
-
-  it("Enter on an option that became disabled does not select it", () => {
-    const { ul, lb, onSelect, key } = make(opt("a") + opt("b"));
-    key("ArrowDown");
-    expect(lb.activeValue()).toBe("a");
-    ul.querySelector('[data-value="a"]')!.setAttribute("aria-disabled", "true");
-    key("Enter");
-    expect(lb.selectedValues()).toEqual([]);
-    expect(onSelect).not.toHaveBeenCalled();
-    lb.dispose();
-  });
-
-  it("an all-disabled listbox has no active option", () => {
-    const { lb, key } = make(opt("a", true) + opt("b", true));
-    key("ArrowDown");
-    key("Home");
-    key("End");
-    expect(lb.activeValue()).toBeNull();
-    lb.dispose();
-  });
-
-  it("honors a custom option selector", () => {
-    const ul = document.createElement("div");
-    ul.innerHTML =
-      '<span class="o" data-value="x" aria-disabled="true">x</span><span class="o" data-value="y">y</span>';
-    document.body.appendChild(ul);
-    const lb = createListbox(ul, { optionSelector: ".o" });
-    ul.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-    expect(lb.activeValue()).toBe("y");
-    lb.dispose();
   });
 });

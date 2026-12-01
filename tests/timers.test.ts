@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { interval, timeout } from "../src/ui/timers";
+import { interval, timeout } from "../src/browser/timers";
 
 describe("interval", () => {
   beforeEach(() => {

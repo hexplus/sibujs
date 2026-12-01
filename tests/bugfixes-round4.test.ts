@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { deepSignal } from "../src/core/signals/deepSignal";
 import { effect } from "../src/core/signals/effect";
 import { signal } from "../src/core/signals/signal";
+import { transition } from "../src/motion/transition";
 import { batch } from "../src/reactivity/batch";
-import { transition } from "../src/ui/transition";
 
 describe("effect: disposed-while-enqueued must not run its body", () => {
   it("does not run an effect disposed while it sits in the pending queue", () => {

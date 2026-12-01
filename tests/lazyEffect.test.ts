@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signal } from "../src/core/signals/signal";
-import { lazyEffect } from "../src/ui/lazyEffect";
+import { lazyEffect } from "../src/patterns/lazyEffect";
 
 // ---------------------------------------------------------------------------
 // Controllable fake IntersectionObserver.

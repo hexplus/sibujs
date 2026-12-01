@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stream } from "../src/ui/stream";
+import { stream } from "../src/data/stream";
 
 class MockEventSource {
   static CONNECTING = 0;

@@ -18,9 +18,9 @@
 
 import { describe, expect, it } from "vitest";
 import { div } from "../src/core/rendering/html";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { enhance } from "../src/platform/enhance";
 import { bindAttribute } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { setSafeAttribute } from "../src/utils/setSafeAttribute";
 
 function serverAnchor(href: string): HTMLElement {

@@ -44,7 +44,7 @@ const DEFINE = { __SIBU_DEV__: "false", __SIBU_VERSION__: JSON.stringify(version
 
 // First match wins, so the specific rules come before the folder rules.
 const AREAS = [
-  ["Error and loading UI", /src\/components\/(ErrorBoundary|ErrorDisplay|Loading)\.ts$/],
+  ["Error boundary", /src\/components\/ErrorBoundary\.ts$/],
   ["Security policy", /src\/utils\/(sanitize|setSafeAttribute|elementPolicy|embedPolicy|metaRefresh)\.ts$/],
   ["Directives", /src\/core\/rendering\/directives\.ts$/],
   ["Islands and enhance", /src\/platform\/(enhance|islands|componentIsland)\.ts$/],

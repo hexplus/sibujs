@@ -14,19 +14,6 @@ export * from "./browser";
 export * from "./patterns";
 export * from "./motion";
 
-// UI utilities (not in a subpath yet)
-export * from "./src/ui/form";
-export * from "./src/ui/virtualList";
-export * from "./src/ui/intersection";
-export * from "./src/ui/inputMask";
-export * from "./src/ui/a11y";
-export * from "./src/ui/scopedStyle";
-export * from "./src/ui/reactiveAttr";
-export * from "./src/ui/dialog";
-export * from "./src/ui/toast";
-export * from "./src/ui/infiniteScroll";
-export * from "./src/ui/pagination";
-export * from "./src/ui/eventBus";
 
 // Performance & scheduling
 export * from "./src/performance/scheduler";
@@ -36,6 +23,10 @@ export * from "./src/performance/bundleOptimize";
 export * from "./src/performance/compiled";
 export * from "./src/performance/normalize";
 export * from "./src/performance/chunkLoader";
+export * from "./src/core/rendering/keepAlive";
+export * from "./src/performance/virtualList";
+export * from "./src/performance/infiniteScroll";
+export * from "./src/performance/reactiveAttr";
 
 // Head & SSR
 export * from "./src/platform/head";
@@ -69,17 +60,11 @@ export * from "./src/devtools/debugValue";
 export * from "./src/devtools/componentProfiler";
 export * from "./src/devtools/introspect";
 export * from "./src/devtools/devtoolsOverlay";
+export * from "./src/core/strict";
 
-// Design system widgets
-export * from "./src/widgets/Combobox";
-export * from "./src/widgets/Tabs";
-export * from "./src/widgets/Accordion";
-export * from "./src/widgets/Popover";
-export * from "./src/widgets/Select";
-export * from "./src/widgets/Tooltip";
+// Headless widgets
 export * from "./src/widgets/FileUpload";
 export * from "./src/widgets/contentEditable";
-export * from "./src/widgets/datePicker";
 
 // Ecosystem — State management adapters
 export * from "./src/ecosystem/adapters";

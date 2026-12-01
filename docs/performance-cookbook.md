@@ -136,7 +136,7 @@ pool.release(el);
 Render only visible items. Essential for lists with 100+ items.
 
 ```ts
-import { VirtualList } from "sibujs/ui";
+import { VirtualList } from "sibujs/performance";
 
 VirtualList({
   items: () => thousandsOfItems(),
@@ -250,7 +250,7 @@ await processInChunks(
 ### Route-based splitting with `lazy()` + `Suspense()`
 
 ```ts
-import { lazy, Suspense } from "sibujs";
+import { lazy, Suspense, p } from "sibujs";
 
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Settings = lazy(() => import("./pages/Settings"));
@@ -258,7 +258,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 function App() {
   return Suspense({
     nodes: () => router.outlet(),
-    fallback: () => Loading(),
+    fallback: () => p("Loading..."),
   });
 }
 ```
@@ -266,6 +266,7 @@ function App() {
 ### Fine-grained chunk loading
 
 ```ts
+import { span } from "sibujs";
 import { createChunkRegistry, lazyChunk } from "sibujs/performance";
 
 const registry = createChunkRegistry({
@@ -283,7 +284,7 @@ const SettingsPanel = lazyChunk(
   "settings",
   () => import("./Settings"),
   registry,
-  () => Loading()
+  () => span({ class: "spinner" })
 );
 ```
 
@@ -393,7 +394,7 @@ SibuJS is tree-shakeable. Import from the most specific path.
 ```ts
 // Good: only bundles what you import
 import { div, signal, mount } from "sibujs";
-import { VirtualList } from "sibujs/ui";
+import { VirtualList } from "sibujs/performance";
 
 // Avoid: importing everything
 import * as SibuJS from "sibujs";
@@ -454,7 +455,7 @@ conditional(process.env.FEATURE_ANALYTICS, () => {
 
 | Scenario | Technique | Import |
 |----------|-----------|--------|
-| Large list (100+ items) | `VirtualList` | `sibujs/ui` |
+| Large list (100+ items) | `VirtualList` | `sibujs/performance` |
 | Frequent DOM create/destroy | `DOMPool` | `sibujs/performance` |
 | Repeated identical markup | `staticTemplate` | `sibujs/performance` |
 | Expensive computation blocking UI | `startTransition` | `sibujs/performance` |

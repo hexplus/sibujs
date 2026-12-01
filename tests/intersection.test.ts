@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { intersection } from "../src/ui/intersection";
+import { intersection } from "../src/browser/intersection";
 
 // Mock IntersectionObserver
 class MockIntersectionObserver {

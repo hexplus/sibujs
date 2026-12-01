@@ -10,12 +10,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { html } from "../../src/core/rendering/htm";
 import { div, input, option, select, textarea } from "../../src/core/rendering/html";
-import type { InputProps } from "../../src/core/rendering/tagPropTypes";
 import { signal } from "../../src/core/signals/signal";
 import { runInSSRContext } from "../../src/core/ssr-context";
 import { hydrate } from "../../src/platform/ssr";
 import { renderToStringAsync } from "../../src/platform/ssrAsync";
-import { bindField, form } from "../../src/ui/form";
 import { setSafeAttribute } from "../../src/utils/setSafeAttribute";
 import { formStateCases } from "./ssr-form-control-state.cases";
 
@@ -148,21 +146,6 @@ describe("form-control state in server HTML", () => {
       expect(controlState(container.firstElementChild as Element)).toEqual(controlState(c.build() as Element));
     });
   }
-
-  it("bindField keeps a checkbox's `checked` in step with its boolean field", () => {
-    const f = form({ agree: { initial: true } });
-    const props = bindField(f.fields.agree);
-    const box = input({ type: "checkbox", ...props } as unknown as InputProps);
-
-    expect(props.value()).toBe(true);
-    expect(box.checked).toBe(true);
-    expect(box.hasAttribute("value")).toBe(false);
-    f.fields.agree.set(false);
-    expect(box.checked).toBe(false);
-    box.checked = true;
-    box.dispatchEvent(new Event("change"));
-    expect(f.fields.agree.value()).toBe(true);
-  });
 
   it("an html template select follows its reactive value on the client", () => {
     const [picked, setPicked] = signal("b");

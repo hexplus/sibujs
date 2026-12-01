@@ -116,7 +116,8 @@ describe("Package consumption", () => {
       expect(exports["./browser"]).toBeDefined();
       expect(exports["./patterns"]).toBeDefined();
       expect(exports["./motion"]).toBeDefined();
-      expect(exports["./ui"]).toBeDefined();
+      // Retired in 5.0: its modules moved to browser, performance and patterns.
+      expect(exports["./ui"]).toBeUndefined();
       expect(exports["./widgets"]).toBeDefined();
       expect(exports["./ssr"]).toBeDefined();
       expect(exports["./devtools"]).toBeDefined();

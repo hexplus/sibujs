@@ -2,7 +2,7 @@
  * The embed policy: which third-party documents `embed()` may frame, and the
  * attribute values such a frame may carry.
  *
- * Shared by `embed()` (`sibujs/ui`), which writes the frame, and the SSR
+ * Shared by `embed()` (`sibujs/browser`), which writes the frame, and the SSR
  * serializer, which re-applies the same rules to an embed frame it emits, so a
  * frame changed behind the framework's back cannot leave the server with a
  * wider policy than the client gave it. Nothing in the core imports this

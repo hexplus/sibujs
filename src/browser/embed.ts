@@ -86,7 +86,7 @@ function warnEmbed(key: string, message: string): void {
  *
  * @example
  * ```ts
- * import { embed, setEmbedPolicy } from "sibujs/ui";
+ * import { embed, setEmbedPolicy } from "sibujs/browser";
  * setEmbedPolicy({ allowedOrigins: ["https://www.youtube-nocookie.com/embed/"] });
  * embed({ src: `https://www.youtube-nocookie.com/embed/${id}`, title: "Product tour", aspectRatio: "16 / 9" });
  * ```

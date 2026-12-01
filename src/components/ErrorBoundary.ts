@@ -1,12 +1,11 @@
 import { normalizeError, reportError } from "../core/errors";
 import { dispose, registerDisposer, replaceChildrenSafely } from "../core/rendering/dispose";
-import { div, span, style } from "../core/rendering/html";
+import { button, div, p, span } from "../core/rendering/html";
 import { takePendingError } from "../core/rendering/lazy";
 import { onMount } from "../core/rendering/lifecycle";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { bindOwnerScope } from "../reactivity/track";
-import { ErrorDisplay } from "./ErrorDisplay";
 
 export interface ErrorBoundaryOptions {
   /**
@@ -60,12 +59,6 @@ export interface ErrorBoundaryOptions {
 /** @deprecated Renamed to `ErrorBoundaryOptions`; kept for typing compatibility. */
 export type ErrorBoundaryProps = ErrorBoundaryOptions;
 
-// The boundary's own stylesheet. The default fallback is `ErrorDisplay`, which
-// injects its own; the `.sibu-error-fallback` rules that used to sit here
-// styled the fallback that `ErrorDisplay` replaced, matched no element, and
-// still cost every app that renders a boundary about 470 B gzip.
-const errorBoundaryStyles = ".sibu-error-boundary{position:relative}";
-
 /**
  * Stable marker for "this reset-key getter threw on this run".
  *
@@ -75,14 +68,21 @@ const errorBoundaryStyles = ".sibu-error-boundary{position:relative}";
  */
 const RESET_KEY_THREW = Symbol("sibujs.ErrorBoundary.resetKeyThrew");
 
-// Inject styles only once
-let stylesInjected = false;
-function injectStyles() {
-  if (!stylesInjected && typeof document !== "undefined") {
-    const styleElement = style({ nodes: errorBoundaryStyles });
-    document.head.appendChild(styleElement);
-    stylesInjected = true;
-  }
+/**
+ * The fallback a boundary renders when none is given: the error message and a
+ * Retry button, in a `role="alert"` region so assistive technology announces
+ * the failure.
+ *
+ * Deliberately unstyled. The framework ships no stylesheet of its own; the
+ * class names (`sibu-error-fallback`, `sibu-error-message`, `sibu-error-retry`)
+ * are stable hooks for the application's CSS. An application that wants a
+ * richer display (stack frames, cause chain, copy button) passes `fallback`.
+ */
+function defaultFallback(err: Error, retry: () => void): Element {
+  return div({ class: "sibu-error-fallback", role: "alert" }, [
+    p({ class: "sibu-error-message" }, err.message || err.name || "Error"),
+    button({ class: "sibu-error-retry", type: "button", on: { click: retry } }, "Retry"),
+  ]) as Element;
 }
 
 // ---------------------------------------------------------------------------
@@ -112,9 +112,6 @@ function injectStyles() {
 // re-renders, so no additional memoization layer is needed.
 // ---------------------------------------------------------------------------
 
-// Stack parsing is now handled by ErrorDisplay. The helper used to
-// live here but was removed along with the inline legacy renderer.
-
 /**
  * ErrorBoundary component using SibuJS reactive pattern.
  *
@@ -129,7 +126,8 @@ function injectStyles() {
  * - Fallback state is per-boundary: a shared fallback function never leaks one
  *   boundary's Error or retry callback into another
  * - onError callback for logging/telemetry
- * - Improved CSS styling
+ * - An unstyled default fallback (message and Retry in a `role="alert"`
+ *   region); pass `fallback` for anything richer
  */
 export function ErrorBoundary(children: () => Element): Element;
 export function ErrorBoundary(options: ErrorBoundaryOptions, children: () => Element): Element;
@@ -141,8 +139,6 @@ export function ErrorBoundary(
     typeof optionsOrChildren === "function" ? optionsOrChildren : (maybeChildren as () => Element);
   const options: ErrorBoundaryOptions = typeof optionsOrChildren === "function" ? {} : optionsOrChildren;
   const { fallback, onError, resetKeys } = options;
-
-  injectStyles();
 
   const [error, setError] = signal<Error | null>(null);
 
@@ -267,13 +263,6 @@ export function ErrorBoundary(
       }
     }
     return errorObj;
-  };
-
-  const defaultFallback = (err: Error, retryFn: () => void): Element => {
-    // Delegate to the shared ErrorDisplay component. It handles the
-    // dev/prod split, copy-to-clipboard, stack parsing, Error.cause
-    // chain, metadata, and action buttons.
-    return ErrorDisplay({ error: err, severity: "error", onRetry: retryFn });
   };
 
   const tryRenderFallback = (err: Error): Element => {

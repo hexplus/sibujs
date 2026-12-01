@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { infiniteScroll } from "../src/ui/infiniteScroll";
+import { infiniteScroll } from "../src/performance/infiniteScroll";
 
 let observerCallback: IntersectionObserverCallback | null = null;
 let observedElements: Element[] = [];

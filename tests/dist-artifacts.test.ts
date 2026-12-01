@@ -142,11 +142,11 @@ describe.skipIf(!built && !onCI)("published CDN artifacts", () => {
 // bundler", but an island reaching for `machine` found it missing, because it
 // lives in the `sibujs/patterns` entry point that only a bundler can resolve.
 //
-// `sibujs/ui` is deliberately NOT in that bundle. It is the framework's
-// UI-behaviour layer — forms, a11y primitives, virtual lists, transitions —
-// which most pages never touch, and it stays bundler-only. These tests pin that
-// boundary from the core side so a future merge has to be deliberate. These tests pin the boundary in both directions: the
-// helpers that belong in core are present, and the ui surface is absent.
+// The UI-behaviour layer (`sibujs/ui` until 5.0, now split between
+// `sibujs/browser`, `sibujs/performance` and `sibujs/patterns`, with the visual
+// pieces left to sibujs-ui) is deliberately NOT in that bundle. These tests pin
+// the boundary in both directions: the helpers that belong in core are present,
+// and the rest is absent.
 //
 // They execute the published IIFEs and inspect the objects installed, rather
 // than grepping for names — a string can survive minification while the export
@@ -506,6 +506,17 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // first. Caps are set to the measured size plus the 300 B headroom floor,
     // rounded up to the next 100 B (`TODO.md`, working rules 3 and 4).
     //
+    // REDUCTION for 5.0, raw cap 114,400 B to 99,500 B and gzip cap 41,200 B
+    // to 36,500 B. `ErrorDisplay` and `Loading` left the framework (visual
+    // components belong to sibujs-ui) and `ErrorBoundary`'s default fallback
+    // became a small unstyled `role="alert"` box; `store`, `deepSignal` /
+    // `deepEqual`, `KeepAlive` and `strict` / `strictEffect` moved from the
+    // root to subpaths (`cdn.full` still carries them); the hydration and
+    // stream-boundary slots are created on first use; and `signal()`'s
+    // devtools hooks fold away in production. Measured: raw ~99,150 B, gzip
+    // ~36,100 B (-~14,850 B raw, -~4,790 B gzip). Against 4.15.7 the default
+    // CDN file is ~5,490 B gzip (13%) smaller.
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.
@@ -539,14 +550,26 @@ describe.skipIf(!fullBuilt && !onCI)("the core + patterns CDN global", () => {
     // Minification preserves parameter count.
     const Sibu = loadCdnGlobal(FULL_CDN);
     const core = (await import("../dist/index.js")) as unknown as Record<string, () => void>;
-    const ui = (await import("../dist/ui.js")) as unknown as Record<string, () => void>;
-
-    // The premise this test rests on, asserted rather than assumed.
-    expect(ui.dialog).not.toBe(core.dialog);
-    expect(core.dialog.length).not.toBe(ui.dialog.length);
-
+    const patterns = (await import("../dist/patterns.js")) as unknown as Record<string, unknown>;
+    for (const name of Object.keys(patterns).filter((n) => n in core)) {
+      expect((Sibu[name] as () => void).length, name).toBe(core[name].length);
+    }
     expect((Sibu.dialog as () => void).length).toBe(core.dialog.length);
     expect((Sibu.form as () => void).length).toBe(core.form.length);
+  });
+
+  it("carries the root exports 5.0 moved to subpaths, which the default file does not", () => {
+    const full = loadCdnGlobal(FULL_CDN);
+    const lean = loadCdnGlobal(PROD_CDN);
+    for (const name of ["KeepAlive", "strict", "strictEffect", "deepSignal", "deepEqual", "store"]) {
+      expect(typeof full[name], name).toBe("function");
+      expect(lean[name], name).toBeUndefined();
+    }
+    // Removed outright in 5.0, so in neither file.
+    for (const name of ["ErrorDisplay", "Loading"]) {
+      expect(full[name], name).toBeUndefined();
+      expect(lean[name], name).toBeUndefined();
+    }
   });
 
   it("compiles the patterns diagnostics out of production", () => {

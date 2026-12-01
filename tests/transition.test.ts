@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { transition } from "../src/ui/transition";
+import { transition } from "../src/motion/transition";
 
 describe("transition", () => {
   it("should return enter and leave functions", () => {

@@ -4,9 +4,9 @@
 //   import { transition, spring } from "sibu/motion";
 // ---------------------------------------------------------------------------
 
-export * from "./src/ui/transition";
-export * from "./src/ui/animationPresets";
-export * from "./src/ui/TransitionGroup";
-export * from "./src/ui/viewTransition";
-export * from "./src/ui/reducedMotion";
-export * from "./src/ui/springSignal";
+export * from "./src/motion/transition";
+export * from "./src/motion/animationPresets";
+export * from "./src/motion/TransitionGroup";
+export * from "./src/motion/viewTransition";
+export * from "./src/motion/reducedMotion";
+export * from "./src/motion/springSignal";

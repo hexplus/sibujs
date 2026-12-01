@@ -16,14 +16,54 @@ describe("ErrorBoundary coverage", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders the default ErrorDisplay fallback when no fallback provided", async () => {
+  it("renders the default fallback when no fallback provided", async () => {
     const boundary = ErrorBoundary(() => {
       throw new Error("default fallback boom");
     });
     document.body.appendChild(boundary);
     await flush();
-    expect(boundary.querySelector(".sibu-error-display")).not.toBeNull();
-    expect(boundary.textContent).toContain("default fallback boom");
+    const fallback = boundary.querySelector(".sibu-error-fallback");
+    expect(fallback).not.toBeNull();
+    expect(fallback?.getAttribute("role")).toBe("alert");
+    expect(fallback?.querySelector(".sibu-error-message")?.textContent).toBe("default fallback boom");
+    expect(fallback?.querySelector("button.sibu-error-retry")?.textContent).toBe("Retry");
+  });
+
+  it("injects no stylesheet", async () => {
+    const before = document.head.querySelectorAll("style").length;
+    const boundary = ErrorBoundary(() => {
+      throw new Error("unstyled");
+    });
+    document.body.appendChild(boundary);
+    await flush();
+    expect(document.head.querySelectorAll("style").length).toBe(before);
+  });
+
+  it("renders the default fallback's message as text, never markup", async () => {
+    const boundary = ErrorBoundary(() => {
+      throw new Error('<img src=x onerror="alert(1)">');
+    });
+    document.body.appendChild(boundary);
+    await flush();
+    expect(boundary.querySelector("img")).toBeNull();
+    expect(boundary.querySelector(".sibu-error-message")?.textContent).toBe('<img src=x onerror="alert(1)">');
+  });
+
+  it("the default fallback's Retry re-renders the children", async () => {
+    let fail = true;
+    const boundary = ErrorBoundary(() => {
+      if (fail) throw new Error("first run fails");
+      const ok = document.createElement("span");
+      ok.textContent = "recovered";
+      return ok;
+    });
+    document.body.appendChild(boundary);
+    await flush();
+    fail = false;
+    (boundary.querySelector("button.sibu-error-retry") as HTMLButtonElement).click();
+    await flush();
+    expect(boundary.querySelector(".sibu-error-fallback")).toBeNull();
+    expect(boundary.textContent).toBe("recovered");
   });
 
   it("calls onError when a child throws", async () => {

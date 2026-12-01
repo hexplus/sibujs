@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FocusTrap } from "../src/browser/a11y";
 import { checkLeaks, dispose } from "../src/core/rendering/dispose";
-import { FocusTrap } from "../src/ui/a11y";
 
 // ---------------------------------------------------------------------------
 // FocusTrap disposed before its queued microtasks run.

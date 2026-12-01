@@ -568,10 +568,13 @@ starts being about focus. The pattern that works:
 2. **Let a `machine` own the state**, so "is it open" and "what happens next" have
    one source of truth and an invalid transition is a no-op rather than a
    double commit.
-3. **Apply ARIA with `createDialogAria()`** (`sibujs/ui`), which generates the
-   `aria-labelledby` / `aria-describedby` ids — so two instances of the same
-   island on one page cannot collide on an `id`.
-4. **Move focus in, contain it, and put it back** with `createFocusManager()`.
+3. **Apply the dialog ARIA at setup**: `role="dialog"`, `aria-modal`, and
+   `aria-labelledby` / `aria-describedby` pointing at ids generated with
+   `createId()`, so two instances of the same island on one page cannot
+   collide on an `id`.
+4. **Move focus in, contain it, and put it back.** Query the dialog's focusable
+   descendants when it opens, cycle `Tab` among them, and return focus to the
+   element that opened it when it closes.
 5. **Handle `Escape` on the dialog element**, not on `document`, so two instances
    never fight over the keyboard.
 
@@ -588,10 +591,16 @@ const flow = machine({
 });
 
 const dialogEl = ctx.ref("@promotion");
-const aria = createDialogAria(dialogEl, { modal: true });
-titleEl.id = aria.titleId;
-descEl.id = aria.descriptionId;
-const focusManager = createFocusManager(dialogEl);
+const titleId = createId("dialog-title");
+const descriptionId = createId("dialog-desc");
+dialogEl.setAttribute("role", "dialog");
+dialogEl.setAttribute("aria-modal", "true");
+dialogEl.setAttribute("aria-labelledby", titleId);
+dialogEl.setAttribute("aria-describedby", descriptionId);
+titleEl.id = titleId;
+descEl.id = descriptionId;
+const focusable = () =>
+  Array.from(dialogEl.querySelectorAll("button:not([disabled]), [href], input:not([disabled])"));
 
 ctx.show(dialogEl, () => flow.matches("promotion-required"));
 ctx.on(dialogEl, "keydown", (event) => { /* Escape → CANCEL; Tab → cycle */ });
@@ -602,16 +611,18 @@ ctx.on(dialogEl, "keydown", (event) => { /* Escape → CANCEL; Tab → cycle */ 
 transition — a second click, or a click racing the keyboard, does nothing. No
 `let committed = false` to remember to reset.
 
-**`FocusTrap` vs `createFocusManager`.** `FocusTrap` (`sibujs/ui`) creates a
+**`FocusTrap` vs querying the dialog.** `FocusTrap` (`sibujs/browser`) creates a
 wrapper element around the nodes it traps, which suits mounted content. For
-markup the server already rendered, `createFocusManager` reads the focusable
-descendants of the element you give it and leaves the DOM alone — the right tool
-on the enhanced side.
+markup the server already rendered, reading the focusable descendants of the
+dialog element leaves the DOM alone, which is the right approach on the enhanced
+side.
 
-**`dialog()` (`sibujs/ui`)** owns open/close state plus an app-wide Escape stack.
-It is the right choice when nothing else owns "is it open". When a `machine`
-already does, using both means two sources of truth for one fact; pick one. The
-chess example picks the machine, and says so in a comment.
+**Dialog components** (open/close state, an app-wide Escape stack, styling) are
+not part of the framework; they live in the separate
+[sibujs-ui](https://github.com/hexplus/sibujs-ui) library. Inside an island
+where a `machine` already owns "is it open", keep that single source of truth
+rather than adding a second one. The chess example picks the machine, and says
+so in a comment.
 
 **Reduced motion.** If the dialog animates, opt out:
 
@@ -709,7 +720,7 @@ npm run example:serve         # → http://localhost:5099/examples/chess/
 | Focus jumps to the top of the page when a region updates | A node holding focus was replaced | Use `enhance` (or `ctx.show`) for that region instead of re-rendering it |
 | An enhanced element is ignored, with a dev warning | It is still owned by a live enhancement | Dispose the first one; the marker tracks current ownership |
 | Content stays behind after unmounting a `when()` | `when` inserts its branch as a *sibling* of its anchor | Wrap it: `mount(() => div(when(...)), slot)` |
-| Two `id`s collide across island instances | Ids written in server markup are duplicated per instance | Generate them at setup (`createId()`, `createDialogAria()`) |
+| Two `id`s collide across island instances | Ids written in server markup are duplicated per instance | Generate them at setup with `createId()` |
 | `ctx.each` throws about an unknown binding key | A typo in the descriptor (`txt`, `classes`, `attrs`) | The dev error names the index and key; the fields are `text`, `attr`, `class`, `show`, `on`, `cleanup` |
 | A flash of the wrong value on activation | The first binding run disagreed with the server markup | Seed the signal with the value the server rendered |
 
@@ -728,7 +739,7 @@ npm run example:serve         # → http://localhost:5099/examples/chess/
 | Large or frequently updated grid | Separate invalidation domains, or one signal per cell |
 | Multiple widget instances | Feature-local state created inside the island setup |
 | A page owned by another framework | An incremental island — see [`docs/interop.md`](interop.md) |
-| A modal inside an enhanced island | Server-rendered markup + `machine` + `ctx.show()` + `createDialogAria` / `createFocusManager` |
+| A modal inside an enhanced island | Server-rendered markup + `machine` + `ctx.show()` + ARIA ids from `createId()` + focus handling |
 
 ---
 
@@ -785,5 +796,5 @@ Because there's no build step, no global framework state to pollute, and the
 runtime is small with built-in URL/HTML sanitization and prototype-pollution
 guards, `enhance`/islands are a good fit for **third-party widgets** dropped into
 a host page — a comment box, a pricing calculator, a status widget. Scope your
-ids with `createId()` and your styles with the scoped-style helpers, and the
+ids with `createId()` and your styles with a unique class prefix, and the
 widget stays isolated from its host.

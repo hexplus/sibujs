@@ -24,10 +24,10 @@ import { a, button, meta } from "../src/core/rendering/html";
 import { SVG_NS, tagFactory } from "../src/core/rendering/tagFactory";
 import { signal } from "../src/core/signals/signal";
 import { preloadImage } from "../src/performance/domRecycler";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { collectStream, renderToStream, renderToString } from "../src/platform/ssr";
 import { bindAttribute, bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { type MetaRefreshDecision, resolveMetaRefreshPolicy } from "../src/utils/metaRefresh";
 import { runModule } from "./helpers/buildTransformHarness";
 

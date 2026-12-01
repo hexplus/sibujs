@@ -250,7 +250,6 @@ const MODULE_ENTRY_POINTS: Record<string, string> = {
   browser: "./browser.ts",
   patterns: "./patterns.ts",
   motion: "./motion.ts",
-  ui: "./ui.ts",
   widgets: "./widgets.ts",
   ssr: "./ssr.ts",
   "ssr/dom": "./ssr-dom.ts",

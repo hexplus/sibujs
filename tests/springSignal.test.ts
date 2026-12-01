@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { springSignal } from "../src/ui/springSignal";
+import { springSignal } from "../src/motion/springSignal";
 
 // ---------------------------------------------------------------------------
 // rAF harness — capture scheduled callbacks so the test drives frame timing

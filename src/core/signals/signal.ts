@@ -4,6 +4,8 @@ import { notifySubscribers, recordDependency } from "../../reactivity/track";
 import { DEV } from "../dev";
 import { emitDevtools } from "../devtoolsHook";
 
+declare const __SIBU_DEV__: boolean | undefined;
+
 // Phantom brand symbol — exists only in the type system, never at runtime.
 declare const __accessor: unique symbol;
 
@@ -56,6 +58,12 @@ const _g = globalThis as any;
  * context subscribes to the signal; the setter accepts a value or an updater.
  */
 export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T> {
+  // Read once per call, into a local: with the define it folds to a literal and
+  // every `dev` test below is removed with its body; without one it costs a
+  // single global lookup here instead of one per guard. It must stay the FIRST
+  // statement: esbuild inlines a local `const` only from the leading run of
+  // declarations, so anything above it would keep the dev code in production.
+  const dev = typeof __SIBU_DEV__ !== "undefined" ? __SIBU_DEV__ : DEV;
   // Pre-initialize every internal field the reactivity core touches. This
   // keeps the V8 hidden class stable across all signals — inline caches in
   // recordDependency / notifySubscribers / link helpers stay monomorphic
@@ -94,7 +102,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
     _d: false,
     _validate: undefined,
   };
-  const debugName = DEV ? options?.name : undefined;
+  const debugName = dev ? options?.name : undefined;
   const equalsFn = options?.equals;
 
   // Debug name is pre-declared on the state shape so the hidden class stays
@@ -117,9 +125,19 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
   // giving them their own closure with no branch on `equalsFn` lets the JIT
   // inline it. Signals with custom equals pay the extra call, same as before.
   //
-  // Dev-mode devtools hook emission lives behind the cached `DEV` so
-  // production closures don't carry the branch either.
+  // Dev-mode devtools emission is decided once, here, through `dev` (the inline
+  // `__SIBU_DEV__` test above) rather than `DEV`: a bundler inlines an imported
+  // `DEV` only after it has removed dead code, so `if (DEV) { … }` survived in
+  // every production app as `if(!1){…}`. `dev` is read only at this level and
+  // never inside a setter closure, because a captured local is not inlined
+  // either; the closures see `onUpdate`, which folds to `undefined`.
   // ---------------------------------------------------------------------------
+  const onUpdate = dev
+    ? (prev: T, newValue: T): void => {
+        const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
+        if (hook) emitDevtools(hook, "signal:update", { signal: state, name: debugName, oldValue: prev, newValue });
+      }
+    : undefined;
   let set: SetState<T>;
 
   if (equalsFn) {
@@ -129,23 +147,19 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
       if (equalsFn(prev, newValue)) return;
       state.value = newValue;
       state.__v++;
-      if (DEV) {
-        const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
-        if (hook) emitDevtools(hook, "signal:update", { signal: state, name: debugName, oldValue: prev, newValue });
-      }
+      if (onUpdate) onUpdate(prev, newValue);
       if (!enqueueBatchedSignal(state as ReactiveSignal)) {
         notifySubscribers(state as ReactiveSignal);
       }
     };
-  } else if (DEV) {
+  } else if (onUpdate) {
     set = (next) => {
       const prev = state.value;
       const newValue = typeof next === "function" ? (next as (p: T) => T)(prev) : next;
       if (Object.is(newValue, prev)) return;
       state.value = newValue;
       state.__v++;
-      const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
-      if (hook) emitDevtools(hook, "signal:update", { signal: state, name: debugName, oldValue: prev, newValue });
+      onUpdate(prev, newValue);
       if (!enqueueBatchedSignal(state as ReactiveSignal)) {
         notifySubscribers(state as ReactiveSignal);
       }
@@ -165,7 +179,7 @@ export function signal<T>(initial: T, options?: SignalOptions<T>): StateTuple<T>
     };
   }
 
-  if (DEV) {
+  if (dev) {
     const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
     if (hook) emitDevtools(hook, "signal:create", { signal: state, name: debugName, getter: get, initial });
   }

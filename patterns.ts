@@ -5,7 +5,12 @@
 // ---------------------------------------------------------------------------
 
 // State patterns
+export * from "./src/core/signals/deepSignal";
+export * from "./src/core/signals/store";
 export * from "./src/patterns/machine";
+// Moved from `sibujs/ui` in 5.0.
+export * from "./src/patterns/eventBus";
+export * from "./src/patterns/lazyEffect";
 export * from "./src/patterns/persist";
 export * from "./src/patterns/optimistic";
 export * from "./src/patterns/timeTravel";

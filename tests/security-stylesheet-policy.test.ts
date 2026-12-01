@@ -24,11 +24,11 @@ import { dispose } from "../src/core/rendering/dispose";
 import { html } from "../src/core/rendering/htm";
 import { link } from "../src/core/rendering/html";
 import { signal } from "../src/core/signals/signal";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { enhance } from "../src/platform/enhance";
 import { Head } from "../src/platform/head";
 import { collectStream, renderToStream, renderToString } from "../src/platform/ssr";
 import { bindAttribute, bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { setSafeAttribute, setTrustedAttribute } from "../src/utils/setSafeAttribute";
 import { runModule } from "./helpers/buildTransformHarness";
 

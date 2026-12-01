@@ -19,7 +19,7 @@ import {
   context, lazy, Suspense, ErrorBoundary,
 } from "sibujs";
 import { globalStore } from "sibujs/patterns";
-import { VirtualList } from "sibujs/ui";
+import { VirtualList } from "sibujs/performance";
 import { createRouter, RouterLink, Route, Outlet } from "sibujs/plugins";
 
 // ---------------------------------------------------------------------------

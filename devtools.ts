@@ -13,3 +13,5 @@ export * from "./src/devtools/componentProfiler";
 export * from "./src/devtools/devtoolsOverlay";
 export * from "./src/devtools/introspect";
 export * from "./src/devtools/signalGraph";
+// Dev-only double-run helpers. They lived in the root entry until 5.0.
+export * from "./src/core/strict";

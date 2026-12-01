@@ -810,7 +810,7 @@ function Clock() {
 
 ### Object Store (`store`)
 
-For structured state objects with multiple properties, SibuJS provides `store`:
+For structured state objects with multiple properties, SibuJS provides `store` (from `sibujs/patterns`):
 
 **Svelte:**
 ```ts
@@ -828,20 +828,20 @@ appState.update(state => ({ ...state, count: state.count + 1 }));
 
 **SibuJS:**
 ```ts
-import { store } from "sibujs";
+import { store } from "sibujs/patterns";
 
-const [store, { setState, reset, subscribe, subscribeKey }] = store({
+const [state, { setState, reset, subscribe, subscribeKey }] = store({
   count: 0,
   name: "Alice",
   theme: "light",
 });
 
 // Read individual properties reactively
-store.count;   // reactive -- tracks dependency
-store.name;    // reactive
+state.count;   // reactive -- tracks dependency
+state.name;    // reactive
 
 // Update specific fields
-setState({ count: store.count + 1 });
+setState({ count: state.count + 1 });
 
 // Subscribe to specific key changes
 subscribeKey("theme", (newTheme, oldTheme) => {
@@ -1294,7 +1294,7 @@ Use this checklist when converting a Svelte project to SibuJS. Work through each
 - [ ] Replace `store.set(value)` with `setter(value)`
 - [ ] Replace `store.update(fn)` with `setter(fn)` (SibuJS setters accept updater functions)
 - [ ] Replace `store.subscribe(fn)` with `effect(() => { fn(getter()) })`
-- [ ] For complex object stores, consider using `store` for structured state
+- [ ] For complex object stores, consider using `store` from `sibujs/patterns` for structured state
 
 ### Lifecycle
 
@@ -1318,8 +1318,8 @@ Use this checklist when converting a Svelte project to SibuJS. Work through each
 
 ### Styles
 
-- [ ] Move `<style>` blocks to external CSS files, or use `scopedStyle()` / `withScopedStyle()` from `sibujs/ui`
-- [ ] Svelte's automatic style scoping is replaced by SibuJS's explicit `scopedStyle()` utility from `sibujs/ui`
+- [ ] Move `<style>` blocks to external CSS files or CSS modules
+- [ ] Svelte's automatic style scoping has no built-in equivalent: scope styles with CSS modules or a per-component class prefix
 
 ### Advanced
 
@@ -1548,7 +1548,7 @@ mount(TodoApp, document.getElementById("app"));
 ### What you trade
 
 - **More verbose templates.** `div([ ... ])` is more characters than `<div>...</div>`. This is the cost of avoiding a compiler.
-- **No automatic style scoping.** Use `scopedStyle()` from `sibujs/ui` or external CSS solutions.
+- **No automatic style scoping.** Use external CSS, CSS modules, or a per-component class prefix.
 - **Manual event modifiers.** No `|preventDefault` shorthand -- call methods directly on the event object.
 - **Explicit element references for lifecycle.** `onUnmount` requires you to pass the element, whereas Svelte scopes lifecycle to the component automatically.
 

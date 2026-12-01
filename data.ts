@@ -17,5 +17,5 @@ export * from "./src/data/offlineStore";
 export * from "./src/data/routeLoader";
 
 // Real-time connections
-export * from "./src/ui/socket";
-export * from "./src/ui/stream";
+export * from "./src/data/socket";
+export * from "./src/data/stream";

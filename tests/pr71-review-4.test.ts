@@ -3,10 +3,9 @@ import { imageLoader } from "../src/browser/imageLoader";
 import { setRuntimeErrorHandler } from "../src/core/errors";
 import { effect } from "../src/core/signals/effect";
 import { signal } from "../src/core/signals/signal";
+import { socket } from "../src/data/socket";
 import { globalStore } from "../src/patterns/globalStore";
 import { transition } from "../src/reactivity/concurrent";
-import { socket } from "../src/ui/socket";
-import { select } from "../src/widgets/Select";
 
 const settle = async () => {
   for (let i = 0; i < 3; i++) {
@@ -407,62 +406,3 @@ describe("globalStore reentrant notification order", () => {
 // ---------------------------------------------------------------------------
 // 5. Select Home/End and aria-activedescendant skip disabled options.
 // ---------------------------------------------------------------------------
-describe("Select Home/End with disabled options", () => {
-  function setup(isDisabled: (item: string) => boolean) {
-    const items = ["first", "enabled", "other", "last"];
-    const s = select({ items, isDisabled });
-    const listbox = document.createElement("ul");
-    const options = items.map((item) => {
-      const li = document.createElement("li");
-      li.textContent = item;
-      listbox.appendChild(li);
-      return li;
-    });
-    document.body.appendChild(listbox);
-    const teardown = s.bind({ listbox, option: (_item, i) => options[i] });
-    const key = (k: string) => listbox.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
-    const active = () => {
-      const id = listbox.getAttribute("aria-activedescendant");
-      return id ? (document.getElementById(id)?.textContent ?? null) : null;
-    };
-    return { s, key, active, teardown, options };
-  }
-
-  it("Home skips a disabled first option and End a disabled last option", () => {
-    const { s, key, active, teardown } = setup((item) => item === "first" || item === "last");
-    key("Home");
-    expect(s.highlightedIndex()).toBe(1);
-    expect(active()).toBe("enabled");
-    key("End");
-    expect(s.highlightedIndex()).toBe(2);
-    expect(active()).toBe("other");
-    teardown();
-  });
-
-  it("with every option disabled, Home and End leave the highlight unchanged", () => {
-    const { s, key, active, teardown } = setup(() => true);
-    key("Home");
-    key("End");
-    expect(s.highlightedIndex()).toBe(-1);
-    expect(active()).toBeNull();
-    teardown();
-  });
-
-  it("a changed disabled predicate is honoured and never exposes a disabled active descendant", () => {
-    const [blocked, setBlocked] = signal<string[]>([]);
-    const { s, key, active, teardown, options } = setup((item) => blocked().includes(item));
-    key("Home");
-    expect(active()).toBe("first");
-
-    setBlocked(["first"]);
-    expect(active()).toBeNull();
-    expect(options[0].getAttribute("aria-disabled")).toBe("true");
-
-    key("Home");
-    expect(s.highlightedIndex()).toBe(1);
-    setBlocked(["first", "last"]);
-    key("End");
-    expect(active()).toBe("other");
-    teardown();
-  });
-});

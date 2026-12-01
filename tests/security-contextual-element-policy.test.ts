@@ -31,12 +31,12 @@ import { customElement, meta } from "../src/core/rendering/html";
 import { SVG_NS, tagFactory } from "../src/core/rendering/tagFactory";
 import { signal } from "../src/core/signals/signal";
 import { DOMPool } from "../src/performance/domRecycler";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { enhance } from "../src/platform/enhance";
 import { Head } from "../src/platform/head";
 import { collectStream, renderToDocument, renderToStream, renderToString } from "../src/platform/ssr";
 import { bindAttribute, bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { contextualAttributeRefusal, isBlockedElement } from "../src/utils/elementPolicy";
 import { type MetaRefreshDecision, resolveMetaRefreshPolicy } from "../src/utils/metaRefresh";
 

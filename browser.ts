@@ -37,3 +37,9 @@ export * from "./src/browser/vibrate";
 export * from "./src/browser/favicon";
 export * from "./src/browser/textSelection";
 export * from "./src/browser/imageLoader";
+// Moved from `sibujs/ui` in 5.0.
+export * from "./src/browser/a11y";
+export * from "./src/browser/embed";
+export * from "./src/browser/intersection";
+export * from "./src/browser/timers";
+export * from "./src/platform/customElement";

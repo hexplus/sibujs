@@ -10,9 +10,9 @@
  */
 
 import { describe, expect, it } from "vitest";
+import { bindAttrs, bindBoolAttr, bindData } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { bindAttribute } from "../src/reactivity/bindAttribute";
-import { bindAttrs, bindBoolAttr, bindData } from "../src/ui/reactiveAttr";
 
 // Values whose handling must be identical across every writer.
 const DANGEROUS_URLS = [

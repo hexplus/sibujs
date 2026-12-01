@@ -15,7 +15,6 @@
 import { describe, expect, it } from "vitest";
 import { formatCurrency } from "../../src/browser/format";
 import { action, copyOnClick } from "../../src/core/rendering/action";
-import { input } from "../../src/core/rendering/html";
 import { signal } from "../../src/core/signals/signal";
 import { debounce } from "../../src/data/debounce";
 import { mutation } from "../../src/data/mutation";
@@ -24,6 +23,7 @@ import { query } from "../../src/data/query";
 import { throttle } from "../../src/data/throttle";
 import type { defineComponent } from "../../src/patterns/componentProps";
 import type { validateProps } from "../../src/patterns/contracts";
+import { eventBus } from "../../src/patterns/eventBus";
 import { withDefaults } from "../../src/patterns/hoc";
 import type { machine } from "../../src/patterns/machine";
 import { persisted } from "../../src/patterns/persist";
@@ -33,9 +33,6 @@ import type { wasm } from "../../src/platform/wasm";
 import { lazyModule } from "../../src/plugins/modular";
 import type { AsyncComponent, Component, LazyComponent, RouteDef } from "../../src/plugins/router";
 import { createMemoryRouter, createRouter } from "../../src/plugins/router";
-import { eventBus } from "../../src/ui/eventBus";
-import { bindField, form } from "../../src/ui/form";
-import { formAction } from "../../src/ui/formAction";
 
 /** Compile-time assertion helper — no runtime cost, no new dependency. */
 const expectType = <T>(_value: T): void => undefined;
@@ -247,25 +244,6 @@ describe("public API type contracts", () => {
     expect(el).toBeTruthy();
   });
 
-  it("bindField preserves the field's value type (TYPE-010)", () => {
-    const f = form({ name: { initial: "ada" } });
-    const bound = bindField(f.fields.name);
-
-    // Was `() => unknown`, which forced a cast at every call site even though
-    // the helper documents itself as returning props ready for a tag factory.
-    expectType<() => string>(bound.value);
-
-    // And it now spreads onto a typed tag factory with no cast at all.
-    const el = input(bindField(f.fields.name));
-    expect(el.tagName).toBe("INPUT");
-
-    // Residual, deliberately not fixed: a `<select multiple>` binds `string[]`
-    // while `SelectProps.value` is `reactive<string>`. Modelling multi-select in
-    // the tag-factory prop types is a wider change. See final-pre-rc-findings.
-    const multi = form({ tags: { initial: ["a"] as string[] } });
-    expectType<() => string[]>(bindField(multi.fields.tags).value);
-  });
-
   // debounce / throttle / previous / persisted retain effects, timers and a
   // global `storage` listener. Their runtime values always carried `dispose()`,
   // but the declared return types hid it, so valid cleanup failed to compile.
@@ -308,32 +286,6 @@ describe("public API type contracts", () => {
       mod.loaded = true;
     }).toThrow(TypeError);
     expect(mod.loaded).toBe(false);
-  });
-
-  // `onSubmit` forwards exactly one FormData. It must only exist on handles
-  // whose action accepts that call.
-  it("formAction exposes onSubmit only for FormData actions", () => {
-    const save = formAction(async (data: FormData) => data.get("title"));
-    expectType<(e: Event) => void>(save.onSubmit);
-
-    const optional = formAction(async (data?: FormData) => data);
-    expectType<(e: Event) => void>(optional.onSubmit);
-
-    const numeric = formAction(async (count: number) => count * 2);
-    // @ts-expect-error a numeric action cannot be a submit handler
-    void numeric.onSubmit;
-
-    const none = formAction(async () => "ok");
-    // @ts-expect-error a zero-argument action cannot be a submit handler
-    void none.onSubmit;
-
-    const multi = formAction(async (data: FormData, extra: string) => `${data}${extra}`);
-    // @ts-expect-error onSubmit passes one argument; this action requires two
-    void multi.onSubmit;
-
-    // Everything else is available on every handle.
-    expectType<() => boolean>(numeric.pending);
-    expect(typeof numeric.run).toBe("function");
   });
 
   // withDefaults() used to return Component<Partial<P>>, so a required prop

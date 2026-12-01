@@ -162,9 +162,8 @@ plugin(analyticsPlugin);
 ```ts
 import {
   div, h1, h2, h3, p, img, button, span, nav, input, form, label,
-  mount, each, when,
+  mount, each, when, signal, derived,
 } from "sibujs";
-import { form as createForm, required, email as emailValidator } from "sibujs/ui";
 import { Trans, translated } from "sibujs/plugins";
 
 // ---------------------------------------------------------------------------
@@ -241,22 +240,41 @@ function CartPage(): HTMLElement {
 // Checkout Form
 // ---------------------------------------------------------------------------
 
-function CheckoutPage(): HTMLElement {
-  const { fields, handleSubmit, isValid } = createForm({
-    name: { initial: "", validators: [required("Name is required")] },
-    email: {
-      initial: "",
-      validators: [
-        required("Email is required"),
-        emailValidator("Invalid email"),
-      ],
-    },
-  });
+// A field is three signals: its value, whether it was touched, and its first
+// failing rule (or null). For styled fields with labels and error messages,
+// sibujs-ui ships `Field` and the `Form*` components.
+type Rule = (value: string) => string | null;
+const requiredRule = (message: string): Rule => (v) => (v.trim() ? null : message);
+const emailRule = (message: string): Rule => (v) => (/^[^@\s]+@[^@\s]+$/.test(v) ? null : message);
 
-  const onSubmit = handleSubmit((values) => {
-    console.log("Order placed:", values, "Items:", cartItems());
-    // In production: send to API, handle response
+function field(rules: Rule[]) {
+  const [value, set] = signal("");
+  const [touched, setTouched] = signal(false);
+  const error = derived(() => {
+    for (const rule of rules) {
+      const message = rule(value());
+      if (message) return message;
+    }
+    return null;
   });
+  return { value, set, touched, touch: () => setTouched(true), error };
+}
+
+function CheckoutPage(): HTMLElement {
+  const fields = {
+    name: field([requiredRule("Name is required")]),
+    email: field([requiredRule("Email is required"), emailRule("Invalid email")]),
+  };
+  const isValid = derived(() => fields.name.error() === null && fields.email.error() === null);
+
+  const onSubmit = (e: Event) => {
+    e.preventDefault();
+    fields.name.touch();
+    fields.email.touch();
+    if (!isValid()) return;
+    console.log("Order placed:", { name: fields.name.value(), email: fields.email.value() }, "Items:", cartItems());
+    // In production: send to API, handle response
+  };
 
   return form({
     class: "checkout-form",

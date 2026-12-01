@@ -22,10 +22,10 @@ import { describe, expect, it } from "vitest";
 import { html } from "../src/core/rendering/htm";
 import { div } from "../src/core/rendering/html";
 import { signal } from "../src/core/signals/signal";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { enhance } from "../src/platform/enhance";
 import { bindAttribute, bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { setSafeAttribute } from "../src/utils/setSafeAttribute";
 
 const PAYLOAD = "<script>window.__XSS = true</script>";

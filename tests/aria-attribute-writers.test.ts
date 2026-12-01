@@ -12,11 +12,11 @@ import { div, span } from "../src/core/rendering/html";
 import { tagFactory } from "../src/core/rendering/tagFactory";
 import { derived } from "../src/core/signals/derived";
 import { signal } from "../src/core/signals/signal";
+import { bindAttrs, bindBoolAttr } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { enhance } from "../src/platform/enhance";
 import { collectStream, hydrate, renderToStream, renderToString } from "../src/platform/ssr";
 import { bindAttribute, bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs, bindBoolAttr } from "../src/ui/reactiveAttr";
 import { runModule } from "./helpers/buildTransformHarness";
 
 const SVG_NS = "http://www.w3.org/2000/svg";

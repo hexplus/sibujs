@@ -19,11 +19,10 @@ import * as core from "./index";
 // why it lives in `cdn.full.global.js` instead: pages that want `machine` ask
 // for it, and pages that want `signal` are not charged for it.
 //
-// `sibujs/ui` is in neither. It is the framework's UI-behaviour layer — form
-// handling, a11y primitives, virtual lists, transitions, toasts — which most
-// pages never touch, and it exports its own `dialog` and `form` that are NOT
-// the element tag factories of the same name, so merging it would put two
-// unrelated meanings on one key. It stays bundler-only.
+// The other subpaths (`sibujs/browser`, `sibujs/performance`, `sibujs/motion`,
+// and the rest) are in neither: most pages never touch them, so they stay
+// bundler-only. Visual components are not part of the framework at all; they
+// live in sibujs-ui.
 //
 // `globalThis` rather than `window`, so the bundle also self-registers in a
 // worker. In a browser they are the same object. See `tsup.cdn.config.ts` for

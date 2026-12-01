@@ -1,11 +1,11 @@
 // Regression tests for the round-5 deep-review fixes.
 import { afterEach, describe, expect, it } from "vitest";
+import { aria } from "../src/browser/a11y";
 import { dispose } from "../src/core/rendering/dispose";
 import { signal } from "../src/core/signals/signal";
 import { renderToDocument } from "../src/platform/ssr";
 import { createRouter, destroyRouter, RouterLink } from "../src/plugins/router";
 import { createSSRRouter } from "../src/plugins/routerSSR";
-import { aria } from "../src/ui/a11y";
 
 describe("router resolvePath: param-prefix interpolation", () => {
   afterEach(() => {

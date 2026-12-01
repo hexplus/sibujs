@@ -14,7 +14,7 @@ import {
   slideIn,
   slideOut,
   stagger,
-} from "../src/ui/animationPresets";
+} from "../src/motion/animationPresets";
 
 // ---------------------------------------------------------------------------
 // Web Animations API is not implemented in jsdom. We stub el.animate() to

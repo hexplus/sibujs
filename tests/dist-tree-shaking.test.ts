@@ -36,7 +36,9 @@ import { afterEach, describe, expect, it } from "vitest";
 // - A published chunk merges modules, so one module's top-level side effect
 //   keeps it alive for anyone importing a neighbour. The action registry
 //   registered its five built-ins at load and rode along with `mount()`; it is
-//   now created on first use. The action marker below guards that.
+//   now created on first use. The action marker below guards that, and the
+//   slot markers guard the hydration and stream-boundary slots, which had
+//   the same problem on a smaller scale.
 // ---------------------------------------------------------------------------
 
 const ROOT = resolve(__dirname, "..");
@@ -45,6 +47,9 @@ const INDEX = resolve(DIST, "index.js");
 const BUILD = resolve(DIST, "build.js");
 const ISLANDS_MARKER = "sibujs.islands.registry.v1";
 const ACTIONS_MARKER = "sibujs.actions.v1";
+// Global slots created on first use (TODO.md rule 8). A client app that never
+// hydrates or streams must not carry them.
+const LAZY_SLOT_MARKERS = ["sibujs.hydration.v2", "sibujs.streamBoundary.v1"];
 // Explanatory text behind a `DEV ? … : ""` ternary in the attribute policy,
 // which every DOM app pulls in. It survives only if `DEV` does not fold.
 const DEV_ONLY_MARKER = "missing or non-numeric delay";
@@ -89,6 +94,7 @@ describe.skipIf(!built && !onCI)("minimal imports from the built package", () =>
     expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(budget(imports));
     expect(text).not.toContain(ISLANDS_MARKER);
     expect(text).not.toContain(ACTIONS_MARKER);
+    for (const marker of LAZY_SLOT_MARKERS) expect(text).not.toContain(marker);
     // A tag factory the app never imported.
     expect(text).not.toContain('"figcaption"');
   });
@@ -104,6 +110,15 @@ describe.skipIf(!built && !onCI)("minimal imports from the built package", () =>
   it("folds DEV in a production consumer", async () => {
     const { text } = await consumer(["signal", "div", "mount"]);
     expect(text).not.toContain(DEV_ONLY_MARKER);
+  });
+
+  it("drops the signal devtools hooks from a production consumer", async () => {
+    // Guarded by the inline define test: behind `if (DEV) { … }` they survived
+    // as dead `if(!1){…}` blocks, because the import is inlined after dead
+    // code is removed.
+    const { text } = await consumer(["signal"]);
+    expect(text).not.toContain("signal:create");
+    expect(text).not.toContain("signal:update");
   });
 
   it("declares DEV as a const in the published chunks", () => {

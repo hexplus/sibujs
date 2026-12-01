@@ -8,8 +8,6 @@
 
 // Components
 export * from "./src/components/ErrorBoundary";
-export * from "./src/components/ErrorDisplay";
-export * from "./src/components/Loading";
 // Runtime error pipeline — one place to observe errors the runtime caught
 // and contained (effects, bindings, cleanups, the scheduler).
 export {
@@ -50,7 +48,6 @@ export * from "./src/core/rendering/fragment";
 export { __renderParsedTemplate, html } from "./src/core/rendering/htm";
 // HTML tag factories (including SVG with correct namespace)
 export * from "./src/core/rendering/html";
-export * from "./src/core/rendering/keepAlive";
 export type { SuspenseProps } from "./src/core/rendering/lazy";
 // Lazy loading & Suspense
 export { lazy, Suspense, takePendingError } from "./src/core/rendering/lazy";
@@ -91,7 +88,6 @@ export type {
 export type { Component, Dispose, NodeChild, NodeChildren } from "./src/core/rendering/types";
 export * from "./src/core/signals/array";
 export * from "./src/core/signals/asyncDerived";
-export * from "./src/core/signals/deepSignal";
 export * from "./src/core/signals/derived";
 export * from "./src/core/signals/effect";
 export * from "./src/core/signals/lifecycleScope";
@@ -100,7 +96,6 @@ export * from "./src/core/signals/ref";
 // integration with state SibuJS does not own (domain engines, media elements,
 // editors, sockets), where invalidation is explicit rather than pretended.
 export * from "./src/core/signals/signal";
-export * from "./src/core/signals/store";
 export * from "./src/core/signals/watch";
 export * from "./src/core/signals/writable";
 // SSR context.
@@ -123,7 +118,6 @@ export {
   type SSRStore,
   withSSR,
 } from "./src/core/ssr-context";
-export * from "./src/core/strict";
 // Islands & progressive enhancement — attach fine-grained reactivity to
 // existing (server-rendered) HTML with no build step. The third rendering mode
 // alongside mount() and hydrate().

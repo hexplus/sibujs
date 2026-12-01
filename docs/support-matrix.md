@@ -10,6 +10,11 @@ roots, each with its own bundled npm.
 Package under test: `sibujs@4.0.0-rc.1`, installed from a real `npm pack` tarball in
 throwaway consumer projects — never a workspace link.
 
+Subpath counts below are the ones certified for that release. Since 5.0 the
+`sibujs/ui` subpath no longer exists (visual components moved to the separate
+[sibujs-ui](https://github.com/hexplus/sibujs-ui) library), so the current
+package declares one code subpath fewer than the counts recorded here.
+
 ## Browsers
 
 | Environment | Status | Evidence |

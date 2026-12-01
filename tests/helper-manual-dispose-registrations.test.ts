@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { focus } from "../src/browser/a11y";
 import { checkLeaks, dispose } from "../src/core/rendering/dispose";
-import { focus } from "../src/ui/a11y";
-import { createListbox } from "../src/ui/a11yPrimitives";
-import { hover } from "../src/ui/hover";
 
 // ---------------------------------------------------------------------------
 // Manually disposing a DOM helper releases its node-level registration.
@@ -25,11 +23,7 @@ interface Helper {
   events: string[];
 }
 
-const HELPERS: Helper[] = [
-  { name: "hover()", attach: (el) => hover(el).dispose, events: ["pointerenter", "pointerleave"] },
-  { name: "focus().bind()", attach: (el) => focus().bind(el), events: ["focus", "blur"] },
-  { name: "createListbox()", attach: (el) => createListbox(el).dispose, events: ["keydown", "click"] },
-];
+const HELPERS: Helper[] = [{ name: "focus().bind()", attach: (el) => focus().bind(el), events: ["focus", "blur"] }];
 
 let el: HTMLElement | null = null;
 
