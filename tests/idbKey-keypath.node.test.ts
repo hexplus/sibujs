@@ -72,6 +72,15 @@ describe("resolveKeyPath — Blob and File properties", () => {
 let dbn = 0;
 const freshName = () => `keypath-spec-${dbn++}`;
 
+/** Whether this runtime's structured clone keeps a File a File. */
+function fileSurvivesClone(): boolean {
+  try {
+    return structuredClone(new File([""], "probe.txt")) instanceof File;
+  } catch {
+    return false;
+  }
+}
+
 describe("offlineStore — spec key paths", () => {
   let warn: ReturnType<typeof vi.spyOn>;
   beforeEach(() => {
@@ -89,7 +98,21 @@ describe("offlineStore — spec key paths", () => {
     store.close();
   });
 
-  it("coalesces edits keyed by a File's name", async () => {
+  it("coalesces edits keyed by a Blob's type", async () => {
+    type Doc = { attachment: Blob; text: string };
+    const store = await offlineStore<Doc>({ name: freshName(), keyPath: "attachment.type", autoSync: false });
+    await store.put({ attachment: new Blob(["v1"], { type: "text/plain" }), text: "one" });
+    await store.put({ attachment: new Blob(["v2"], { type: "text/plain" }), text: "two" });
+    await store.put({ attachment: new Blob(["x"], { type: "image/png" }), text: "other" });
+    expect(store.pendingCount()).toBe(2);
+    store.close();
+  });
+
+  // fake-indexeddb reads the key from a structured clone of the record, and
+  // Node before 24 clones a File into a plain Blob, dropping `name`, so the
+  // database itself cannot find the key there. Browsers keep the File; the
+  // resolveKeyPath tests above cover `name` / `lastModified` on every Node.
+  it.runIf(fileSurvivesClone())("coalesces edits keyed by a File's name", async () => {
     type Doc = { attachment: File; text: string };
     const store = await offlineStore<Doc>({ name: freshName(), keyPath: "attachment.name", autoSync: false });
     await store.put({ attachment: new File(["v1"], "a.txt"), text: "one" });
