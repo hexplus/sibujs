@@ -101,15 +101,15 @@ describe("compileHtmlTemplates - coverage edge cases", () => {
 
   it("appends aliased imports only for helpers it uses", () => {
     const staticOnly = compile("const a = html`<p>plain</p>`;").code ?? "";
-    expect(staticOnly).not.toContain("sibujs/ui");
+    expect(staticOnly).not.toContain("bindAttrs");
     const dynamic = compile("const a = html`<p title=${t}>${c}</p>`;").code ?? "";
     expect(dynamic).toContain(
       'import { Fragment as __sibujs$Fragment, dispose as __sibujs$dispose, registerDisposer as __sibujs$registerDisposer } from "sibujs";',
     );
     const executed = compile("const a = html`${t}`;").code ?? "";
     expect(executed).toContain('import { __renderParsedTemplate as __sibujs$run } from "sibujs";');
-    expect(executed).not.toContain("sibujs/ui");
-    expect(dynamic).toContain('import { bindAttrs as __sibujs$bindAttrs } from "sibujs/ui";');
+    expect(executed).not.toContain("bindAttrs");
+    expect(dynamic).toContain('import { bindAttrs as __sibujs$bindAttrs } from "sibujs/performance";');
   });
 
   it("picks a fresh prefix when the file already uses the default one", () => {

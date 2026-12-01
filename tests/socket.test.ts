@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { socket } from "../src/ui/socket";
+import { socket } from "../src/data/socket";
 
 const _tick = () => new Promise((r) => setTimeout(r, 0));
 

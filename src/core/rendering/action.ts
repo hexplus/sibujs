@@ -15,12 +15,28 @@ export type ActionFn<T = void> = (element: HTMLElement, param: T) => (() => void
 // map is shared across duplicate copies of this module via a globalThis registry
 // (first-copy-wins, matching the reactive core), so an action registered in one
 // copy is visible to `action(el, "name", ...)` resolved through another.
+//
+// Created on first use, seeded with the built-ins, rather than at module load.
+// A top-level write to `globalThis` (and a top-level `registerAction()` call)
+// is a side effect no bundler may drop, and the published build merges this
+// module into a chunk with `mount()` and the other rendering modules. Done at
+// load, it put the registry and all five built-ins into every bundled app,
+// including apps that never apply an action.
 const ACTIONS_KEY = Symbol.for("sibujs.actions.v1");
-const _actions: Map<string, ActionFn<unknown>> = ((
-  globalThis as typeof globalThis & {
-    [ACTIONS_KEY]?: Map<string, ActionFn<unknown>>;
-  }
-)[ACTIONS_KEY] ??= new Map<string, ActionFn<unknown>>());
+
+function registry(): Map<string, ActionFn<unknown>> {
+  return ((
+    globalThis as typeof globalThis & {
+      [ACTIONS_KEY]?: Map<string, ActionFn<unknown>>;
+    }
+  )[ACTIONS_KEY] ??= new Map<string, ActionFn<unknown>>([
+    ["clickOutside", clickOutside as ActionFn<unknown>],
+    ["longPress", longPress as ActionFn<unknown>],
+    ["copyOnClick", copyOnClick as ActionFn<unknown>],
+    ["autoResize", autoResize as ActionFn<unknown>],
+    ["trapFocus", trapFocus as ActionFn<unknown>],
+  ]));
+}
 
 /**
  * Register a reusable action under a name so it can be applied by string —
@@ -31,12 +47,12 @@ const _actions: Map<string, ActionFn<unknown>> = ((
  * `trapFocus`) are auto-registered under their export names.
  */
 export function registerAction<T>(name: string, fn: ActionFn<T>): void {
-  _actions.set(name, fn as ActionFn<unknown>);
+  registry().set(name, fn as ActionFn<unknown>);
 }
 
 /** Look up a registered action by name, or `undefined` if none is registered. */
 export function getAction<T = unknown>(name: string): ActionFn<T> | undefined {
-  return _actions.get(name) as ActionFn<T> | undefined;
+  return registry().get(name) as ActionFn<T> | undefined;
 }
 
 /**
@@ -275,13 +291,3 @@ export const trapFocus: ActionFn<void> = (element) => {
   element.addEventListener("keydown", handler);
   return () => element.removeEventListener("keydown", handler);
 };
-
-// ─── Built-in registration ──────────────────────────────────────────────────
-//
-// Make the built-ins discoverable by name so `action(el, "clickOutside", …)`
-// works out of the box and plugins can look them up via getAction().
-registerAction("clickOutside", clickOutside);
-registerAction("longPress", longPress);
-registerAction("copyOnClick", copyOnClick);
-registerAction("autoResize", autoResize);
-registerAction("trapFocus", trapFocus);

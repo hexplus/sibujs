@@ -113,8 +113,6 @@ The lean core: reactivity, rendering, and components. Everything below imports f
 - **`watch`** — observe specific sources and react to their new/old values.
 - **`batch`** — group multiple updates into a single flush.
 - **`untracked` / `retrack`** — read signals without subscribing, or re-enable tracking.
-- **`store`** — simple keyed state container.
-- **`deepSignal`** — deep reactive proxy over nested objects/arrays.
 - **`reactiveArray`** — reactive array with fine-grained item tracking.
 - **`writable`** — writable derived (two-way computed).
 - **`ref`** — hold a DOM element or mutable value.
@@ -132,7 +130,6 @@ The lean core: reactivity, rendering, and components. Everything below imports f
 - **`DynamicComponent`** — render a component chosen at runtime.
 - **`lazy` / `Suspense`** — code-split async components with a fallback.
 - **`slot` / `getSlot`** — named content slots.
-- **`KeepAlive`** — cache and preserve unmounted subtrees.
 - **Directives** — `clickOutside`, `longPress`, `copyOnClick`, `autoResize`, `trapFocus`.
 - **`action`** — register reusable element behaviors.
 
@@ -140,8 +137,7 @@ The lean core: reactivity, rendering, and components. Everything below imports f
 - **Functional components** — plain functions returning nodes.
 - **Lifecycle** — `onMount`, `onUnmount`, `onCleanup`.
 - **`context`** — dependency injection down the tree.
-- **`ErrorBoundary` / `ErrorDisplay`** — catch and render render-time errors.
-- **`Loading`** — standard loading placeholder.
+- **`ErrorBoundary`**: catch render-time errors and show a fallback (an unstyled `role="alert"` box with the message and Retry unless you pass your own).
 - **`catchError` / `catchErrorAsync`** — scoped error handling helpers.
 
 ### Islands & Progressive Enhancement
@@ -156,13 +152,15 @@ Guides: [islands & progressive enhancement](docs/islands.md) · [external mutabl
 
 ## Subpath Modules
 
+Upgrading from 4.x? Several exports moved in 5.0; see [the migration guide](docs/migration-4-to-5.md).
+
 Import advanced features from focused entry points for optimal tree-shaking. `sibujs/extras` re-exports all of them for convenience.
 
 ### `sibujs/data` — Data fetching & realtime
 `query` (cached async fetching), `mutation`, `infiniteQuery`, `resource`, `routeLoader`, `offlineStore`, `retry`, `debounce`, `throttle`, `previous`, plus `socket` and `stream` for realtime connections.
 
 ### `sibujs/browser` — Reactive browser APIs
-Reactive wrappers for `media` queries, `resize`, `scroll`, `online`/`network`, `geo`, `battery`, `idle`, `permissions`, `clipboard`, `dragDrop`, `title`/`favicon`, `colorScheme`, `visibility`, `mouse`/`swipe`, `windowSize`, `urlState`, `broadcast`, `fullscreen`, `wakeLock`, `animationFrame`, `mutationObserver`, `bounds`, `keyboard`, `speech`, `gamepad`, `pointerLock`, `vibrate`, `textSelection`, `imageLoader`, and `format`.
+Reactive wrappers for `media` queries, `resize`, `scroll`, `online`/`network`, `geo`, `battery`, `idle`, `permissions`, `clipboard`, `dragDrop`, `title`/`favicon`, `colorScheme`, `visibility`, `mouse`/`swipe`, `windowSize`, `urlState`, `broadcast`, `fullscreen`, `wakeLock`, `animationFrame`, `mutationObserver`, `bounds`, `keyboard`, `speech`, `gamepad`, `pointerLock`, `vibrate`, `textSelection`, `imageLoader`, and `format`. Also `intersection`, `timers`, accessibility helpers (`aria`, `focus`, `FocusTrap`, `hotkey`, `announce`), `embed` (allowlisted third-party players) and `defineElement` custom elements.
 
 `media()` returns `{ matches, dispose }`, not a bare `() => boolean`. Its `matchMedia` listener stays attached until `dispose()` is called, so release it when the owner goes away:
 
@@ -175,17 +173,14 @@ small();   // reactive boolean
 dispose(); // remove the matchMedia listener
 ```
 
-### `sibujs/ui` — UI utilities
-`form` & `formAction` (validation/binding), `virtualList`, `intersection`, `inputMask`, `a11y` / `a11yPrimitives`, `scopedStyle`, `reactiveAttr`, `dialog`, `toast`, `embed` (allowlisted third-party players), `infiniteScroll`, `pagination`, `eventBus`, `timers`, `hover`, `scrollLock`, `lazyEffect`, plus composable/HOC patterns.
-
-### `sibujs/widgets` — Pre-built components
-Accessible `Combobox`, `Tabs`, `Accordion`, `Popover`, `Select`, `Tooltip`, `FileUpload`, `contentEditable`, and `datePicker`.
+### `sibujs/widgets`: headless widgets
+`fileUpload` and `contentEditable`, plus `isWidgetKeyEvent` / `widgetKeyOwner` for keyboard ownership. Visual components (accordion, combobox, tabs, tooltip, select, popover, calendar, dialog, toast, pagination, forms) live in [sibujs-ui](https://github.com/hexplus/sibujs-ui), not in the framework.
 
 ### `sibujs/motion` — Transitions & animation
 `transition`, `TransitionGroup`, `animationPresets`, `viewTransition`, `springSignal`, and `reducedMotion`.
 
 ### `sibujs/patterns` — State & component patterns
-`machine` (finite state machines), `persist`, `optimistic`, `timeTravel`, `globalStore`; plus `hoc`, `composable`, `componentProps`, and `contracts`.
+`machine` (finite state machines), `store`, `deepSignal` / `deepEqual`, `persist`, `optimistic`, `timeTravel`, `globalStore`, `eventBus`, `lazyEffect`; plus `hoc`, `composable`, `componentProps`, and `contracts`.
 
 ### `sibujs/plugins` — First-party plugins
 **Router** — `createRouter`, `Route`/`Outlet`/`RouterLink`, nested routes, guards (`beforeEach`, `beforeResolve`, `afterEach`), programmatic navigation, `preloadRoute`, memory router, and per-route transitions. **i18n** — `setLocale`, `t`, `translated`, `Trans`, `registerTranslations`, live locale switching for text and attributes. Plus the plugin system (`modular`, `ecosystem`, `versioning`, `startup`).
@@ -194,10 +189,10 @@ Accessible `Combobox`, `Tabs`, `Accordion`, `Popover`, `Select`, `Tooltip`, `Fil
 `renderToStringAsync` / `renderToDocumentAsync` (one `await` until the page — data, lazy chunks, route loads — has settled), `renderRoute` (a URL through the router, with the HTTP status), a built-in server DOM (`sibujs/ssr/dom`, no happy-dom or jsdom needed), `hydrate` (replace, or opt-in `strategy: "adopt"` that binds to the server nodes), automatic data transfer, out-of-order streaming `Suspense`, component islands, `head` management, `renderToString`, static site generation, route actions/middleware, scroll restoration, service worker & web/wasm workers, and microfrontend helpers. Build-time pre-rendering for static backends is `sibuVitePlugin({ prerender })` in `sibujs/build`.
 
 ### `sibujs/performance` — Scheduling & optimization
-Concurrent rendering (`startTransition`, `scheduleUpdate`), cooperative `scheduler`, `domRecycler`, `compiled` templates, `chunkLoader`, `bundleOptimize`, and `normalize`.
+Concurrent rendering (`startTransition`, `scheduleUpdate`), cooperative `scheduler`, `domRecycler`, `compiled` templates and their `bindAttrs` runtime, `chunkLoader`, `bundleOptimize`, `normalize`, `KeepAlive`, `VirtualList` and `infiniteScroll`.
 
 ### `sibujs/devtools` — Developer tools
-`debug`, `debugValue`, `componentProfiler`, `signalGraph`, `introspect`, `devtoolsOverlay`, HMR support, and source maps.
+`debug`, `debugValue`, `componentProfiler`, `signalGraph`, `introspect`, `devtoolsOverlay`, `strict` / `strictEffect`, HMR support, and source maps.
 
 ### `sibujs/build` — Build tooling
 Bundler plugins (`vite`, `webpack`), template compilation, route splitting, static analysis, linting, `.d.ts` declaration generation, CDN helpers, and IDE integration.
@@ -249,6 +244,10 @@ ship in a second bundle, which is a superset of the one above:
   const { signal, machine } = window.Sibu;   // Sibu.patterns is also there
 </script>
 ```
+
+It also carries the root exports 5.0 moved to subpaths (`KeepAlive`, `strict`,
+`strictEffect`, `store`, `deepSignal`, `deepEqual`), so a script-tag page that
+used them switches to this file and changes nothing else.
 
 Load **one or the other**, never both. It is a separate file rather than a
 merge so the default bundle keeps its byte budget: patterns costs ~13% gzip,

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type RuntimeErrorContext, setRuntimeErrorHandler } from "../src/core/errors";
+import { eventBus } from "../src/patterns/eventBus";
 import { createSharedScope } from "../src/platform/microfrontend";
-import { eventBus } from "../src/ui/eventBus";
 
 // ---------------------------------------------------------------------------
 // eventBus().emit() and createSharedScope().set() isolate subscribers.

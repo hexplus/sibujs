@@ -454,20 +454,6 @@ export function generateVSCodeSnippets(): Record<
       ],
       description: "Create an element with event handlers",
     },
-    "SibuJS Form": {
-      prefix: "sibu-form",
-      body: [
-        "const form = form({",
-        "\t${1:fieldName}: {",
-        "\t\tinitial: '${2:}',",
-        "\t\tvalidators: [",
-        "\t\t\t(value) => !value ? '${3:Required}' : null,",
-        "\t\t],",
-        "\t},",
-        "});",
-      ],
-      description: "Create a reactive form with validation",
-    },
   };
 }
 

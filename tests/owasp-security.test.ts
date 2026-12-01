@@ -156,54 +156,10 @@ describe("machine / context merge — prototype pollution (A03)", () => {
   });
 });
 
-// ─── A03 CSS injection: scopedStyle escape decoding ────────────────────────
-
-import { scopedStyle } from "../src/ui/scopedStyle";
-
-describe("scopedStyle — CSS escape bypass (A03)", () => {
-  function cleanupStyles() {
-    for (const s of document.head.querySelectorAll("style[data-sibu-scope]")) s.remove();
-  }
-
-  it("strips url() even when obfuscated with CSS hex escapes", () => {
-    cleanupStyles();
-    // `\75 rl(` → `url(` after CSS decode
-    scopedStyle(".x { background: \\75 rl(javascript:alert(1)); }");
-    const styleEl = document.head.querySelector("style[data-sibu-scope]");
-    const text = styleEl?.textContent ?? "";
-    expect(text).not.toContain("javascript");
-    cleanupStyles();
-  });
-
-  it("strips expression() even when obfuscated", () => {
-    cleanupStyles();
-    // `e\78 pression` → `expression`
-    scopedStyle(".x { width: e\\78 pression(alert(1)); }");
-    const styleEl = document.head.querySelector("style[data-sibu-scope]");
-    const text = styleEl?.textContent ?? "";
-    // The alert payload must be stripped; the sanitizer leaves a
-    // `/* expression() removed */` marker which is safe.
-    expect(text).not.toContain("alert(1)");
-    expect(text).toContain("removed");
-    cleanupStyles();
-  });
-
-  it("strips @import when obfuscated", () => {
-    cleanupStyles();
-    // `\40 import` → `@import` (well, `\40 ` → `@`)
-    scopedStyle("\\40 import url(evil.css);");
-    const styleEl = document.head.querySelector("style[data-sibu-scope]");
-    const text = styleEl?.textContent ?? "";
-    expect(text).not.toContain("evil.css");
-    expect(text).toContain("removed");
-    cleanupStyles();
-  });
-});
-
 // ─── A10 SSRF: socket / stream URL validation ──────────────────────────────
 
-import { socket } from "../src/ui/socket";
-import { stream } from "../src/ui/stream";
+import { socket } from "../src/data/socket";
+import { stream } from "../src/data/stream";
 
 describe("socket — URL protocol guard (A10)", () => {
   it("refuses javascript: URL", () => {

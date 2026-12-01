@@ -6,8 +6,6 @@
  *
  *   - jsdom never EXECUTES an `on*` attribute, so "the string never became a
  *     handler" is only observable against a real engine.
- *   - jsdom has no cascade, so "the generated scope selectors actually match a
- *     node inserted after render" needs `getComputedStyle` in a real one.
  *   - real Shadow DOM for micro-app teardown.
  *   - real scrolling and history for scroll restoration.
  */
@@ -26,20 +24,6 @@ type Api = {
   svgFunctionHandlerStillWorks(): { fired: number; hasAttr: boolean };
   svgXlinkHrefNamespace(): { safeNS: string | null; unsafeNS: string | null };
   microAppDisposal(useShadow: boolean): { mountedText: string; afterRemount: number; afterUnmount: number };
-  scopedStyleAppliesToLateNodes(): {
-    earlyColor: string;
-    lateColor: string;
-    deepColor: string;
-    rootColor: string;
-  };
-  scopedFunctionalPseudos(): {
-    alpha: string;
-    beta: string;
-    gammaPlain: string;
-    gammaExcluded: string;
-    leaf: string;
-    comma: string;
-  };
   setupScroll(): boolean;
   setupAutoRoundTrip(): { nativeMode: string; initialTag: string | undefined };
   autoScrollTo(y: number): number;
@@ -87,37 +71,6 @@ test("micro-app remount disposes the outgoing tree (shadow root)", async ({ page
   expect(result.mountedText).toBe("first");
   expect(result.afterRemount).toBe(1);
   expect(result.afterUnmount).toBe(1);
-});
-
-test("scoped styles reach descendants created after render", async ({ page }) => {
-  const result = await page.evaluate(() => (window as never as { __t: Api }).__t.scopedStyleAppliesToLateNodes());
-  // The root's own selector still applies…
-  expect(result.rootColor).toBe("rgb(128, 0, 0)");
-  // …descendants present at render time are styled…
-  expect(result.earlyColor).toBe("rgb(0, 128, 0)");
-  // …and so are the ones inserted afterwards, at any depth. This is the
-  // assertion the old descendant-stamping implementation could not satisfy.
-  expect(result.lateColor).toBe("rgb(0, 128, 0)");
-  expect(result.deepColor).toBe("rgb(0, 128, 0)");
-});
-
-test("scoped selector lists survive functional pseudo-classes", async ({ page }) => {
-  const c = await page.evaluate(() => (window as never as { __t: Api }).__t.scopedFunctionalPseudos());
-
-  // `:is(.alpha, .beta)` must still match BOTH arms. Splitting on the comma
-  // produced a selector that matched neither.
-  expect(c.alpha).toBe("rgb(0, 0, 255)");
-  expect(c.beta).toBe("rgb(0, 0, 255)");
-
-  // `:not(.x, .y)` must exclude both arms and keep everything else.
-  expect(c.gammaPlain).toBe("rgb(0, 128, 0)");
-  expect(c.gammaExcluded).not.toBe("rgb(0, 128, 0)");
-
-  // `:where(...) > .leaf` keeps its combinator and its argument list.
-  expect(c.leaf).toBe("rgb(255, 0, 0)");
-
-  // A comma inside an attribute value is ordinary text.
-  expect(c.comma).toBe("rgb(128, 0, 128)");
 });
 
 test("auto scroll restoration restores a destination on real popstate", async ({ page }) => {

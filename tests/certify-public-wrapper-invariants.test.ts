@@ -23,12 +23,12 @@ import { permissions } from "../src/browser/permissions";
 import { title } from "../src/browser/title";
 import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { div } from "../src/core/rendering/html";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { svgElement } from "../src/platform/customElement";
 import { Head } from "../src/platform/head";
 import { createMicroApp } from "../src/platform/microfrontend";
 import { clearWasmCache, loadWasmModule, loadWasmModuleWithOptions, wasm } from "../src/platform/wasm";
 import { bindAttribute } from "../src/reactivity/bindAttribute";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 import { setSafeAttribute } from "../src/utils/setSafeAttribute";
 
 // ---------------------------------------------------------------------------

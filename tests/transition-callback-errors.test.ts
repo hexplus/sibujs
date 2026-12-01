@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "../src/components/ErrorBoundary";
 import { type RuntimeErrorContext, setRuntimeErrorHandler } from "../src/core/errors";
 import { div } from "../src/core/rendering/html";
-import { transition } from "../src/ui/transition";
+import { transition } from "../src/motion/transition";
 
 // ---------------------------------------------------------------------------
 // A throwing onEnterDone / onLeaveDone must not hang the transition promise.

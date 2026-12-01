@@ -1,97 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { option, select } from "../src/core/rendering/html";
-import type { SelectProps } from "../src/core/rendering/tagPropTypes";
-import { signal } from "../src/core/signals/signal";
 import { initDevTools } from "../src/devtools/devtools";
 import { captureSignalGraph } from "../src/devtools/signalGraph";
 import { type NormalizedSchema, normalize } from "../src/performance/normalize";
 import { createAction } from "../src/platform/routeActions";
 import { lazyModule } from "../src/plugins/modular";
 import { createRouter, destroyRouter, navigate, route } from "../src/plugins/router";
-import { bindField, form } from "../src/ui/form";
-import { inputMask } from "../src/ui/inputMask";
-import { pagination } from "../src/ui/pagination";
-
-// Regression tests for the non-core audit follow-ups (TODO.md theme D).
-
-describe("pagination — reactive clamp when totalItems shrinks (D9)", () => {
-  it("clamps the current page and indices when the dataset shrinks", () => {
-    const [total, setTotal] = signal(100);
-    const p = pagination({ totalItems: () => total(), pageSize: 10 });
-
-    p.goTo(8);
-    expect(p.page()).toBe(8);
-    expect(p.startIndex()).toBe(70);
-
-    // Dataset shrinks to 2 pages while we're on page 8.
-    setTotal(20);
-    expect(p.totalPages()).toBe(2);
-    expect(p.page()).toBe(2); // clamped, not stuck at 8
-    expect(p.startIndex()).toBe(10); // points at valid data, not past the end
-  });
-});
-
-describe("form — isDirty does not false-positive on array/object initials (D3)", () => {
-  it("treats an unchanged multi-select array as not dirty", () => {
-    const f = form({ tags: { initial: ["a", "b"] as string[] } });
-    expect(f.isDirty()).toBe(false); // fresh array !== initial under Object.is
-
-    f.fields.tags.set(["a", "c"]);
-    expect(f.isDirty()).toBe(true);
-
-    f.fields.tags.set(["a", "b"]); // structurally equal to the initial again
-    expect(f.isDirty()).toBe(false);
-  });
-});
-
-describe("inputMask — caret restoration for '*' masks with literals (D8)", () => {
-  it("keeps the caret before the edited slot instead of jumping past the literal", () => {
-    const mask = inputMask({ pattern: "**-**" });
-    const input = document.createElement("input");
-    document.body.appendChild(input);
-    const dispose = mask.bind(input);
-
-    input.value = "ab-cd";
-    input.setSelectionRange(4, 4); // caret before "d" — 3 raw chars ("abc") precede it
-    input.dispatchEvent(new Event("input"));
-
-    expect(input.value).toBe("ab-cd");
-    // The old algorithm counted the literal "-" as a raw char (rawCharTest was
-    // `() => true` for "*" masks) and pushed the caret to 5 (end); it must stay at 4.
-    expect(input.selectionStart).toBe(4);
-
-    dispose();
-    document.body.removeChild(input);
-  });
-});
-
-describe("bindField — <select multiple> reactive write-back (D1)", () => {
-  it("reflects the field's array onto option.selected, initially and on change", () => {
-    const f = form({ tags: { initial: ["a", "c"] as string[] } });
-    // `bindField` is generic over the field's value type as of TYPE-010, so a
-    // single-value field now spreads onto a tag factory with no cast at all.
-    // A `<select multiple>` is the residual case: its bound value is `string[]`
-    // while `SelectProps.value` is `reactive<string>`, so the two still do not
-    // line up. Widening the tag-factory prop types to model multi-select is a
-    // separate, wider change — deferred, and the cast is scoped to that case.
-    const el = select(bindField(f.fields.tags, { multiple: true }) as unknown as SelectProps, [
-      option({ value: "a" }, "A"),
-      option({ value: "b" }, "B"),
-      option({ value: "c" }, "C"),
-    ]) as HTMLSelectElement;
-
-    expect(el.multiple).toBe(true);
-    // Initial render reflects the array initial onto the options.
-    expect(Array.from(el.selectedOptions, (o) => o.value).sort()).toEqual(["a", "c"]);
-
-    // Reactive write-back: updating the field re-selects the matching options.
-    f.fields.tags.set(["b"]);
-    expect(Array.from(el.selectedOptions, (o) => o.value)).toEqual(["b"]);
-
-    f.fields.tags.set([]);
-    expect(el.selectedOptions.length).toBe(0);
-  });
-});
 
 describe("lazyModule — caches a loader that resolves to undefined/falsy (D11)", () => {
   it("invokes the loader only once even when it resolves to undefined", async () => {

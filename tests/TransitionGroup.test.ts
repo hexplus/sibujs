@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { TransitionGroup } from "../src/ui/TransitionGroup";
+import { TransitionGroup } from "../src/motion/TransitionGroup";
 
 function mockElement(id: string): HTMLElement {
   return {

@@ -12,8 +12,8 @@
  */
 
 import { describe, expect, expectTypeOf, it } from "vitest";
+import { type AttributeSource, type AttributeValue, bindAttrs, bindData } from "../src/performance/reactiveAttr";
 import { bindAttribute } from "../src/reactivity/bindAttribute";
-import { type AttributeSource, type AttributeValue, bindAttrs, bindData } from "../src/ui/reactiveAttr";
 
 describe("bindAttrs — type surface matches runtime", () => {
   it("accepts null and undefined statically and reactively", () => {

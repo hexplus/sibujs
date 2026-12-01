@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { setRuntimeErrorHandler } from "../src/core/errors";
 import { effect } from "../src/core/signals/effect";
-import { form } from "../src/ui/form";
-import { springSignal } from "../src/ui/springSignal";
-import { stream } from "../src/ui/stream";
-import { TransitionGroup } from "../src/ui/TransitionGroup";
+import { stream } from "../src/data/stream";
+import { springSignal } from "../src/motion/springSignal";
+import { TransitionGroup } from "../src/motion/TransitionGroup";
 
 const macrotask = () => new Promise((r) => setTimeout(r, 0));
 
@@ -271,73 +270,5 @@ describe("TransitionGroup callback failures", () => {
     expect(moved).toEqual([a, b]);
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler.mock.calls[0][1]).toMatchObject({ node: a });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 25. form.handleSubmit() reports failures and always releases submitting.
-// ---------------------------------------------------------------------------
-describe("form.handleSubmit failures", () => {
-  it("an async rejection reaches the runtime handler exactly once and resets submitting", async () => {
-    const f = form({ name: { initial: "x" } });
-    f.handleSubmit(async () => {
-      throw new Error("save failed");
-    })();
-    expect(f.submitting()).toBe(true);
-    await macrotask();
-    expect(f.submitting()).toBe(false);
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0]).toMatchObject({ message: "save failed" });
-    expect(handler.mock.calls[0][1]).toMatchObject({ phase: "async", name: "form.handleSubmit" });
-    expect(unhandled).not.toHaveBeenCalled();
-  });
-
-  it("a synchronous throw is reported and submitting stays false", () => {
-    const f = form({ name: { initial: "x" } });
-    expect(() =>
-      f.handleSubmit(() => {
-        throw new Error("sync failed");
-      })(),
-    ).not.toThrow();
-    expect(f.submitting()).toBe(false);
-    expect(handler).toHaveBeenCalledTimes(1);
-  });
-
-  it("a thenable whose then accessor throws cannot strand submitting", async () => {
-    const f = form({ name: { initial: "x" } });
-    const hostile = {
-      // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the subject under test
-      get then() {
-        throw new Error("then accessor");
-      },
-    };
-    f.handleSubmit(() => hostile as unknown as Promise<void>)();
-    await macrotask();
-    expect(f.submitting()).toBe(false);
-    expect(handler).toHaveBeenCalledTimes(1);
-  });
-
-  it("a thenable whose then call throws cannot strand submitting", async () => {
-    const f = form({ name: { initial: "x" } });
-    const hostile = {
-      // biome-ignore lint/suspicious/noThenProperty: a hostile thenable is the subject under test
-      then() {
-        throw new Error("then call");
-      },
-    };
-    f.handleSubmit(() => hostile as unknown as Promise<void>)();
-    expect(f.submitting()).toBe(true);
-    await macrotask();
-    expect(f.submitting()).toBe(false);
-    expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler.mock.calls[0][0]).toMatchObject({ message: "then call" });
-  });
-
-  it("a successful async submit reports nothing", async () => {
-    const f = form({ name: { initial: "x" } });
-    f.handleSubmit(async () => {})();
-    await macrotask();
-    expect(f.submitting()).toBe(false);
-    expect(handler).not.toHaveBeenCalled();
   });
 });

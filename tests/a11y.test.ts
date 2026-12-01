@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { announce, aria, FocusTrap, focus, hotkey } from "../src/ui/a11y";
+import { announce, aria, FocusTrap, focus, hotkey } from "../src/browser/a11y";
 
 describe("aria", () => {
   it("should set ARIA attributes on element", () => {

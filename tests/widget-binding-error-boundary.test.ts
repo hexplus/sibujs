@@ -4,16 +4,8 @@ import { type RuntimeErrorContext, setRuntimeErrorHandler } from "../src/core/er
 import { dispose } from "../src/core/rendering/dispose";
 import { signal } from "../src/core/signals/signal";
 import { getSubscriberCount } from "../src/devtools/introspect";
-import { bindField, form } from "../src/ui/form";
-import { VirtualList } from "../src/ui/virtualList";
-import { accordion } from "../src/widgets/Accordion";
-import { combobox } from "../src/widgets/Combobox";
-import { datePicker } from "../src/widgets/datePicker";
+import { VirtualList } from "../src/performance/virtualList";
 import { fileUpload } from "../src/widgets/FileUpload";
-import { popover } from "../src/widgets/Popover";
-import { select } from "../src/widgets/Select";
-import { tabs } from "../src/widgets/Tabs";
-import { tooltip } from "../src/widgets/Tooltip";
 
 // ---------------------------------------------------------------------------
 // DOM-owned widget effects route later failures to the enclosing ErrorBoundary.
@@ -51,19 +43,6 @@ function box(children: Array<Node | string> | string = []): HTMLElement {
   return el;
 }
 
-/** Make `prop` on `el` throw on writes while `bad()` is true. */
-function throwingSetter(el: HTMLElement, prop: string, bad: () => boolean, message: string): void {
-  let value: unknown = (el as unknown as Record<string, unknown>)[prop];
-  Object.defineProperty(el, prop, {
-    configurable: true,
-    get: () => value,
-    set: (v) => {
-      if (bad()) throw new Error(message);
-      value = v;
-    },
-  });
-}
-
 interface Scenario {
   name: string;
   /**
@@ -92,98 +71,6 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: "Combobox.bind option",
-    build: (bad) => {
-      const cb = combobox({ items: ["a", "b"] });
-      const input = document.createElement("input");
-      const listbox = box();
-      const root = box([input, listbox]);
-      cb.bind({
-        input,
-        listbox,
-        option: () => {
-          if (bad()) throw new Error("combobox option exploded");
-          return null;
-        },
-      });
-      return { root, owner: input, trigger: () => cb.open() };
-    },
-  },
-  {
-    name: "Select.bind option",
-    build: (bad) => {
-      const s = select({ items: ["a", "b"] });
-      const listbox = box();
-      const root = box([listbox]);
-      s.bind({
-        listbox,
-        option: () => {
-          if (bad()) throw new Error("select option exploded");
-          return null;
-        },
-      });
-      return { root, owner: listbox, trigger: () => s.highlightNext() };
-    },
-  },
-  {
-    name: "datePicker.bind cell",
-    build: (bad) => {
-      const dp = datePicker({ initialDate: new Date(2026, 0, 15) });
-      const grid = box();
-      const root = box([grid]);
-      dp.bind({
-        grid,
-        cell: () => {
-          if (bad()) throw new Error("datePicker cell exploded");
-          return null;
-        },
-      });
-      return { root, owner: grid, trigger: () => dp.nextMonth() };
-    },
-  },
-  {
-    name: "Tabs.bind",
-    build: (bad) => {
-      const t = tabs({
-        tabs: [
-          { id: "one", label: "One" },
-          { id: "two", label: "Two" },
-        ],
-      });
-      const tablist = box();
-      const one = box();
-      const two = box();
-      const root = box([tablist, one, two]);
-      t.bind({ tablist, tabs: { one, two } });
-      throwingSetter(two, "tabIndex", bad, "tabs update exploded");
-      return { root, owner: tablist, trigger: () => t.setActiveTab("two") };
-    },
-  },
-  {
-    name: "Accordion.bind with root",
-    build: (bad) => {
-      const a = accordion({ items: [{ id: "x", label: "X" }] });
-      const trig = box();
-      const panel = box();
-      const root = box([trig, panel]);
-      a.bind({ root, triggers: { x: trig }, panels: { x: panel } });
-      throwingSetter(panel, "hidden", bad, "accordion update exploded");
-      return { root, owner: root, trigger: () => a.toggle("x") };
-    },
-  },
-  {
-    name: "Accordion.bind without root (first trigger)",
-    build: (bad) => {
-      const a = accordion({ items: [{ id: "x", label: "X" }] });
-      const trig = box();
-      const panel = box();
-      const root = box([trig, panel]);
-      a.bind({ triggers: { x: trig }, panels: { x: panel } });
-      throwingSetter(panel, "hidden", bad, "accordion update exploded");
-      return { root, owner: trig, trigger: () => a.toggle("x") };
-    },
-  },
-  {
     name: "FileUpload.bind",
     build: (bad) => {
       const f = fileUpload();
@@ -197,45 +84,6 @@ const SCENARIOS: Scenario[] = [
         original(name, value);
       };
       return { root, owner: input, trigger: () => f.setDragOver(true) };
-    },
-  },
-  {
-    name: "Popover.bind",
-    build: (bad) => {
-      const p = popover();
-      const trigger = document.createElement("button");
-      const pop = box();
-      const root = box([trigger, pop]);
-      p.bind({ trigger, popover: pop });
-      throwingSetter(pop, "hidden", bad, "popover update exploded");
-      return { root, owner: trigger, trigger: () => p.open() };
-    },
-  },
-  {
-    name: "Tooltip.bind",
-    build: (bad) => {
-      const t = tooltip({ delay: 0 });
-      const trigger = document.createElement("button");
-      const tip = box();
-      const root = box([trigger, tip]);
-      t.bind({ trigger, tooltip: tip });
-      throwingSetter(tip, "hidden", bad, "tooltip update exploded");
-      return { root, owner: trigger, trigger: () => t.show() };
-    },
-  },
-  {
-    name: "bindField multi-select",
-    build: (bad) => {
-      const f = form({ tags: { initial: ["a"] as string[] } });
-      const el = document.createElement("select");
-      el.multiple = true;
-      const opt = document.createElement("option");
-      opt.value = "a";
-      el.appendChild(opt);
-      (bindField(f.fields.tags).onElement as (el: HTMLElement) => void)(el);
-      throwingSetter(opt, "selected", bad, "multi-select update exploded");
-      const root = box([el]);
-      return { root, owner: el, trigger: () => f.fields.tags.set(["b"]) };
     },
   },
 ];

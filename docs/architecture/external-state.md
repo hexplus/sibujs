@@ -146,6 +146,8 @@ granularity without having to work out the diff yourself.
 ### 4. A normalized store mirroring the engine
 
 ```ts
+import { store } from "sibujs/patterns";
+
 const [board, { setState }] = store({ pieces: {...}, turn: "w", history: [] });
 ```
 

@@ -18,7 +18,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRuntimeErrorHandler } from "../src/core/errors";
-import { infiniteScroll } from "../src/ui/infiniteScroll";
+import { infiniteScroll } from "../src/performance/infiniteScroll";
 
 type ObserverCallback = (entries: Array<{ isIntersecting: boolean }>) => void;
 

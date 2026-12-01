@@ -26,7 +26,6 @@
     "browser.ts",
     "patterns.ts",
     "motion.ts",
-    "ui.ts",
     "widgets.ts",
     "ssr.ts",
     "devtools.ts",

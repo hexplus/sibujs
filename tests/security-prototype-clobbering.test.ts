@@ -14,12 +14,12 @@ import { html } from "../src/core/rendering/htm";
 import { div, form, input } from "../src/core/rendering/html";
 import { applyStructuralSharing, replaceEqualDeep } from "../src/data/structuralSharing";
 import { machine } from "../src/patterns/machine";
+import { bindAttrs } from "../src/performance/reactiveAttr";
 import { Head } from "../src/platform/head";
 import { collectStream, deserializeState, renderToStream, renderToString } from "../src/platform/ssr";
 import { createWorkerPool, worker, workerFn } from "../src/platform/worker";
 import { deserializeRouteState } from "../src/plugins/routerSSR";
 import { preloadCritical } from "../src/plugins/startup";
-import { bindAttrs } from "../src/ui/reactiveAttr";
 
 const HOSTILE_KEYS = ["__proto__", "constructor", "prototype", "toString", "valueOf", "hasOwnProperty"];
 

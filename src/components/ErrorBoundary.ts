@@ -1,12 +1,11 @@
 import { normalizeError, reportError } from "../core/errors";
 import { dispose, registerDisposer, replaceChildrenSafely } from "../core/rendering/dispose";
-import { div, span, style } from "../core/rendering/html";
+import { button, div, p, span } from "../core/rendering/html";
 import { takePendingError } from "../core/rendering/lazy";
 import { onMount } from "../core/rendering/lifecycle";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { bindOwnerScope } from "../reactivity/track";
-import { ErrorDisplay } from "./ErrorDisplay";
 
 export interface ErrorBoundaryOptions {
   /**
@@ -60,163 +59,6 @@ export interface ErrorBoundaryOptions {
 /** @deprecated Renamed to `ErrorBoundaryOptions`; kept for typing compatibility. */
 export type ErrorBoundaryProps = ErrorBoundaryOptions;
 
-// CSS styles for ErrorBoundary
-const errorBoundaryStyles = `
-  .sibu-error-boundary {
-    position: relative;
-  }
-
-  .sibu-error-fallback {
-    border: 1px solid #e5484d;
-    border-radius: 8px;
-    padding: 0;
-    margin: 10px 0;
-    background: #1a1a2e;
-    box-shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    color: #e1e1e6;
-    overflow: hidden;
-  }
-
-  .sibu-error-fallback .sibu-error-header {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 12px 16px;
-    background: #e5484d;
-    color: white;
-  }
-
-  .sibu-error-fallback .sibu-error-title {
-    margin: 0;
-    font-size: 0.95em;
-    font-weight: 600;
-  }
-
-  .sibu-error-fallback .sibu-error-source {
-    margin-left: auto;
-    font-size: 0.8em;
-    opacity: 0.9;
-    font-family: 'SF Mono', 'Fira Code', 'Roboto Mono', monospace;
-  }
-
-  .sibu-error-fallback .sibu-error-body {
-    padding: 16px;
-  }
-
-  .sibu-error-fallback .sibu-error-message {
-    font-family: 'SF Mono', 'Fira Code', 'Roboto Mono', monospace;
-    margin: 0 0 12px 0;
-    color: #f1a9a0;
-    word-break: break-word;
-    font-size: 0.9em;
-    line-height: 1.5;
-  }
-
-  .sibu-error-fallback .sibu-error-stack-container {
-    position: relative;
-    margin: 0 0 12px 0;
-    border-radius: 6px;
-    border: 1px solid #2a2a3e;
-    background: #12121f;
-    overflow: hidden;
-  }
-
-  .sibu-error-fallback .sibu-error-stack-label {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 12px;
-    background: #1e1e32;
-    border-bottom: 1px solid #2a2a3e;
-    font-size: 0.75em;
-    color: #888;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .sibu-error-fallback .sibu-error-copy-btn {
-    background: transparent;
-    border: 1px solid #3a3a4e;
-    border-radius: 4px;
-    color: #888;
-    cursor: pointer;
-    padding: 2px 8px;
-    font-size: 1em;
-    transition: all 0.15s ease;
-  }
-
-  .sibu-error-fallback .sibu-error-copy-btn:hover {
-    background: #2a2a3e;
-    color: #ccc;
-    border-color: #4a4a5e;
-  }
-
-  .sibu-error-fallback .sibu-error-stack pre {
-    margin: 0;
-    padding: 12px;
-    overflow-x: auto;
-    font-family: 'SF Mono', 'Fira Code', 'Roboto Mono', monospace;
-    font-size: 0.82em;
-    line-height: 1.6;
-    color: #a0a0b0;
-  }
-
-  .sibu-error-fallback .sibu-error-stack .sibu-line-num {
-    display: inline-block;
-    width: 3ch;
-    margin-right: 12px;
-    color: #555;
-    text-align: right;
-    user-select: none;
-  }
-
-  .sibu-error-fallback .sibu-error-stack .sibu-stack-fn {
-    color: #7ec8e3;
-  }
-
-  .sibu-error-fallback .sibu-error-stack .sibu-stack-loc {
-    color: #666;
-  }
-
-  .sibu-error-fallback .sibu-error-actions {
-    display: flex;
-    gap: 8px;
-  }
-
-  .sibu-error-fallback .sibu-error-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 18px;
-    border: none;
-    border-radius: 6px;
-    cursor: pointer;
-    font-size: 13px;
-    font-weight: 500;
-    transition: all 0.15s ease;
-  }
-
-  .sibu-error-fallback .sibu-error-btn-retry {
-    background: #e5484d;
-    color: white;
-  }
-
-  .sibu-error-fallback .sibu-error-btn-retry:hover {
-    background: #d13438;
-  }
-
-  .sibu-error-fallback .sibu-error-btn-reload {
-    background: #2a2a3e;
-    color: #ccc;
-    border: 1px solid #3a3a4e;
-  }
-
-  .sibu-error-fallback .sibu-error-btn-reload:hover {
-    background: #3a3a4e;
-  }
-`;
-
 /**
  * Stable marker for "this reset-key getter threw on this run".
  *
@@ -226,14 +68,21 @@ const errorBoundaryStyles = `
  */
 const RESET_KEY_THREW = Symbol("sibujs.ErrorBoundary.resetKeyThrew");
 
-// Inject styles only once
-let stylesInjected = false;
-function injectStyles() {
-  if (!stylesInjected && typeof document !== "undefined") {
-    const styleElement = style({ nodes: errorBoundaryStyles });
-    document.head.appendChild(styleElement);
-    stylesInjected = true;
-  }
+/**
+ * The fallback a boundary renders when none is given: the error message and a
+ * Retry button, in a `role="alert"` region so assistive technology announces
+ * the failure.
+ *
+ * Deliberately unstyled. The framework ships no stylesheet of its own; the
+ * class names (`sibu-error-fallback`, `sibu-error-message`, `sibu-error-retry`)
+ * are stable hooks for the application's CSS. An application that wants a
+ * richer display (stack frames, cause chain, copy button) passes `fallback`.
+ */
+function defaultFallback(err: Error, retry: () => void): Element {
+  return div({ class: "sibu-error-fallback", role: "alert" }, [
+    p({ class: "sibu-error-message" }, err.message || err.name || "Error"),
+    button({ class: "sibu-error-retry", type: "button", on: { click: retry } }, "Retry"),
+  ]) as Element;
 }
 
 // ---------------------------------------------------------------------------
@@ -263,9 +112,6 @@ function injectStyles() {
 // re-renders, so no additional memoization layer is needed.
 // ---------------------------------------------------------------------------
 
-// Stack parsing is now handled by ErrorDisplay. The helper used to
-// live here but was removed along with the inline legacy renderer.
-
 /**
  * ErrorBoundary component using SibuJS reactive pattern.
  *
@@ -280,7 +126,8 @@ function injectStyles() {
  * - Fallback state is per-boundary: a shared fallback function never leaks one
  *   boundary's Error or retry callback into another
  * - onError callback for logging/telemetry
- * - Improved CSS styling
+ * - An unstyled default fallback (message and Retry in a `role="alert"`
+ *   region); pass `fallback` for anything richer
  */
 export function ErrorBoundary(children: () => Element): Element;
 export function ErrorBoundary(options: ErrorBoundaryOptions, children: () => Element): Element;
@@ -292,8 +139,6 @@ export function ErrorBoundary(
     typeof optionsOrChildren === "function" ? optionsOrChildren : (maybeChildren as () => Element);
   const options: ErrorBoundaryOptions = typeof optionsOrChildren === "function" ? {} : optionsOrChildren;
   const { fallback, onError, resetKeys } = options;
-
-  injectStyles();
 
   const [error, setError] = signal<Error | null>(null);
 
@@ -418,13 +263,6 @@ export function ErrorBoundary(
       }
     }
     return errorObj;
-  };
-
-  const defaultFallback = (err: Error, retryFn: () => void): Element => {
-    // Delegate to the shared ErrorDisplay component. It handles the
-    // dev/prod split, copy-to-clipboard, stack parsing, Error.cause
-    // chain, metadata, and action buttons.
-    return ErrorDisplay({ error: err, severity: "error", onRetry: retryFn });
   };
 
   const tryRenderFallback = (err: Error): Element => {

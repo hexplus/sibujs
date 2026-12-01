@@ -11,7 +11,6 @@ describe("entry barrels", () => {
     ["data", () => import("../data")],
     ["patterns", () => import("../patterns")],
     ["motion", () => import("../motion")],
-    ["ui", () => import("../ui")],
     ["widgets", () => import("../widgets")],
     ["ssr", () => import("../ssr")],
     ["devtools", () => import("../devtools")],

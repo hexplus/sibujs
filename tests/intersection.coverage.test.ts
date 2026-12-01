@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { intersection, lazyLoad } from "../src/ui/intersection";
+import { intersection, lazyLoad } from "../src/browser/intersection";
 
 type Entry = Partial<IntersectionObserverEntry>;
 

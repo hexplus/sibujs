@@ -23,7 +23,6 @@ export const moduleSizes: Record<string, number> = {
   "core/head": 300,
   "core/ssr": 1200,
   "core/customElement": 650,
-  "core/scopedStyle": 480,
   "core/domRecycler": 420,
   "core/bundleOptimize": 200,
   "core/compiled": 350,
@@ -53,7 +52,6 @@ export const moduleSizes: Record<string, number> = {
   "core/persist": 400,
   "core/hoc": 280,
   "core/transition": 600,
-  "core/form": 750,
   "core/globalStore": 450,
   "core/machine": 550,
   "core/optimistic": 380,
@@ -62,7 +60,6 @@ export const moduleSizes: Record<string, number> = {
   "core/plugin": 300,
   "core/virtualList": 800,
   "core/intersection": 350,
-  "core/inputMask": 450,
   "core/a11y": 500,
   "core/debug": 400,
   "core/serviceWorker": 350,
@@ -78,7 +75,6 @@ export const moduleSizes: Record<string, number> = {
 
   // Components
   "components/ErrorBoundary": 350,
-  "components/Loading": 250,
 
   // Plugins
   "plugins/i18n": 600,

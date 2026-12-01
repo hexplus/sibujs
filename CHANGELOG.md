@@ -6,6 +6,96 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [5.0.0] - 2026-12-01
+
+A size and scope release. The framework keeps reactivity, rendering, routing,
+SSR, islands and the headless building blocks; visual UI components live in
+sibujs-ui. See [docs/migration-4-to-5.md](docs/migration-4-to-5.md) for every
+moved or removed export and its replacement.
+
+### Upgrade notes
+
+- **Breaking: moved out of the root entry.** `store`, `deepSignal` and
+  `deepEqual` are imported from `sibujs/patterns`, `KeepAlive` from
+  `sibujs/performance`, and `strict` / `strictEffect` from `sibujs/devtools`.
+- **Breaking: removed.** `ErrorDisplay` and `Loading` are gone from the root
+  entry. Pass your own `fallback` to `ErrorBoundary`, and render loading states
+  with your own markup or sibujs-ui.
+- **Breaking: the `sibujs/ui` subpath is gone.** Its non-visual modules moved:
+  `VirtualList`, `infiniteScroll` and `bindAttrs` / `bindBoolAttr` /
+  `bindData` to `sibujs/performance`; `intersection`, `lazyLoad`, `interval`,
+  `timeout`, `embed`, `setEmbedPolicy`, the a11y helpers (`aria`, `focus`,
+  `FocusTrap`, `hotkey`, `announce`), `defineElement` and `svgElement` to
+  `sibujs/browser`; `eventBus` and `lazyEffect` to `sibujs/patterns`. Its
+  visual and form modules were removed: `form`, `bindField`, `formAction` and
+  the validators, `dialog`, `toast`, `pagination`, `hover`, `scrollLock`,
+  `createDialogAria`, `createFocusManager`, `createListbox`, `inputMask` and
+  its presets, and `scopedStyle` / `withScopedStyle` / `removeScopedStyle`.
+- **Breaking: widgets that sibujs-ui ships were removed** from
+  `sibujs/widgets`: `accordion`, `combobox`, `tabs`, `tooltip`, `select`,
+  `selectMenu`, `popover` and `datePicker`. `fileUpload`, `contentEditable`,
+  `isWidgetKeyEvent` and `widgetKeyOwner` remain.
+- **Breaking: `ErrorBoundary`'s default fallback** is a small unstyled
+  `role="alert"` box (`.sibu-error-fallback` with a `.sibu-error-message` and
+  a `.sibu-error-retry` button) instead of the styled `ErrorDisplay` panel,
+  and the boundary injects no stylesheet, so its container no longer gets
+  `position: relative`.
+- **Script-tag pages:** `cdn.global.js` no longer contains `store`,
+  `deepSignal`, `deepEqual`, `KeepAlive`, `strict` or `strictEffect`;
+  `cdn.full.global.js` carries all of them.
+- `strict()` and `strictEffect()` decide dev mode once, at load, like every
+  other dev-only path. Setting `__SIBU_DEV__` after the library has loaded no
+  longer turns the double run on or off, and production builds contain no
+  double run.
+- Sizes: the default CDN global is about 5,490 B gzip (13%) smaller than in
+  4.15.7 (36,105 B against 41,591 B), and a bundled app importing `signal`,
+  `div` and `mount` is about 1,230 B gzip smaller.
+
+### Fixed: dev-only code reached production bundles built from the package
+
+The published ESM chunks declared `DEV` as a `var` (esbuild turns top-level
+`const` into `var` when it bundles), and a consumer's minifier inlines only a
+`const`. So `if (DEV)` blocks and `DEV ? "explanation" : ""` messages stayed in
+production builds made from the npm package, though never in builds made from
+source. The build now emits `DEV` as a `const` and fails if it cannot.
+
+`signal()`'s devtools hooks (`signal:create`, `signal:update`) and the dev
+setter also survived every production build, the CDN file included, because
+an imported `DEV` is inlined only after dead code is removed. They are now
+guarded by a value the define folds while the file is parsed.
+
+### Fixed: load-time setup kept unused modules in every app
+
+A published chunk merges modules, so a module that does work at load stays in
+any app importing one of its neighbours. The action registry (with its five
+built-in actions) and the hydration and stream-boundary slots did; all three
+are now created on first use.
+
+### Changed: smaller default CDN global
+
+- `ErrorBoundary` no longer injects a stylesheet. Most of it styled
+  `.sibu-error-fallback` markup that no element had matched since
+  `ErrorDisplay` became the default fallback.
+- `strict()`, `strictEffect()` and two `enhance()` guards fold away in
+  production builds, and the `ctx.each` shape check runs before any binding,
+  as one dev-only pass, so none of its text ships.
+
+### Tooling
+
+- `npm run size` reports where the CDN core's bytes go (per area and per
+  module), the bundled-app sizes with their largest modules, and the headroom
+  left in every budget. `--drop a,b` measures the CDN core without some root
+  exports, and `--check` prints the headroom table for `publish.mjs`, which
+  now asks before publishing with headroom under the 300 B floor.
+- The size budgets live in `scripts/size-budgets.json`, read by the budget
+  tests and the report. The CDN gzip budget is a plain cap (36,500 B) instead
+  of a baseline plus 2%, and every budget was lowered to the new size plus the
+  headroom floor.
+- The template compiler (`sibujs/build`) imports its attribute runtime,
+  `bindAttrs`, from `sibujs/performance`.
+
+---
+
 ## [4.15.7] — 2026-11-30
 
 ### Upgrade notes

@@ -193,6 +193,25 @@ async function main() {
     abort("Tests failed.");
   }
 
+  // 4b. Size headroom. The budget tests above already fail a release that is
+  // over budget; this shows how close it is. Under the headroom floor the
+  // release may still ship, but the next one starts with a reduction pass
+  // (TODO.md, working rule 4), so it is a deliberate yes.
+  log("Checking size headroom...");
+  try {
+    execFileSync(process.execPath, ["scripts/size-report.mjs", "--check"], { stdio: "inherit", cwd: __dirname });
+  } catch (err) {
+    if (err.status !== 2) {
+      restoreVersion();
+      abort("Size check failed.");
+    }
+    const proceed = await ask("\n⚠ Headroom is under the floor. Publish anyway? (y/N) ");
+    if (proceed.toLowerCase() !== "y") {
+      restoreVersion();
+      abort("Aborted.");
+    }
+  }
+
   // 5. Publish FIRST so a publish failure leaves no orphaned commit/tag
   // behind. OTP is handled interactively by npm if required.
   log("Publishing to npm...");

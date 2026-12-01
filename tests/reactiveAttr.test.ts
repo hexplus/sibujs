@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { signal } from "../src/core/signals/signal";
+import { bindAttrs, bindBoolAttr, bindData } from "../src/performance/reactiveAttr";
 import { bindDynamic } from "../src/reactivity/bindAttribute";
-import { bindAttrs, bindBoolAttr, bindData } from "../src/ui/reactiveAttr";
 
 describe("bindAttrs", () => {
   it("should set static string attributes", () => {

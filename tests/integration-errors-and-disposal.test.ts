@@ -10,7 +10,7 @@ import { infiniteQuery } from "../src/data/infiniteQuery";
 import { clearQueryCache, query } from "../src/data/query";
 import { getActiveDevTools, initDevTools } from "../src/devtools/devtools";
 import { getSubscriberCount } from "../src/devtools/introspect";
-import { bindBoolAttr } from "../src/ui/reactiveAttr";
+import { bindBoolAttr } from "../src/performance/reactiveAttr";
 
 const flush = async () => {
   for (let i = 0; i < 5; i++) await Promise.resolve();

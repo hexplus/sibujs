@@ -3,7 +3,7 @@
 // 26. springSignal() in bare Node (SSR): no window, no requestAnimationFrame.
 
 import { describe, expect, it } from "vitest";
-import { springSignal } from "../src/ui/springSignal";
+import { springSignal } from "../src/motion/springSignal";
 
 describe("springSignal without animation frames", () => {
   it("constructs and snaps the setter to the target instead of throwing", () => {

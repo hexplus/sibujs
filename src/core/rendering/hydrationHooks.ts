@@ -44,18 +44,31 @@ export interface HydrationSession {
 }
 
 /** Open sessions, and the session whose synchronous code is running (`c`). */
-const slot = ((globalThis as Record<symbol, { a: Set<HydrationSession>; c: HydrationSession | null } | undefined>)[
-  Symbol.for("sibujs.hydration.v2")
-] ??= { a: new Set(), c: null });
+type Slot = { a: Set<HydrationSession>; c: HydrationSession | null };
+
+let shared: Slot | undefined;
+
+/**
+ * The slot shared by every copy of this module, created on first use. A
+ * load-time `globalThis` write is a side effect no bundler may drop, and the
+ * published build merges this module into the chunk every DOM app loads.
+ */
+function slot(): Slot {
+  return (shared ??= (globalThis as Record<symbol, Slot | undefined>)[Symbol.for("sibujs.hydration.v2")] ??=
+    {
+      a: new Set(),
+      c: null,
+    });
+}
 
 /** True while an adopting hydration is binding a client tree to server markup. */
 export function isHydrating(): boolean {
-  return slot.a.size > 0;
+  return slot().a.size > 0;
 }
 
 /** The session the running code is attributed to, open or not. */
 function ownSession(): HydrationSession | null {
-  return (currentSink()?.h as HydrationSession | undefined) ?? slot.c;
+  return (currentSink()?.h as HydrationSession | undefined) ?? slot().c;
 }
 
 /**
@@ -65,7 +78,7 @@ function ownSession(): HydrationSession | null {
  */
 export function hydrationOwners(): HydrationSession[] {
   const own = ownSession();
-  return own ? (own.open ? [own] : []) : Array.from(slot.a);
+  return own ? (own.open ? [own] : []) : Array.from(slot().a);
 }
 
 /**
@@ -106,12 +119,13 @@ export function holdHydration(sessions: HydrationSession[], entry: object): () =
  * @internal
  */
 export function inHydration<T>(session: HydrationSession, fn: () => T): T {
-  const prev = slot.c;
-  slot.c = session;
+  const s = slot();
+  const prev = s.c;
+  s.c = session;
   try {
     return fn();
   } finally {
-    slot.c = prev;
+    s.c = prev;
   }
 }
 
@@ -132,7 +146,7 @@ export function beginHydration(): HydrationSession {
     end() {
       if (!session.open) return;
       session.open = false;
-      slot.a.delete(session);
+      slot().a.delete(session);
       // Timed-out work is no longer waited for; a waiter still registered
       // (the build threw while one was pending) is released, timer and all.
       session.pending.clear();
@@ -162,6 +176,6 @@ export function beginHydration(): HydrationSession {
     },
   };
   if (session.up) session.up.pending.add(session);
-  slot.a.add(session);
+  slot().a.add(session);
   return session;
 }

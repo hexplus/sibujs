@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { viewTransition } from "../src/ui/viewTransition";
+import { viewTransition } from "../src/motion/viewTransition";
 import { createDeferred } from "./helpers/mocks";
 
 const _tick = () => new Promise((r) => setTimeout(r, 0));

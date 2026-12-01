@@ -10,7 +10,6 @@ import { createISR } from "../src/platform/incrementalRegeneration";
 import { createCypressAdapter, createJestAdapter, createUniversalAdapter } from "../src/testing/adapters";
 import { createTimerMock, testComponent } from "../src/testing/e2e";
 import { snapshotComponent } from "../src/testing/snapshot";
-import { createListbox } from "../src/ui/a11yPrimitives";
 
 afterEach(() => {
   setRuntimeErrorHandler(null);
@@ -401,83 +400,5 @@ describe("createISR staleness", () => {
     for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => createISR({ revalidateAfter: bad, fetcher, initialData: "x" })).toThrow(RangeError);
     }
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 57. Dynamically added listbox options get complete ARIA state.
-// ---------------------------------------------------------------------------
-describe("createListbox dynamic options", () => {
-  function makeListbox(values: string[]) {
-    const ul = document.createElement("ul");
-    for (const v of values) ul.insertAdjacentHTML("beforeend", `<li role="option" data-value="${v}">${v}</li>`);
-    document.body.appendChild(ul);
-    return ul;
-  }
-  const key = (el: HTMLElement, k: string) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));
-
-  it("an option added after creation gets an id and becomes a valid active descendant", () => {
-    const ul = makeListbox([]);
-    const lb = createListbox(ul);
-    ul.insertAdjacentHTML("beforeend", '<li role="option" data-value="new">New</li>');
-
-    key(ul, "ArrowDown");
-
-    const option = ul.querySelector("li")!;
-    expect(option.id).not.toBe("");
-    expect(lb.activeDescendantId()).toBe(option.id);
-    expect(ul.getAttribute("aria-activedescendant")).toBe(option.id);
-    expect(option.getAttribute("aria-selected")).toBe("false");
-    lb.dispose();
-  });
-
-  it("new options are initialized without interaction, reflecting current selection", async () => {
-    const ul = makeListbox(["a"]);
-    const lb = createListbox(ul, { multiple: true });
-    ul.querySelector("li")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    ul.innerHTML = "";
-    ul.insertAdjacentHTML("beforeend", '<li role="option" data-value="a">A again</li>');
-    ul.insertAdjacentHTML("beforeend", '<li role="option" data-value="b">B</li>');
-    await flush();
-
-    const [a, b] = Array.from(ul.querySelectorAll("li"));
-    expect(a.id).not.toBe("");
-    expect(b.id).not.toBe("");
-    expect(a.getAttribute("aria-selected")).toBe("true");
-    expect(b.getAttribute("aria-selected")).toBe("false");
-    lb.dispose();
-  });
-
-  it("removing the active option clears the active descendant", async () => {
-    const ul = makeListbox(["a", "b"]);
-    const lb = createListbox(ul);
-    key(ul, "ArrowDown");
-    expect(lb.activeValue()).toBe("a");
-
-    ul.querySelector('[data-value="a"]')!.remove();
-    await flush();
-
-    expect(lb.activeValue()).toBeNull();
-    expect(lb.activeDescendantId()).toBeNull();
-    expect(ul.hasAttribute("aria-activedescendant")).toBe(false);
-    lb.dispose();
-  });
-
-  it("refresh() reconciles synchronously", () => {
-    const ul = makeListbox([]);
-    const lb = createListbox(ul);
-    ul.insertAdjacentHTML("beforeend", '<li role="option" data-value="x">X</li>');
-    lb.refresh();
-    expect(ul.querySelector("li")!.id).not.toBe("");
-    lb.dispose();
-  });
-
-  it("dispose() stops observing option changes", async () => {
-    const ul = makeListbox([]);
-    const lb = createListbox(ul);
-    lb.dispose();
-    ul.insertAdjacentHTML("beforeend", '<li role="option" data-value="late">Late</li>');
-    await flush();
-    expect(ul.querySelector("li")!.id).toBe("");
   });
 });

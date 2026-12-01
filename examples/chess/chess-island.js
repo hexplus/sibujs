@@ -63,9 +63,9 @@ const { batch, div, dispose, each, external, li, machine, mount, mountIslands, o
 // Three helpers, written out here rather than imported.
 //
 // `createDialogAria` and `createFocusManager` are written out here rather than
-// imported. They live in `sibujs/ui`, a bundler-only entry point — a <script>
-// tag resolves no specifiers, so there is no way to reach them from a page like
-// this one.
+// imported. They were never reachable from a <script> tag (they lived in the
+// bundler-only `sibujs/ui` entry point), and 5.0 removed them from the
+// framework: dialog ARIA belongs to the UI layer, sibujs-ui.
 //
 // `machine` is NOT in this list: it comes from `Sibu` above, because the page
 // loads `cdn.full.global.js`, the bundle that carries `sibujs/patterns`. That

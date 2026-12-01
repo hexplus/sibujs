@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { spring, transition } from "../src/ui/transition";
+import { spring, transition } from "../src/motion/transition";
 import { callbackSlot } from "./helpers/mocks";
 
 describe("transition enter", () => {

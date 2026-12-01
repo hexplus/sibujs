@@ -104,7 +104,7 @@ function Card() {
 
 Every HTML and SVG tag is available as a pre-built factory (`div`, `span`, `h1`,
 `button`, `input`, `svg`, `circle`, etc.). For custom elements, use
-`defineElement("my-tag", ...)`.
+`defineElement("my-tag", ...)` from `sibujs/browser`.
 
 ### Component composition
 
@@ -287,8 +287,8 @@ checks to avoid unnecessary notifications.
 ### reactive / No direct equivalent
 
 Vue's `reactive()` creates a deeply reactive proxy. SibuJS does not have a direct
-equivalent. For objects, use `signal` with the whole object, or use `store` for
-multi-key reactive state with a proxy interface:
+equivalent. For objects, use `signal` with the whole object, or use `store`
+(from `sibujs/patterns`) for multi-key reactive state with a proxy interface:
 
 <table>
 <tr><th>Vue 3</th><th>SibuJS</th></tr>
@@ -310,7 +310,7 @@ state.name = "Bob"; // reactive
 <td>
 
 ```ts
-import { store } from "sibujs";
+import { store } from "sibujs/patterns";
 
 const [state, { setState }] = store({
   name: "Alice",
@@ -662,30 +662,36 @@ div([
 </table>
 
 SibuJS has no `v-model` equivalent. Instead, bind the `value` attribute reactively
-and listen for `input` events via the `on` prop. For comprehensive form handling with
-validation, use `form` from `sibujs/ui`:
+and listen for `input` events via the `on` prop. Validation is a `derived` over the
+field signals; for ready-made form components, see
+[sibujs-ui](https://github.com/hexplus/sibujs-ui):
 
 ```ts
-import { form, required, email } from "sibujs/ui";
+import { signal, derived, form, input, span, when } from "sibujs";
 
-const { fields, handleSubmit, isValid } = form({
-  name: { initial: "", validators: [required()] },
-  email: { initial: "", validators: [required(), email()] },
-});
+const [name, setName] = signal("");
+const [touched, setTouched] = signal(false);
+const nameError = derived(() => (name().trim() ? null : "Name is required"));
 
 form({
-  on: { submit: handleSubmit((values) => save(values)) },
+  on: {
+    submit: (e) => {
+      e.preventDefault();
+      setTouched(true);
+      if (nameError() === null) save({ name: name() });
+    },
+  },
 }, [
   input({
-    value: () => fields.name.value(),
+    value: () => name(),
     on: {
-      input: (e) => fields.name.set((e.target as HTMLInputElement).value),
-      blur: () => fields.name.touch(),
+      input: (e) => setName((e.target as HTMLInputElement).value),
+      blur: () => setTouched(true),
     },
   }),
   when(
-    () => fields.name.touched() && fields.name.error() !== null,
-    () => span("error", () => fields.name.error())
+    () => touched() && nameError() !== null,
+    () => span({ class: "error" }, () => nameError()!)
   ),
 ]);
 ```
@@ -1546,7 +1552,7 @@ SibuJS.
 ### Reactivity
 
 - [ ] Replace `ref(x)` with `signal(x)` — change all `.value` reads to `getter()` calls
-- [ ] Replace `reactive({...})` with `store({...})` or multiple `signal` calls
+- [ ] Replace `reactive({...})` with `store({...})` (from `sibujs/patterns`) or multiple `signal` calls
 - [ ] Replace `computed(() => ...)` with `derived(() => ...)` — access via `fn()` not `.value`
 - [ ] Replace `watchEffect(() => ...)` with `effect(() => ...)`
 - [ ] Replace `watch(source, cb)` with `watch(() => source(), cb)`

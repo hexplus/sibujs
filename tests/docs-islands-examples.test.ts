@@ -231,11 +231,11 @@ describe("the islands docs name only things that exist", () => {
 
   it("every value imported from `sibujs` in the docs is exported by it", async () => {
     const index = await import("../index");
-    const ui = await import("../ui");
+    const browser = await import("../browser");
     const patterns = await import("../patterns");
     const barrels: Record<string, Record<string, unknown>> = {
       sibujs: index as unknown as Record<string, unknown>,
-      "sibujs/ui": ui as unknown as Record<string, unknown>,
+      "sibujs/browser": browser as unknown as Record<string, unknown>,
       "sibujs/patterns": patterns as unknown as Record<string, unknown>,
     };
 

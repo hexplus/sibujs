@@ -4,9 +4,7 @@
 
 import { html } from "../../src/core/rendering/htm";
 import { input, option, pre, select, textarea } from "../../src/core/rendering/html";
-import type { InputProps, SelectProps } from "../../src/core/rendering/tagPropTypes";
 import { signal } from "../../src/core/signals/signal";
-import { bindField, form } from "../../src/ui/form";
 
 export interface FormStateCase {
   name: string;
@@ -17,41 +15,8 @@ export interface FormStateCase {
 const options = () => [option({ value: "a" }, "A"), option({ value: "b" }, "B")];
 
 export function formStateCases(): FormStateCase[] {
-  const f = form({
-    email: { initial: "a@b.c" },
-    agree: { initial: true },
-    declined: { initial: false },
-    tags: { initial: ["x", "z"] },
-  });
   const [picked] = signal("b");
   return [
-    {
-      name: "bindField on a text input",
-      build: () => input(bindField(f.fields.email, { type: "email" })),
-      html: '<input value="a@b.c" type="email" />',
-    },
-    {
-      name: "bindField on a checked checkbox",
-      build: () => input(bindField(f.fields.agree, { type: "checkbox" }) as unknown as InputProps),
-      html: '<input type="checkbox" checked="" />',
-    },
-    {
-      name: "bindField on an unchecked checkbox",
-      build: () => input({ type: "checkbox", ...bindField(f.fields.declined) } as unknown as InputProps),
-      html: '<input type="checkbox" />',
-    },
-    {
-      name: "bindField on a multiple select",
-      build: () =>
-        select(bindField(f.fields.tags, { multiple: true }) as unknown as SelectProps, [
-          option({ value: "x" }, "X"),
-          option({ value: "y" }, "Y"),
-          option({ value: "z" }, "Z"),
-        ]),
-      html:
-        '<select multiple=""><option value="x" selected="">X</option><option value="y">Y</option>' +
-        '<option value="z" selected="">Z</option></select>',
-    },
     {
       name: "html template select with a static runtime value",
       build: () => html`<select value=${"b"}><option value="a">A</option><option value="b">B</option></select>` as Node,

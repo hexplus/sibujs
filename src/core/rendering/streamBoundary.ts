@@ -22,32 +22,47 @@ export interface StreamBoundary {
 
 type BoundaryHook = (container: Element) => StreamBoundary | null;
 
-const slot = ((globalThis as Record<symbol, { hook: BoundaryHook | null; current: StreamBoundary | null } | undefined>)[
-  Symbol.for("sibujs.streamBoundary.v1")
-] ??= { hook: null, current: null });
+type Slot = { hook: BoundaryHook | null; current: StreamBoundary | null };
+
+let shared: Slot | undefined;
+
+/**
+ * The slot shared by every copy of this module, created on first use. A
+ * load-time `globalThis` write is a side effect no bundler may drop, and the
+ * published build merges this module into a chunk that client-only apps load.
+ */
+function slot(): Slot {
+  return (shared ??= (globalThis as Record<symbol, Slot | undefined>)[Symbol.for("sibujs.streamBoundary.v1")] ??=
+    {
+      hook: null,
+      current: null,
+    });
+}
 
 /** Register a `Suspense` container with the streaming render in progress, if any. */
 export function openBoundary(container: Element): StreamBoundary | null {
-  return slot.hook ? slot.hook(container) : null;
+  const { hook } = slot();
+  return hook ? hook(container) : null;
 }
 
 /** The boundary whose content is being built right now, if any. */
 export function currentBoundary(): StreamBoundary | null {
-  return slot.current;
+  return slot().current;
 }
 
 /** Run `fn` with `boundary` current (the streaming renderer's `enter`). @internal */
 export function runInBoundary<T>(boundary: StreamBoundary | null, fn: () => T): T {
-  const prev = slot.current;
-  slot.current = boundary;
+  const s = slot();
+  const prev = s.current;
+  s.current = boundary;
   try {
     return fn();
   } finally {
-    slot.current = prev;
+    s.current = prev;
   }
 }
 
 /** Install the streaming renderer's hook. @internal */
 export function setBoundaryHook(hook: BoundaryHook | null): void {
-  slot.hook = hook;
+  slot().hook = hook;
 }

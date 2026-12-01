@@ -1,5 +1,5 @@
 /**
- * `embed()` — the one runtime door to a third-party `<iframe>` (sibujs/ui).
+ * `embed()` — the one runtime door to a third-party `<iframe>` (sibujs/browser).
  *
  * The tag factories, `svgElement()` and `DOMPool` refuse `iframe` because a
  * runtime-chosen frame is a foreign document waiting for a URL. `embed()` opens
@@ -16,6 +16,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_EMBED_SANDBOX, embed, setEmbedPolicy } from "../src/browser/embed";
 import { when } from "../src/core/rendering/directives";
 import { button, div, img } from "../src/core/rendering/html";
 import { tagFactory } from "../src/core/rendering/tagFactory";
@@ -23,7 +24,6 @@ import { signal } from "../src/core/signals/signal";
 import { DOMPool } from "../src/performance/domRecycler";
 import { svgElement } from "../src/platform/customElement";
 import { renderToString } from "../src/platform/ssr";
-import { DEFAULT_EMBED_SANDBOX, embed, setEmbedPolicy } from "../src/ui/embed";
 
 const YT = "https://www.youtube-nocookie.com";
 

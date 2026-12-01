@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { eventBus } from "../src/ui/eventBus";
+import { eventBus } from "../src/patterns/eventBus";
 
 interface Events {
   message: string;

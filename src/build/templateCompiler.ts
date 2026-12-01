@@ -42,7 +42,7 @@
  *     `setTrustedAttribute` refuses only `srcdoc` and the contextual element
  *     policy, which cannot refuse a static write outside `<meta>` and `<link>`
  *     — all three are left to the runtime)
- *   - expression / mixed attribute → `bindAttrs` (sibujs/ui), which commits
+ *   - expression / mixed attribute → `bindAttrs` (sibujs/performance), which commits
  *     through the same `bindAttribute` / `setSafeAttribute` primitives
  *   - `on:event=${fn}`             → `addEventListener` when it is a function,
  *     and the runtime's development warning when it is not
@@ -586,7 +586,7 @@ function importSource(h: Helpers): string {
   if (h.used.has("run")) core.push(`__renderParsedTemplate as ${P}run`);
   const lines: string[] = [];
   if (core.length > 0) lines.push(`import { ${core.join(", ")} } from "sibujs";`);
-  if (h.used.has("attr")) lines.push(`import { bindAttrs as ${P}bindAttrs } from "sibujs/ui";`);
+  if (h.used.has("attr")) lines.push(`import { bindAttrs as ${P}bindAttrs } from "sibujs/performance";`);
   return lines.join("\n");
 }
 

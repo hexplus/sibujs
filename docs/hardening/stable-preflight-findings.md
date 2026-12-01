@@ -298,7 +298,7 @@ artefact (§40).
 | `src/plugins/router.ts` | `updateHistory` guards the `history` global | NODE-001 |
 | `src/plugins/router.ts` | `RouterLink` returns `HTMLAnchorElement` | TYPE-003 |
 | `src/core/ssr-context.ts` | Lexical `require` branch; one-time ALS diagnostic | NODE-002 |
-| `src/ui/eventBus.ts` | `T extends object` | TYPE-001 |
+| `src/patterns/eventBus.ts` | `T extends object` | TYPE-001 |
 | `src/performance/normalize.ts` | `T extends object` + localised internal casts | TYPE-001 |
 | `src/patterns/globalStore.ts` | Exported `StoreActionMap<S>` constraint | TYPE-007 |
 

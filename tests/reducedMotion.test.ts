@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { reducedMotion } from "../src/ui/reducedMotion";
+import { reducedMotion } from "../src/motion/reducedMotion";
 
 describe("reducedMotion", () => {
   let changeHandler: ((event: MediaQueryListEvent) => void) | null = null;

@@ -869,57 +869,50 @@ function LoginForm() {
 ### SibuJS
 
 ```ts
-import { form as createForm, required, minLength } from "sibujs/ui";
-import { form, input, button, span, div, when } from "sibujs";
+import { form, input, button, span, div, when, signal, derived } from "sibujs";
 
 function LoginForm() {
-  const { fields, handleSubmit, isValid } = createForm({
-    email: {
-      initial: "",
-      validators: [required("Email is required")],
-    },
-    password: {
-      initial: "",
-      validators: [
-        required("Password is required"),
-        minLength(8, "Min 8 characters"),
-      ],
-    },
-  });
+  const [email, setEmail] = signal("");
+  const [password, setPassword] = signal("");
+  const [submitted, setSubmitted] = signal(false);
 
-  const onSubmit = handleSubmit((values) => {
-    console.log("Submit:", values);
-  });
+  const errors = derived(() => ({
+    email: email() ? null : "Email is required",
+    password: password().length >= 8 ? null : "Min 8 characters",
+  }));
+  const isValid = derived(() => errors().email === null && errors().password === null);
+
+  const onSubmit = (e: Event) => {
+    e.preventDefault();
+    setSubmitted(true);
+    if (isValid()) {
+      console.log("Submit:", { email: email(), password: password() });
+    }
+  };
 
   return form({
     on: { submit: onSubmit },
   }, [
     div([
       input({
-        value: () => fields.email.value(),
-        on: {
-          input: (e) => fields.email.set((e.target as HTMLInputElement).value),
-          blur: () => fields.email.touch(),
-        },
+        value: () => email(),
+        on: { input: (e) => setEmail((e.target as HTMLInputElement).value) },
       }),
       when(
-        () => fields.email.touched() && fields.email.error() !== null,
-        () => span({ class: "error" }, () => fields.email.error()!)
+        () => submitted() && errors().email !== null,
+        () => span({ class: "error" }, () => errors().email!)
       ),
     ]),
 
     div([
       input({
         type: "password",
-        value: () => fields.password.value(),
-        on: {
-          input: (e) => fields.password.set((e.target as HTMLInputElement).value),
-          blur: () => fields.password.touch(),
-        },
+        value: () => password(),
+        on: { input: (e) => setPassword((e.target as HTMLInputElement).value) },
       }),
       when(
-        () => fields.password.touched() && fields.password.error() !== null,
-        () => span({ class: "error" }, () => fields.password.error()!)
+        () => submitted() && errors().password !== null,
+        () => span({ class: "error" }, () => errors().password!)
       ),
     ]),
 
@@ -929,10 +922,9 @@ function LoginForm() {
 ```
 
 **Key differences:**
-- `form(config)` provides built-in field state, validation, touched tracking, and submit handling.
-- Built-in validators: `required()`, `minLength()`, `maxLength()`, `email()`, `min()`, `max()`, `matchesPattern()`, `custom()`.
-- Each field exposes: `value()`, `set()`, `error()`, `touched()`, `touch()`, `reset()`.
-- Form-level helpers: `isValid()`, `isDirty()`, `errors()`, `values()`, `reset()`, `handleSubmit()`.
+- Field values are plain signals; validation is a `derived` over them, so the error messages stay current as the user types.
+- No `validate()` call or `setErrors` step: `isValid()` is always up to date.
+- The framework ships no form helpers or validators. For ready-made form components, see [sibujs-ui](https://github.com/hexplus/sibujs-ui).
 
 ---
 
@@ -974,18 +966,19 @@ function Profile() {
 ### SibuJS
 
 ```ts
-import { store, div, p, button } from "sibujs";
+import { div, p, button } from "sibujs";
+import { store } from "sibujs/patterns";
 
 function Profile() {
-  const [store, { setState, reset }] = store({
+  const [state, { setState, reset }] = store({
     count: 0,
     name: "",
   });
 
   return div([
-    p(() => `${store.name} — ${store.count}`),
+    p(() => `${state.name}: ${state.count}`),
     button({
-      on: { click: () => setState({ count: store.count + 1 }) },
+      on: { click: () => setState({ count: state.count + 1 }) },
     }, "+1"),
     button({
       on: { click: () => reset() },
@@ -995,12 +988,12 @@ function Profile() {
 ```
 
 **Key differences:**
-- `store(initial)` returns `[store, actions]`.
-- `store` is a reactive proxy — access properties directly: `store.count`, `store.name`.
+- `store(initial)` (from `sibujs/patterns`) returns `[state, actions]`.
+- `state` is a reactive proxy: access properties directly: `state.count`, `state.name`.
 - `actions.setState(patch)` accepts a partial object or updater function.
 - `actions.reset()` reverts to initial state.
 - `actions.subscribe(cb)` and `actions.subscribeKey(key, cb)` for external listeners.
-- Each key is independently reactive — changing `store.name` does not trigger updates that only read `store.count`.
+- Each key is independently reactive: changing `state.name` does not trigger updates that only read `state.count`.
 
 ---
 
@@ -1305,7 +1298,7 @@ Use this checklist when converting a React component to SibuJS:
 - [ ] Replace `import React from "react"` with `import { div, span, ... } from "sibujs"`
 - [ ] Replace `import { useState, useEffect, ... } from "react"` with `import { signal, effect, ... } from "sibujs"`
 - [ ] Replace `react-router-dom` imports with `import { ... } from "sibujs/plugins"`
-- [ ] Replace form libraries with `import { form, ... } from "sibujs/ui"`
+- [ ] Replace form libraries with plain signals plus `derived` validation, or with form components from sibujs-ui
 - [ ] Replace i18n libraries with `import { t, setLocale, ... } from "sibujs/plugins"`
 
 ### JSX to Tag Factories
@@ -1323,7 +1316,7 @@ Use this checklist when converting a React component to SibuJS:
 
 - [ ] Keep `signal` — but remember the getter is a function: `count()` not `count`
 - [ ] Wrap displayed state in arrow functions for reactivity: `p(() => count())`
-- [ ] Replace `useReducer` with `store` for multi-key state
+- [ ] Replace `useReducer` with `store` (from `sibujs/patterns`) for multi-key state
 
 ### Effects
 
@@ -1372,8 +1365,8 @@ Use this checklist when converting a React component to SibuJS:
 
 ### Forms
 
-- [ ] Replace manual form state with `form(config)` from `"sibujs/ui"`
-- [ ] Use built-in validators: `required()`, `minLength()`, `email()`, etc.
+- [ ] Replace form state with one `signal` per field
+- [ ] Express validation as a `derived` over those signals (or use form components from sibujs-ui)
 
 ### Code Splitting
 

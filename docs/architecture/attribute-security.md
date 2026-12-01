@@ -449,8 +449,8 @@ Every one of these commits through the primitive:
 |---|---|
 | Static prop on a tag factory | `src/core/rendering/tagFactory.ts` |
 | Reactive attribute binding | `src/reactivity/bindAttribute.ts` (`bindAttribute`, `bindDynamic`) |
-| `bindAttrs` — static **and** reactive | `src/ui/reactiveAttr.ts` |
-| `bindBoolAttr`, `bindData` | `src/ui/reactiveAttr.ts` |
+| `bindAttrs` — static **and** reactive | `src/performance/reactiveAttr.ts` |
+| `bindBoolAttr`, `bindData` | `src/performance/reactiveAttr.ts` |
 | `svgElement()` | `src/platform/customElement.ts` |
 | `enhance()`'s reactive `attr()` | `src/platform/enhance.ts` |
 | `RouterLink`'s pass-through attributes | `src/plugins/router.ts` |
@@ -555,7 +555,7 @@ definition:
 | `Head({ script: [{ src }] })`, `renderToDocument({ scripts })`, `renderRouteToDocument({ scripts })` | The script URL (after the scheme allowlist) |
 | `Head({ base: { href } })` | The base URL every relative URL resolves against |
 | `Head({ link: [{ rel: "stylesheet", href }] })`, `renderToDocument({ links })`, `renderRouteToDocument({ links })` | The stylesheet URL — the explicit API for a runtime-chosen stylesheet |
-| The text of a `style()` element, `customElement({ styles })` | Stylesheet source, applied unsanitized as a stylesheet shipped with the app would be. Runtime CSS belongs in `scopedStyle()` (sanitized) or `style` props (sanitized per declaration) |
+| The text of a `style()` element, `customElement({ styles })` | Stylesheet source, applied unsanitized as a stylesheet shipped with the app would be. Runtime CSS belongs in `style` props (sanitized per declaration) |
 | `trustHTML()` → `renderToDocument({ headExtra })`, `staticTemplate` / `precompile` | Raw HTML, parsed as markup |
 | `loadRemoteModule`, `wasm()` and friends | The module origin — **required** via `allowedOrigins`, or waived with `unsafelyAllowAnyOrigin` |
 | `worker()`, `workerFn()`, `createWorkerPool()` | The function's source. Only a function object is accepted; a string throws a `TypeError` rather than being evaluated |
@@ -652,7 +652,7 @@ and the SSR serializer's stripping.
 
 ### `embed()`: the one runtime door to an iframe (4.12)
 
-`embed()` in `sibujs/ui` builds a third-party player frame without lifting the
+`embed()` in `sibujs/browser` builds a third-party player frame without lifting the
 `iframe` block anywhere else. Its policy lives in `utils/embedPolicy.ts`, and
 nothing in the core imports it:
 

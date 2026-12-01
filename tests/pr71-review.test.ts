@@ -6,8 +6,6 @@ import { dispose, MAX_DRAIN_TEARDOWNS, registerDisposer, withDisposerRollback } 
 import { executeLoader, loaderData, renderWithLoader, withLoader } from "../src/data/routeLoader";
 import { componentAdapter } from "../src/ecosystem/ui/componentAdapter";
 import { createMigrationRunner, type Migration } from "../src/plugins/versioning";
-import { accordion } from "../src/widgets/Accordion";
-import { tabs } from "../src/widgets/Tabs";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -482,100 +480,3 @@ describe("dropZone exit with a null or foreign destination", () => {
 // ---------------------------------------------------------------------------
 // Tabs and Accordion restore author ARIA state on teardown.
 // ---------------------------------------------------------------------------
-describe("widget teardown restores author ARIA", () => {
-  function tabMarkup() {
-    const tablist = document.createElement("div");
-    const one = document.createElement("button");
-    const two = document.createElement("button");
-    const panelOne = document.createElement("div");
-    const panelTwo = document.createElement("div");
-    one.setAttribute("aria-selected", "false");
-    one.setAttribute("tabindex", "3");
-    two.setAttribute("aria-selected", "true");
-    two.setAttribute("aria-disabled", "true");
-    panelOne.setAttribute("hidden", "");
-    tablist.append(one, two, panelOne, panelTwo);
-    document.body.appendChild(tablist);
-    return { tablist, one, two, panelOne, panelTwo };
-  }
-  const attrs = (el: Element) => Object.fromEntries([...el.attributes].map((a) => [a.name, a.value]));
-
-  it("Tabs restores pre-existing aria-selected, tabindex, aria-disabled and hidden", () => {
-    const m = tabMarkup();
-    const before = [m.tablist, m.one, m.two, m.panelOne, m.panelTwo].map(attrs);
-    const t = tabs({
-      tabs: [
-        { id: "one", label: "One" },
-        { id: "two", label: "Two" },
-      ],
-    });
-    const teardown = t.bind({
-      tablist: m.tablist,
-      tabs: { one: m.one, two: m.two },
-      panels: { one: m.panelOne, two: m.panelTwo },
-    });
-
-    expect(m.one.getAttribute("aria-selected")).toBe("true");
-    expect(m.one.getAttribute("tabindex")).toBe("0");
-    teardown();
-
-    expect([m.tablist, m.one, m.two, m.panelOne, m.panelTwo].map(attrs)).toEqual(before);
-  });
-
-  it("Tabs reconciles aria-disabled with the definition in both directions", () => {
-    const m = tabMarkup();
-    const t = tabs({
-      tabs: [
-        { id: "one", label: "One", disabled: true },
-        { id: "two", label: "Two" },
-      ],
-    });
-    const teardown = t.bind({ tablist: m.tablist, tabs: { one: m.one, two: m.two } });
-
-    expect(m.one.getAttribute("aria-disabled")).toBe("true");
-    expect(m.two.hasAttribute("aria-disabled")).toBe(false);
-    teardown();
-    expect(m.one.hasAttribute("aria-disabled")).toBe(false);
-    expect(m.two.getAttribute("aria-disabled")).toBe("true");
-  });
-
-  it("Tabs rebinding after teardown starts from, and returns to, the author state", () => {
-    const m = tabMarkup();
-    const before = [m.one, m.two].map(attrs);
-    const t = tabs({
-      tabs: [
-        { id: "one", label: "One" },
-        { id: "two", label: "Two" },
-      ],
-    });
-    const els = { tablist: m.tablist, tabs: { one: m.one, two: m.two } };
-
-    t.bind(els)();
-    const teardown = t.bind(els);
-    t.setActiveTab("two");
-    expect(m.two.getAttribute("aria-selected")).toBe("true");
-    teardown();
-    expect([m.one, m.two].map(attrs)).toEqual(before);
-  });
-
-  it("Accordion restores pre-existing aria-expanded and hidden", () => {
-    const root = document.createElement("div");
-    const trigger = document.createElement("button");
-    const panel = document.createElement("div");
-    trigger.setAttribute("aria-expanded", "true");
-    panel.setAttribute("role", "group");
-    root.append(trigger, panel);
-    document.body.appendChild(root);
-    const before = [trigger, panel].map(attrs);
-
-    const acc = accordion({ items: [{ id: "a", label: "A" }] });
-    const els = { root, triggers: { a: trigger }, panels: { a: panel } };
-    acc.bind(els)();
-    const teardown = acc.bind(els);
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-    expect(panel.hidden).toBe(true);
-    teardown();
-
-    expect([trigger, panel].map(attrs)).toEqual(before);
-  });
-});

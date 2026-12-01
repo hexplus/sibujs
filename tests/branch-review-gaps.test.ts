@@ -12,6 +12,8 @@ import { forEachSubscriber } from "../src/reactivity/track-core";
 // A signal accessor carries its node on `__signal` (see core/signals/signal.ts).
 const signalNode = (accessor: unknown): ReactiveSignal => (accessor as { __signal: ReactiveSignal }).__signal;
 
+import { hotkey } from "../src/browser/a11y";
+import { TransitionGroup } from "../src/motion/TransitionGroup";
 import { defineElement } from "../src/platform/customElement";
 import { Head } from "../src/platform/head";
 import { createISR } from "../src/platform/incrementalRegeneration";
@@ -20,9 +22,6 @@ import { createPluginRegistry, PluginInstallCancelledError } from "../src/plugin
 import { createMigrationRunner } from "../src/plugins/versioning";
 import { checkFormLabels, checkKeyboardAccess } from "../src/testing/a11y";
 import { createHttpMock } from "../src/testing/e2e";
-import { hotkey } from "../src/ui/a11y";
-import { TransitionGroup } from "../src/ui/TransitionGroup";
-import { tooltip } from "../src/widgets/Tooltip";
 
 let handler: Mock<(...args: unknown[]) => unknown>;
 beforeEach(() => {
@@ -1390,21 +1389,3 @@ describe("migrate with a legacy stored version", () => {
 // ---------------------------------------------------------------------------
 // Widget teardowns are idempotent across a rebind.
 // ---------------------------------------------------------------------------
-describe("stale widget teardown after rebind", () => {
-  it("calling an old tooltip teardown again does not undo the new binding", () => {
-    const trigger = document.createElement("button");
-    const tip = document.createElement("div");
-    document.body.append(trigger, tip);
-    const t = tooltip();
-    const first = t.bind({ trigger, tooltip: tip });
-    first();
-    const second = t.bind({ trigger, tooltip: tip });
-    const describedBy = trigger.getAttribute("aria-describedby");
-    expect(describedBy).toBeTruthy();
-
-    first();
-    expect(trigger.getAttribute("aria-describedby")).toBe(describedBy);
-    expect(t.bind({ trigger, tooltip: tip })).toBe(second);
-    second();
-  });
-});

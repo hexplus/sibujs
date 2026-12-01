@@ -126,9 +126,9 @@ describe("generateVSCodeSnippets", () => {
     expect(Object.keys(snippets).length).toBeGreaterThan(0);
   });
 
-  it("returns at least 15 snippets", () => {
+  it("returns at least 14 snippets", () => {
     const snippets = generateVSCodeSnippets();
-    expect(Object.keys(snippets).length).toBeGreaterThanOrEqual(15);
+    expect(Object.keys(snippets).length).toBeGreaterThanOrEqual(14);
   });
 
   it("each snippet has valid structure (prefix, body, description)", () => {

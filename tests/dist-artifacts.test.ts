@@ -28,6 +28,9 @@ import { describe, expect, it } from "vitest";
 // ---------------------------------------------------------------------------
 
 const ROOT = resolve(__dirname, "..");
+const budgets = JSON.parse(readFileSync(resolve(ROOT, "scripts/size-budgets.json"), "utf8")) as {
+  cdn: { rawMax: number; gzipMax: number };
+};
 const PROD_CDN = resolve(ROOT, "dist/cdn.global.js");
 const DEV_CDN = resolve(ROOT, "dist/cdn.dev.global.js");
 const FULL_CDN = resolve(ROOT, "dist/cdn.full.global.js");
@@ -139,11 +142,11 @@ describe.skipIf(!built && !onCI)("published CDN artifacts", () => {
 // bundler", but an island reaching for `machine` found it missing, because it
 // lives in the `sibujs/patterns` entry point that only a bundler can resolve.
 //
-// `sibujs/ui` is deliberately NOT in that bundle. It is the framework's
-// UI-behaviour layer — forms, a11y primitives, virtual lists, transitions —
-// which most pages never touch, and it stays bundler-only. These tests pin that
-// boundary from the core side so a future merge has to be deliberate. These tests pin the boundary in both directions: the
-// helpers that belong in core are present, and the ui surface is absent.
+// The UI-behaviour layer (`sibujs/ui` until 5.0, now split between
+// `sibujs/browser`, `sibujs/performance` and `sibujs/patterns`, with the visual
+// pieces left to sibujs-ui) is deliberately NOT in that bundle. These tests pin
+// the boundary in both directions: the helpers that belong in core are present,
+// and the rest is absent.
 //
 // They execute the published IIFEs and inspect the objects installed, rather
 // than grepping for names — a string can survive minification while the export
@@ -486,15 +489,45 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // trampoline in `derived()`. Measured: raw ~117,965 B, gzip ~41,590 B
     // (+~2,010 B raw, +~750 B gzip).
     //
+    // REDUCTION, raw cap 118,100 B to 114,400 B and gzip cap 41,616 B to
+    // 41,200 B: the size pass of `TODO.md`. `strict()` / `strictEffect()` and
+    // two `enhance()` guards test the `__SIBU_DEV__` define instead of calling
+    // `isDev()`, the `ctx.each` shape check moved out of the binding path so
+    // its template strings fold away, the action registry is created on first
+    // use instead of at load, and `ErrorBoundary` stopped injecting the
+    // `.sibu-error-fallback` stylesheet, which no element has matched since
+    // `ErrorDisplay` became the default fallback (-~470 B gzip on its own).
+    // Measured: raw ~114,000 B, gzip ~40,900 B (-~3,960 B raw, -~690 B gzip).
+    //
+    // The gzip budget is now a plain cap instead of a baseline plus 2%. The
+    // tolerance was meant to absorb differences between zlib builds, but Node
+    // bundles its own zlib, so level 9 output is the same wherever the suite
+    // runs; in practice the 2% was ~800 B of slack that every raise spent
+    // first. Caps are set to the measured size plus the 300 B headroom floor,
+    // rounded up to the next 100 B (`TODO.md`, working rules 3 and 4).
+    //
+    // REDUCTION for 5.0, raw cap 114,400 B to 99,500 B and gzip cap 41,200 B
+    // to 36,500 B. `ErrorDisplay` and `Loading` left the framework (visual
+    // components belong to sibujs-ui) and `ErrorBoundary`'s default fallback
+    // became a small unstyled `role="alert"` box; `store`, `deepSignal` /
+    // `deepEqual`, `KeepAlive` and `strict` / `strictEffect` moved from the
+    // root to subpaths (`cdn.full` still carries them); the hydration and
+    // stream-boundary slots are created on first use; and `signal()`'s
+    // devtools hooks fold away in production. Measured: raw ~99,150 B, gzip
+    // ~36,100 B (-~14,850 B raw, -~4,790 B gzip). Against 4.15.7 the default
+    // CDN file is ~5,490 B gzip (13%) smaller.
+    //
+    // The numbers live in `scripts/size-budgets.json`, shared with the
+    // bundled-app budgets and `npm run size`. Change them there, and add the
+    // note here.
+    //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
-    // on disk stays flat or shrinks. Level 9 keeps this deterministic, and the
-    // 2% tolerance absorbs differences between zlib builds rather than real
-    // growth — it is far tighter than the 13% regression this guards against.
+    // on disk stays flat or shrinks. Level 9 keeps this deterministic.
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
-    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(118_100);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(40_800 * 1.02));
+    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(budgets.cdn.rawMax);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(budgets.cdn.gzipMax);
   });
 });
 
@@ -517,14 +550,26 @@ describe.skipIf(!fullBuilt && !onCI)("the core + patterns CDN global", () => {
     // Minification preserves parameter count.
     const Sibu = loadCdnGlobal(FULL_CDN);
     const core = (await import("../dist/index.js")) as unknown as Record<string, () => void>;
-    const ui = (await import("../dist/ui.js")) as unknown as Record<string, () => void>;
-
-    // The premise this test rests on, asserted rather than assumed.
-    expect(ui.dialog).not.toBe(core.dialog);
-    expect(core.dialog.length).not.toBe(ui.dialog.length);
-
+    const patterns = (await import("../dist/patterns.js")) as unknown as Record<string, unknown>;
+    for (const name of Object.keys(patterns).filter((n) => n in core)) {
+      expect((Sibu[name] as () => void).length, name).toBe(core[name].length);
+    }
     expect((Sibu.dialog as () => void).length).toBe(core.dialog.length);
     expect((Sibu.form as () => void).length).toBe(core.form.length);
+  });
+
+  it("carries the root exports 5.0 moved to subpaths, which the default file does not", () => {
+    const full = loadCdnGlobal(FULL_CDN);
+    const lean = loadCdnGlobal(PROD_CDN);
+    for (const name of ["KeepAlive", "strict", "strictEffect", "deepSignal", "deepEqual", "store"]) {
+      expect(typeof full[name], name).toBe("function");
+      expect(lean[name], name).toBeUndefined();
+    }
+    // Removed outright in 5.0, so in neither file.
+    for (const name of ["ErrorDisplay", "Loading"]) {
+      expect(full[name], name).toBeUndefined();
+      expect(lean[name], name).toBeUndefined();
+    }
   });
 
   it("compiles the patterns diagnostics out of production", () => {

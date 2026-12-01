@@ -18,7 +18,7 @@ describe("ErrorBoundary / positional overloads", () => {
     boundary.remove();
   });
 
-  it("renders the default ErrorDisplay fallback when children throw and no fallback is provided", async () => {
+  it("renders the default fallback when children throw and no fallback is provided", async () => {
     const boundary = ErrorBoundary(() => {
       throw new Error("default fallback path");
     });
@@ -27,8 +27,7 @@ describe("ErrorBoundary / positional overloads", () => {
     await new Promise<void>((r) => queueMicrotask(r));
     await new Promise<void>((r) => queueMicrotask(r));
 
-    // Default fallback delegates to ErrorDisplay, which applies this class.
-    expect(boundary.querySelector(".sibu-error-display")).not.toBeNull();
+    expect(boundary.querySelector(".sibu-error-fallback")).not.toBeNull();
     expect(boundary.textContent).toContain("default fallback path");
     boundary.remove();
   });
@@ -75,7 +74,7 @@ describe("ErrorBoundary / positional overloads", () => {
     await Promise.resolve();
 
     expect(boundary.textContent).toBe("ok");
-    expect(boundary.querySelector(".sibu-error-display")).toBeNull();
+    expect(boundary.querySelector(".sibu-error-fallback")).toBeNull();
     boundary.remove();
   });
 
@@ -108,7 +107,7 @@ describe("ErrorBoundary / positional overloads", () => {
     document.body.appendChild(boundary);
     await new Promise<void>((r) => queueMicrotask(r));
 
-    expect(boundary.querySelector(".sibu-error-display")).not.toBeNull();
+    expect(boundary.querySelector(".sibu-error-fallback")).not.toBeNull();
 
     throwIt = false;
     setRoute("/b");

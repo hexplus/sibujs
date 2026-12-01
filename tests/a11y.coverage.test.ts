@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { announce, aria, FocusTrap, hotkey } from "../src/browser/a11y";
 import { dispose } from "../src/core/rendering/dispose";
-import { announce, aria, FocusTrap, hotkey } from "../src/ui/a11y";
 
 describe("aria reactive getter", () => {
   it("applies a function value reactively", () => {

@@ -1,0 +1,13 @@
+{
+  "$comment": "Single source of truth for the size budgets. Read by tests/dist-artifacts.test.ts, tests/dist-tree-shaking.test.ts and scripts/size-report.mjs. The history of every change lives in the budget notes of tests/dist-artifacts.test.ts; record the reason there when a number here moves, in either direction. Every limit sits at least headroomFloor bytes above the measured release artifact; the floor is a minimum, not an allowance for the next feature. A feature that cannot offset its bytes measures its incremental gzip cost and raises the limit by that amount in its own change, with the reason in the budget note.",
+  "cdn": {
+    "rawMax": 99500,
+    "gzipMax": 36500
+  },
+  "apps": [
+    { "name": "signal only", "imports": ["signal"], "gzipMax": 5500 },
+    { "name": "signal, div, mount", "imports": ["signal", "div", "mount"], "gzipMax": 14000 },
+    { "name": "signal, each, li, ul, mount", "imports": ["signal", "each", "li", "ul", "mount"], "gzipMax": 15600 }
+  ],
+  "headroomFloor": 300
+}

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clipboard } from "../src/browser/clipboard";
 import { formatCurrency } from "../src/browser/format";
+import { socket } from "../src/data/socket";
 import { prefetch, preloadResource } from "../src/performance/domRecycler";
-import { socket } from "../src/ui/socket";
 import { fileUpload } from "../src/widgets/FileUpload";
 
 afterEach(() => {

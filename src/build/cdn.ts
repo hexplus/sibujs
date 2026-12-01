@@ -22,7 +22,6 @@ const SUBPATH_ENTRIES = [
   "browser",
   "patterns",
   "motion",
-  "ui",
   "widgets",
   "ssr",
   "ssr/dom",

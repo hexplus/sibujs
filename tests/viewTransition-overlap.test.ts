@@ -23,7 +23,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { viewTransition } from "../src/ui/viewTransition";
+import { viewTransition } from "../src/motion/viewTransition";
 import { createDeferred, type Deferred } from "./helpers/mocks";
 
 function gate<T = void>(): Deferred<T> {

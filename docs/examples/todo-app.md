@@ -14,8 +14,9 @@ A complete Todo app demonstrating core SibuJS patterns.
 ```ts
 import {
   div, h1, input, button, span, ul, li, footer, label,
-  signal, store, derived, mount, each, when, show,
+  signal, derived, mount, each, when, show,
 } from "sibujs";
+import { store } from "sibujs/patterns";
 
 // ---------------------------------------------------------------------------
 // Types
