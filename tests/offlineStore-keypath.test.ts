@@ -90,6 +90,8 @@ describe("offlineStore — keyPath semantics", () => {
   it("rejects a key path IndexedDB would reject", async () => {
     await expect(offlineStore<Doc>({ name: freshName(), keyPath: "user..id" })).rejects.toThrow(SyntaxError);
     await expect(offlineStore<Doc>({ name: freshName(), keyPath: [] })).rejects.toThrow(SyntaxError);
-    await expect(offlineStore<Doc>({ name: freshName(), keyPath: ["org", ""] })).rejects.toThrow(SyntaxError);
+    await expect(offlineStore<Doc>({ name: freshName(), keyPath: ["org", "user-id"] })).rejects.toThrow(SyntaxError);
+    // `""` is a valid member of a compound key path (the specification and
+    // Chromium, Firefox and WebKit all accept it).
   });
 });

@@ -27,8 +27,14 @@ describe("assertValidKeyPath — IdentifierName segments", () => {
     (path) => {
       expect(() => assertValidKeyPath(path)).not.toThrow();
       expect(() => assertValidKeyPath([path, "id"])).not.toThrow();
+      expect(() => assertValidKeyPath([path, ""])).not.toThrow();
     },
   );
+
+  it("rejects an empty array and a non-string member", () => {
+    expect(() => assertValidKeyPath([])).toThrow(SyntaxError);
+    expect(() => assertValidKeyPath(["a", 1 as never])).toThrow(SyntaxError);
+  });
 
   it.each(["1a", "a-b", "a..b", ".a", "a.", "a b", "\u200Ca", String.raw`\u0061`, "a.1"])("rejects %j", (path) => {
     expect(() => assertValidKeyPath(path)).toThrow(SyntaxError);

@@ -22,11 +22,11 @@
 // six characters `\u0061`) is rejected, although the IdentifierName grammar
 // derives it. IndexedDB evaluates a key path by using each segment verbatim as
 // a property name, so such a segment would read a property literally named
-// `\u0061`, never `a`: the grammar and the evaluation disagree. Implementations
-// validate key paths code point by code point and refuse the backslash
-// (fake-indexeddb's `createObjectStore` throws a SyntaxError for it, see
-// tests/idbKey-keypath.node.test.ts), so accepting it here would only move
-// that error later.
+// `\u0061`, never `a`: the grammar and the evaluation disagree. Chromium,
+// Firefox and WebKit all throw a SyntaxError from `createObjectStore` for such
+// a path, so accepting it here would only move that error later.
+// tests-browser/idb-keypath.spec.ts checks, in all three engines, that this
+// validator accepts exactly the key paths `createObjectStore` accepts.
 const KEY_PATH_IDENTIFIER = /^[\p{ID_Start}$_][\p{ID_Continue}$\u200C\u200D]*$/u;
 
 function isValidKeyPathString(path: string): boolean {
@@ -34,14 +34,16 @@ function isValidKeyPathString(path: string): boolean {
 }
 
 /**
- * Reject a key path IndexedDB would reject, before any record is read with it.
+ * Reject a key path IndexedDB would reject, before any record is read with it:
+ * `""`, an identifier, dotted identifiers, or a non-empty array of those (`""`
+ * included, as the specification and engines allow).
  * An existing object store keeps the path it was created with, so a bad path
  * would otherwise never throw and every key lookup would silently miss.
  * @internal
  */
 export function assertValidKeyPath(keyPath: string | string[]): void {
   const valid = Array.isArray(keyPath)
-    ? keyPath.length > 0 && keyPath.every((p) => typeof p === "string" && p !== "" && isValidKeyPathString(p))
+    ? keyPath.length > 0 && keyPath.every((p) => typeof p === "string" && isValidKeyPathString(p))
     : typeof keyPath === "string" && isValidKeyPathString(keyPath);
   if (!valid) {
     throw new SyntaxError(`[offlineStore] invalid keyPath ${JSON.stringify(keyPath)}`);
