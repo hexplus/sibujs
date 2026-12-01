@@ -30,8 +30,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   - A route path's trailing slash now counts at every depth: under strict
     matching a child written `"profile/"` matches only `/settings/profile/`,
     an index child (`""` or `"/"`) under a parent written `"/settings/"`
-    matches `/settings/`, and under `trailingSlash: "ignore"` a route written with a trailing slash
-    (top level or nested) matches with or without it.
+    matches `/settings/`, and under `trailingSlash: "ignore"` a route written
+    with a trailing slash (top level or nested) matches with or without it.
   - `createMemoryRouter(routes, initialPath)` is now a real memory router: it
     starts at `initialPath` and never writes browser history.
   - Router `keepAlive: false` now disables `KeepAliveRoute()` caching.
