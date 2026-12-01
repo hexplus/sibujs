@@ -141,4 +141,33 @@ describe("scrollBehavior savedPosition", () => {
     await plain.navigate("/a", { state: { app: 2 } });
     expect(window.history.state).toEqual({ app: 2 });
   });
+
+  for (const value of [null, false, 0, ""]) {
+    it(`writes an explicit ${JSON.stringify(value)} state as given, untagged`, async () => {
+      for (const scrollBehavior of [() => null, undefined]) {
+        window.history.replaceState(null, "", "/");
+        const router = createRouter(
+          ["/", "/a", "/b"].map((path) => ({ path, component: page() })),
+          { mode: "history", scrollBehavior },
+        );
+        await settle();
+        await router.navigate("/a", { state: value });
+        expect(window.history.state).toBe(value);
+        await router.navigate("/b", { replace: true, state: value });
+        expect(window.history.state).toBe(value);
+        destroyRouter();
+      }
+    });
+  }
+
+  it("still writes `{}` (tagged with scrollBehavior) when state is omitted", async () => {
+    const router = createRouter(
+      ["/", "/a"].map((path) => ({ path, component: page() })),
+      { mode: "history", scrollBehavior: () => null },
+    );
+    await settle();
+    await router.push("/a");
+    const state = window.history.state as Record<string, unknown>;
+    expect(Object.keys(state)).toEqual(["__sibuRouterScrollKey"]);
+  });
 });

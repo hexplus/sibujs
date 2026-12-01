@@ -2170,14 +2170,17 @@ export class SibuRouter {
 
     // With a `scrollBehavior`, the entry being left keeps its scroll position
     // and a pushed entry gets a scroll key of its own; a replaced entry keeps
-    // its key. Without one, the state is written exactly as given.
-    let state: unknown = options.state || {};
+    // its key. Without one, the state is written exactly as given. Omitted
+    // state is `{}`; an explicit falsy one (`null`, `false`, `0`, `""`) is
+    // kept as given and, not being a plain object, carries no scroll key.
+    let state: unknown = options.state === undefined ? {} : options.state;
     if (this.tracksScroll()) {
       if (!options.replace) {
         this.saveScrollPosition();
         this.scrollEntryKey = this.nextScrollKey();
       }
-      const keyed = this.scrollEntryKey === null ? null : this.withScrollKey(state, this.scrollEntryKey);
+      const keyed =
+        this.scrollEntryKey === null || state === null ? null : this.withScrollKey(state, this.scrollEntryKey);
       if (keyed !== null) state = keyed;
       else if (!options.replace) this.scrollEntryKey = null;
     }

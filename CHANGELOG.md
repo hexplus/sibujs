@@ -44,6 +44,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `scrollBehavior` receives the saved scroll position of the destination entry
   on back/forward navigations, including between two entries with the same
   URL (a duplicate route, which otherwise skips the navigation).
+- An explicit falsy `state` (`null`, `false`, `0`, `""`) passed to
+  `navigate()` is written to `history.state` as given, instead of being
+  replaced by `{}` (and tagged with the scroll key when `scrollBehavior` is
+  set).
 - `RouterLink` forwards `on` listeners and `onElement` to its anchor; a user
   `click` listener runs first, and `preventDefault()` in it cancels the
   navigation.
