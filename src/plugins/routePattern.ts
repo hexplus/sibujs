@@ -127,16 +127,19 @@ export function routeParamValue(
  * routers both build their tables with it.
  *
  * A trailing slash is dropped (root stays `/`), unless `keepTrailingSlash`
- * (strict trailing-slash matching) and the child path itself ends with one:
- * then `"profile/"` is `/settings/profile/`, a different path from
- * `/settings/profile`, as the same route at the top level would be.
+ * (strict trailing-slash matching) and the path it belongs to ends with one:
+ * the child's, so `"profile/"` is `/settings/profile/`, a different path from
+ * `/settings/profile`, as the same route at the top level would be; or, for
+ * an index child (`""`, `"/"`), the parent's, so under `/settings/` it is
+ * `/settings/`, the parent's own path.
  * @internal
  */
 export function joinRoutePath(parentPath: string, childPath: string, keepTrailingSlash = false): string {
   let joined = `${parentPath}/${childPath}`.replace(/\/+/g, "/");
   if (!joined.startsWith("/")) joined = `/${joined}`;
-  if (joined.length > 1 && joined.endsWith("/") && !(keepTrailingSlash && hasOwnTrailingSlash(childPath))) {
-    joined = joined.slice(0, -1);
+  if (joined.length > 1 && joined.endsWith("/")) {
+    const owner = /^\/*$/.test(childPath) ? parentPath : childPath;
+    if (!(keepTrailingSlash && hasOwnTrailingSlash(owner))) joined = joined.slice(0, -1);
   }
   return joined;
 }
