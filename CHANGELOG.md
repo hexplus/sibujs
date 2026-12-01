@@ -6,6 +6,56 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [4.15.7] — 2026-11-30
+
+### Upgrade notes
+
+- No API changes. Derived chains are no longer limited by the JS stack, and
+  derived ownership is now documented as an explicit contract.
+- In a derived graph nested more than 200 recomputations deep, a getter whose
+  read is deferred to the new trampoline runs a second time. Shallower graphs
+  evaluate exactly as before.
+- The default CDN global grows by about 2,000 B raw and 750 B gzip.
+
+### Fixed: deep derived chains no longer overflow the stack
+
+Reading the end of a fully invalidated derived-of-derived chain recomputed it
+recursively, one group of JS frames per link, so a chain about 1,500 to 2,000
+links deep threw `RangeError: Maximum call stack size exceeded` on V8. Two
+changes remove that limit:
+
+- Before a dirty derived recomputes, the inputs it read last time are settled
+  deepest-first with an explicit stack instead of recursion. The walk follows
+  the getter's own order and stops at the first input whose value changed, as
+  the scheduler's stabilization check does, so it recomputes nothing the
+  getter would not have read and runs no getter more often.
+- An input a getter reaches for the first time (a branch it did not take on
+  its previous run) cannot be settled ahead of time. Those reads still nest,
+  but past 200 nested recomputations a read defers to a trampoline at the
+  outermost read, which settles that input and then retries the interrupted
+  getter. A getter that catches the deferral in its own `try`/`catch` has its
+  result discarded and is retried, so it cannot return a value computed
+  without the input it needed. A cycle closed deep in such a chain is still
+  reported as a circular dependency.
+
+Chains of 50,000 links, chains whose every link switches branch at once, and
+chains that read a changed signal before their upstream link are covered by
+tests, alongside diamonds, wide fan-out, equality, errors, and disposal during
+a flush. Benchmarks for shallow graphs are unchanged.
+
+### Documentation: derived ownership is explicit
+
+A `derived()` stays subscribed to its sources until `dispose()` is called, and
+nothing disposes one implicitly: not the component that created it, not its row
+or branch, not removing or disposing its nodes. The `derived()` reference, the
+reactivity architecture notes and the best-practices guide now state this as the
+contract, with `onCleanup(d.dispose, node)` and `lifecycleScope().register()` as
+the ways to tie a short-lived derived to its owner. New tests pin it for keyed
+row removal, nested scopes and `when()` branches, double disposal, and
+long-lived deriveds.
+
+---
+
 ## [4.15.6] — 2026-11-30
 
 ### Upgrade notes

@@ -68,6 +68,7 @@ interface ReactiveApi {
   structuralBinding?: typeof core.structuralBinding;
   captureFrozen?: typeof core.captureFrozen;
   holdSubtree?: typeof core.holdSubtree;
+  settleComputedInputs?: typeof core.settleComputedInputs;
   version: string;
   __dupWarned?: boolean;
 }
@@ -122,6 +123,7 @@ function resolveReactiveApi(): ReactiveApi {
     structuralBinding: core.structuralBinding,
     captureFrozen: core.captureFrozen,
     holdSubtree: core.holdSubtree,
+    settleComputedInputs: core.settleComputedInputs,
     version: _runtimeVersion,
   };
   g[REGISTRY_KEY] = local;
@@ -185,3 +187,8 @@ export const captureFrozen: typeof core.captureFrozen =
     }));
 export const holdSubtree: typeof core.holdSubtree = API.holdSubtree ?? (() => () => {});
 export type { HeldCheck } from "./track-core";
+
+// An older first-loaded copy does not publish the walk: use this copy's, which
+// reads the same edge shape.
+export const settleComputedInputs: typeof core.settleComputedInputs =
+  API.settleComputedInputs ?? core.settleComputedInputs;

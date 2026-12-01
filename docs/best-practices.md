@@ -246,6 +246,29 @@ const filtered = derived(() => items().filter((item) => item.name.includes(filte
 div(() => `${items().filter((i) => i.name.includes(filter())).length} items`);
 ```
 
+### Own every derived you create for something short-lived
+
+A `derived` stays subscribed to its sources until you call `dispose()`. SibuJS
+never disposes one for you: not when the component that created it goes away,
+not when its row or branch is removed, not when its nodes are disposed. So a
+derived created per row, per branch or per component instance must be tied to
+that lifetime when it is created:
+
+```ts
+function CartRow(item: () => Item) {
+  const total = derived(() => item().price * item().qty);
+  const row = div([span(() => total())]);
+  onCleanup(total.dispose, row); // released when the row is disposed
+  return row;
+}
+```
+
+A derived that serves the whole application (created once, outside any
+component) needs no owner. Anything in between is a leak: its sources keep it,
+and everything its getter closes over, alive for as long as they live.
+`dispose()` is idempotent, so a derived disposed early and again by its node is
+fine.
+
 ---
 
 ## State Management

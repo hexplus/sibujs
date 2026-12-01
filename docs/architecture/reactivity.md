@@ -49,6 +49,24 @@ track(() => {
 recomputes only when read after an upstream change. A derivation that nobody
 reads costs nothing to update.
 
+**Ownership is explicit.** A derivation subscribes to its sources when it is
+created and stays subscribed until `dispose()` is called. Nothing disposes it
+implicitly: not the component that created it, not the row or branch it was
+created in, not removing its nodes, not disposing them. A derivation therefore
+lives exactly as long as its owner says:
+
+- **Short-lived** (a row, a branch, a component instance): tie it to that
+  lifetime when you create it, with `onCleanup(d.dispose, node)`, or create it
+  through `lifecycleScope().register(() => { const d = derived(…); return
+  d.dispose; })`.
+- **Long-lived** (app-wide state): create it once, outside any component, and
+  never dispose it, or dispose it when the feature it serves shuts down.
+
+A derivation that is created per mount and never tied to its node is a leak:
+its sources keep it, and everything its getter closes over, alive. `dispose()`
+is idempotent, and a disposed derivation keeps returning its last value. The
+contract is pinned by `tests/derived-ownership.test.ts`.
+
 ### Stabilization — invalidation is not notification
 
 A dirty derivation does **not** imply a changed value.
@@ -315,18 +333,26 @@ hidden class stays stable and the hot paths remain monomorphic.
 
 ## Known limits
 
-**Derived chain depth.** Because derivations are pull-based, reading the tail of
-a chain of length N consumes N stack frames. Chains of ~1 000 links are
-comfortably supported; the ceiling is roughly 2 000–3 000 and depends on the
-host engine and the call context, at which point the JS stack — not SibuJS
-bookkeeping — is the constraint. Real applications nest derivations tens deep,
-not thousands, so this has not been traded against the performance of the common
-case. The supported depth is pinned by a test; see
-`tests/documented-limits.test.ts`.
+**Derived chain depth: no stack limit.** Derivations are pull-based, but a
+read does not recurse once per link. Before a dirty computed recomputes, the
+inputs it read last time are settled deepest-first with an explicit stack
+(`settleComputedInputs` in `reactivity/track-core.ts`), in record order and
+stopping at the first input whose value changed, the same rule the scheduler's
+stabilization check applies. Inputs a getter reaches for the first time (a
+branch it did not take last run) cannot be known in advance; reads of those
+nest, and past 200 nested recomputations a read defers to a trampoline at the
+outermost read, which settles that input and retries the interrupted getter
+(see the top of `core/signals/derived.ts`). Chains tens of thousands of links
+deep, including chains whose every link switches branch at once, are pinned by
+`tests/documented-limits.test.ts` and `tests/derived-deep-chains.test.ts`.
 
-Note that **DOM disposal has no comparable limit**: `dispose()` walks the tree
-iteratively with an explicit stack, so a deeply nested component tree tears down
-without overflowing.
+The only observable cost is in that last case: a getter interrupted by the
+trampoline runs again, once, and only in a graph nested more than 200
+recomputations deep. Shallower graphs evaluate exactly as before.
+
+Note that **DOM disposal is iterative too**: `dispose()` walks the tree with an
+explicit stack, so a deeply nested component tree tears down without
+overflowing.
 
 **Duplicate runtime copies.** The reactive core registers itself under
 `Symbol.for("sibujs.reactive.v1")` so two physically distinct copies of the

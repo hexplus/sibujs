@@ -479,6 +479,13 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // params). Measured: raw ~115,955 B, gzip ~40,840 B (-~50 B raw,
     // +~40 B gzip).
     //
+    // Raw 118,100 B, gzip baseline 40,800 B for depth-unlimited derived
+    // evaluation: before a computed recomputes, its dirty inputs are settled
+    // with an explicit stack (`settleComputedInputs` in the reactive core), and
+    // reads of inputs a getter reaches for the first time are bounded by a
+    // trampoline in `derived()`. Measured: raw ~117,965 B, gzip ~41,590 B
+    // (+~2,010 B raw, +~750 B gzip).
+    //
     // GZIP IS THE ONE THAT MATTERS, and it is not implied by the raw number:
     // bytes that compress badly can push the transfer size up while the file
     // on disk stays flat or shrinks. Level 9 keeps this deterministic, and the
@@ -486,8 +493,8 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // growth — it is far tighter than the 13% regression this guards against.
     const raw = statSync(PROD_CDN).size;
     const gzip = gzipSync(readFileSync(PROD_CDN), { level: 9 }).length;
-    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(116_200);
-    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(40_050 * 1.02));
+    expect(raw, `raw ${raw} B`).toBeLessThanOrEqual(118_100);
+    expect(gzip, `gzip ${gzip} B`).toBeLessThanOrEqual(Math.round(40_800 * 1.02));
   });
 });
 
