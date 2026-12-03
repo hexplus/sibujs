@@ -1,10 +1,14 @@
 // Review of the 5.0.1 fixes: a page can hold two copies of the router (an app's
 // and one bundled into a component library). An outlet of either copy must know
-// which record the instance around it renders, whichever copy rendered that.
+// which record the instance around it renders, whichever copy rendered that, and
+// must follow the router the copies share, whichever copy creates or destroys it.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { when } from "../../src/core/rendering/directives";
 import { dispose, registerDisposer } from "../../src/core/rendering/dispose";
-import { div } from "../../src/core/rendering/html";
+import { div, span } from "../../src/core/rendering/html";
+import { signal } from "../../src/core/signals/signal";
 import * as one from "../../src/plugins/router";
+import { getSubscriberCount } from "../../src/reactivity/track";
 
 vi.resetModules();
 const two = await import("../../src/plugins/router");
@@ -143,4 +147,103 @@ it("an outlet waiting on one copy's build is released and retried by the other",
   finish(layout);
   await settle();
   expect(document.body.textContent).toBe("AB");
+});
+
+describe("the lifetime of the router two copies share", () => {
+  // A page with a child, so a lone `Outlet()` has something to show as well.
+  const routes = (name: string, text: () => string): one.RouteDef[] => [
+    {
+      path: `/${name}`,
+      component: () => span(text),
+      children: [{ path: "child", component: () => span(text) }],
+    } as unknown as one.RouteDef,
+  ];
+  const create = (copy: typeof one, name: string, text = () => name) =>
+    copy.createRouter(routes(name, text), { mode: "memory", url: `/${name}/child` });
+  const outlets = ["Route", "Outlet", "KeepAliveRoute"] as const;
+  const pairs = outlets.flatMap((outlet) => [
+    [outlet, "the same copy", one, one] as const,
+    [outlet, "the other copy", one, two] as const,
+    [outlet, "the other copy, the other way", two, one] as const,
+  ]);
+
+  // `KeepAliveRoute()` cannot be made before the router.
+  const early = pairs.filter(([outlet]) => outlet !== "KeepAliveRoute");
+  it.each(early)("%s of %s renders once the router is created", async (outlet, _name, owner, user) => {
+    const host = div([user[outlet]()]);
+    document.body.append(host);
+    await settle();
+    expect(host.textContent).toBe("");
+    await create(owner, "page").whenNavigated();
+    await settle();
+    expect(host.textContent).toBe("page");
+  });
+
+  it.each(pairs)("%s of %s follows a router that replaces the first", async (outlet, _name, owner, user) => {
+    await create(owner, "first").whenNavigated();
+    const host = div([user[outlet]()]);
+    document.body.append(host);
+    await settle();
+    expect(host.textContent).toBe("first");
+    const second = create(owner, "second");
+    await second.whenNavigated();
+    await settle();
+    expect(host.textContent).toBe("second");
+  });
+
+  it.each(pairs)("%s of %s is released by destroyRouter()", async (outlet, _name, owner, user) => {
+    const [value, setValue] = signal(0);
+    const source = (value as unknown as { __signal: Parameters<typeof getSubscriberCount>[0] }).__signal;
+    await create(owner, "page", () => String(value())).whenNavigated();
+    const host = div([user[outlet]()]);
+    document.body.append(host);
+    await settle();
+    expect(host.textContent).toBe("0");
+    expect(getSubscriberCount(source)).toBe(1);
+    owner.destroyRouter();
+    expect(getSubscriberCount(source)).toBe(0);
+    setValue(1);
+    expect(host.textContent).toBe("");
+  });
+
+  it("releases the outlets of both copies, and those mounted later", async () => {
+    for (let i = 0; i < 2; i++) {
+      await create(one, "page").whenNavigated();
+      const host = div([one.Route(), two.Route()]);
+      document.body.append(host);
+      await settle();
+      expect(host.textContent).toBe("pagepage");
+      two.destroyRouter();
+      expect(host.textContent).toBe("");
+    }
+  });
+
+  it.each(pairs)(
+    "%s of %s has no outcome while the first navigation is pending",
+    async (outlet, _name, owner, user) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      let answer!: one.NavigationNext;
+      create(owner, "page");
+      owner.beforeEach((_to, _from, next) => {
+        answer = next;
+      });
+      const enter = vi.fn();
+      const [on] = signal(true);
+      const host = div([
+        when(on, () => div([user[outlet]()]), { transition: { enter, appear: true, waitForContent: 2000 } }),
+      ]);
+      document.body.append(host);
+      await settle();
+      expect(enter).not.toHaveBeenCalled();
+      answer(false);
+      await settle();
+      expect(enter).toHaveBeenCalledTimes(1);
+      vi.restoreAllMocks();
+    },
+  );
+
+  it("reads the transition options of either copy", () => {
+    one.setRouteTransition({ enterClass: "in" });
+    expect(two.getRouteTransition()).toEqual({ enterClass: "in" });
+  });
 });

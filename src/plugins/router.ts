@@ -2575,8 +2575,9 @@ const _routerRef = {
 // one built before the router existed renders once it does, and one built
 // against a router that has since been replaced follows the new router instead
 // of staying subscribed to the destroyed one. `_routerRef` is a plain record,
-// so without this the outlet's pass read no signal and never re-ran.
-const [routerRevision, setRouterRevision] = signal(0);
+// so without this the outlet's pass read no signal and never re-ran. Shared by
+// duplicate copies of this module, as the router itself is.
+const [routerRevision, setRouterRevision] = globalSingleton(Symbol.for("sibujs.router.revision.v1"), () => signal(0));
 
 // ─── Waiting for an outlet anchor to be attached ────────────────────────────
 //
@@ -2862,10 +2863,12 @@ const NOOP = (): void => {};
 // An outlet rendering nothing for it has not reached an outcome yet: the
 // initial navigation re-runs it — unless that navigation (and every one after
 // it) ends leaving the placeholder in place, see `SibuRouter.settleBootstrap`.
-const bootstrapRoutes = new WeakSet<RouteContext>();
-// Outlet passes that rendered nothing for a placeholder route, waiting for
-// the router's navigations to be over.
-const bootstrapWaiters = new WeakMap<RouteContext, Set<() => void>>();
+// Shared by duplicate copies of this module: the outlet may be another copy's.
+const { bootstrapRoutes, bootstrapWaiters } = globalSingleton(Symbol.for("sibujs.router.bootstrap.v1"), () => ({
+  bootstrapRoutes: new WeakSet<RouteContext>(),
+  /** Outlet passes that rendered nothing for a placeholder route, until the router's navigations are over. */
+  bootstrapWaiters: new WeakMap<RouteContext, Set<() => void>>(),
+}));
 
 /**
  * An outlet pass found nothing to render for `route`: a terminal empty
@@ -5415,20 +5418,23 @@ export interface RouteTransitionOptions {
   duration?: number;
 }
 
-let _routeTransitionOptions: RouteTransitionOptions | null = null;
+// Shared by duplicate copies of this module, as the router is.
+const _routeTransition = globalSingleton(Symbol.for("sibujs.router.transition.v1"), () => ({
+  options: null as RouteTransitionOptions | null,
+}));
 
 /**
  * Configure route transition animations.
  */
 export function setRouteTransition(options: RouteTransitionOptions): void {
-  _routeTransitionOptions = options;
+  _routeTransition.options = options;
 }
 
 /**
  * Get current route transition options.
  */
 export function getRouteTransition(): RouteTransitionOptions | null {
-  return _routeTransitionOptions;
+  return _routeTransition.options;
 }
 
 // ============================================================================

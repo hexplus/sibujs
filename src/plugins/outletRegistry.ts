@@ -1,13 +1,18 @@
 import { requestSlot } from "../core/ssr-context";
+import { globalSingleton } from "../utils/globalSingleton";
 
 // The teardown of every live router outlet (`Route`, `KeepAliveRoute`,
 // `Outlet`), so `destroyRouter()` can release the ones still mounted.
 //
 // Each server request has its own list, so one request can never tear down
 // another's outlets and nothing a finished request built stays reachable. In a
-// browser there is one list for the page. An outlet that is torn down earlier
-// takes itself off its list.
-const pageOutlets = new Set<() => void>();
+// browser there is one list for the page, shared by duplicate copies of this
+// module, as the router is: `destroyRouter()` of one copy releases the outlets
+// of every copy. An outlet that is torn down earlier takes itself off its list.
+const pageOutlets = /* @__PURE__ */ globalSingleton(
+  /* @__PURE__ */ Symbol.for("sibujs.router.outlets.v1"),
+  () => new Set<() => void>(),
+);
 
 function outlets(): Set<() => void> {
   return requestSlot("outlets", () => new Set<() => void>()) ?? pageOutlets;

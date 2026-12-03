@@ -58,9 +58,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   reaches the same page as a click.
 - An `Outlet()` or `KeepAliveRoute()` disposed while a route component is still
   loading is released at once, even if that component never finishes.
-- Nested outlets find their level when a page holds two copies of the router,
-  for example an app's and one bundled into a component library. `route()` of
-  either copy also reads the page's own route.
+- A page can hold two copies of the router, for example an app's and one bundled
+  into a component library. Nested outlets find their level, `route()` of either
+  copy reads the page's own route, `destroyRouter()` releases the outlets of
+  both, and outlets of both follow a router that is created or replaced later.
 - A `beforeEnter` guard that never answers no longer blocks the caller of
   `push()` forever.
 
