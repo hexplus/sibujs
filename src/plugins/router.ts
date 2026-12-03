@@ -3067,16 +3067,44 @@ async function instantiateScoped(
   } finally {
     builds.count--;
     if (adopt) builds.adopting--;
-    const waiting = [...builds.waiting];
-    builds.waiting.clear();
-    for (const retry of waiting) retry();
+    for (const wait of [...builds.waiting]) {
+      // An earlier retry may have disposed this outlet or re-run it.
+      if (wait.list !== builds.waiting) continue;
+      wait.cancel();
+      wait.retry();
+    }
   }
   return node;
 }
 
 // Per router: how many route instances are being built, and the outlets
 // waiting for one of them to be finished (see `outletDepth`).
-const building = new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<() => void> }>();
+const building = new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<BuildWait> }>();
+
+/**
+ * One outlet's wait for an unfinished instance (see `outletDepth`). It is
+ * cancelled when the outlet is disposed and at the start of each pass, so an
+ * instance that never finishes holds no outlet that has stopped waiting.
+ */
+interface BuildWait {
+  retry: () => void;
+  /** The list it is on while it waits. */
+  list: Set<BuildWait> | null;
+  cancel(): void;
+}
+
+function buildWait(retry: () => void): BuildWait {
+  const wait: BuildWait = {
+    retry,
+    list: null,
+    cancel: () => {
+      wait.list?.delete(wait);
+      wait.list = null;
+    },
+  };
+  return wait;
+}
+
 // The level of each outlet that has been placed, by its anchor.
 const outletLevels = new WeakMap<Node, number>();
 
@@ -3087,7 +3115,7 @@ const outletLevels = new WeakMap<Node, number>();
  * An outlet built after an `await` in an async component has no owner scope, so
  * it looks for the instance around its anchor instead. While an instance is
  * still being built that may be the one the outlet is in, so the answer is
- * `null` and `retry` runs once it is done. Guessing there could render the same
+ * `null` and `wait` retries once it is done. Guessing there could render the same
  * layout inside itself without end. An outlet that is already in the document is
  * in no unfinished instance, unless that instance adopts server markup.
  */
@@ -3096,7 +3124,7 @@ function outletDepth(
   scope: RouteScope | null,
   anchor: Node,
   top: number,
-  retry: () => void,
+  wait: BuildWait,
 ): number | null {
   let level = outletLevels.get(anchor);
   if (level !== undefined) return level;
@@ -3104,7 +3132,8 @@ function outletDepth(
   if (scope === null) {
     const builds = building.get(router);
     if (builds && (anchor.isConnected ? builds.adopting : builds.count) > 0) {
-      builds.waiting.add(retry);
+      wait.list = builds.waiting;
+      builds.waiting.add(wait);
       return null;
     }
   }
@@ -4044,11 +4073,12 @@ export function KeepAliveRoute(options?: {
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
-  const retryBuilt = bindOwnerScope(() => whenActive(gate, update));
+  const built = buildWait(bindOwnerScope(() => whenActive(gate, update)));
 
   const update = async () => {
     routerRevision();
     if (kaTorn || !_routerRef.current) return;
+    built.cancel();
 
     // Claim the latest update slot. Any update still in flight for an earlier
     // slot is now superseded and must not cache, mount, or move anything.
@@ -4081,7 +4111,7 @@ export function KeepAliveRoute(options?: {
     // The record this outlet renders: the top-level one, as `Route()` does, or
     // inside a layout the next one down, as `Outlet()` does.
     const { matched } = match;
-    const depth = outletDepth(router, parentScope, anchor, 0, retryBuilt);
+    const depth = outletDepth(router, parentScope, anchor, 0, built);
     if (depth === null) return;
     const index = renderedIndex(matched, depth);
     const routeDef = matched[index];
@@ -4351,6 +4381,7 @@ export function KeepAliveRoute(options?: {
     updateSeq++;
     kaTeardown();
     attachWait.cancel();
+    built.cancel();
     for (const node of cache.values()) {
       disposeCached(node);
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -5054,7 +5085,7 @@ export function Outlet(): Node {
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
-  const retryBuilt = bindOwnerScope(() => whenActive(gate, update));
+  const built = buildWait(bindOwnerScope(() => whenActive(gate, update)));
 
   const clearCurrent = () => {
     if (currentNode) {
@@ -5092,6 +5123,7 @@ export function Outlet(): Node {
   const update = async () => {
     routerRevision();
     if (outletTorn || !_routerRef.current) return;
+    built.cancel();
     const seq = ++navSeq;
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
@@ -5101,7 +5133,7 @@ export function Outlet(): Node {
 
     // Left the nested area (or matched a flat route): drop any stale child so
     // the layout doesn't keep rendering the previous page's content.
-    const depth = outletDepth(_routerRef.current, parentScope, anchor, 1, retryBuilt);
+    const depth = outletDepth(_routerRef.current, parentScope, anchor, 1, built);
     if (depth === null) return;
     if (route.matched.length <= depth) {
       clearCurrent();
@@ -5253,6 +5285,7 @@ export function Outlet(): Node {
     loaded.cancel();
     outletTeardown();
     attachWait.cancel();
+    built.cancel();
     if (currentNode) {
       disposeOwned(currentNode);
       if (currentNode.parentNode) currentNode.parentNode.removeChild(currentNode);

@@ -54,6 +54,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   when one does.
 - `RouterLink` writes the `base` in its `href`, so opening it in a new tab
   reaches the same page as a click.
+- An `Outlet()` or `KeepAliveRoute()` disposed while a route component is still
+  loading is released at once, even if that component never finishes.
 - A `beforeEnter` guard that never answers no longer blocks the caller of
   `push()` forever.
 
