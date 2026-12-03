@@ -140,6 +140,50 @@ function defer(cs: DerivedState): never {
 }
 
 /**
+ * The state object of one computed. Every field is assigned here, in one order,
+ * so all computeds share one object shape from the start; the reactive core
+ * adds nothing later.
+ *
+ * A constructor, not an object literal: V8 counts how many objects from one
+ * literal survive, and once most do (deriveds usually live long) it allocates
+ * them all in the old generation, which made creating a derived almost twice as
+ * slow. Objects from a constructor always start in the young one.
+ */
+function ComputedState(this: any, getter: () => unknown): void {
+  this._v = undefined;
+  this._d = false;
+  // Becomes true once the getter has produced at least one value. Used to
+  // gate the custom-`equals` short-circuit: comparing against
+  // `_v !== undefined` wrongly disabled `equals` whenever the previous value
+  // was a legitimate `undefined`, causing spurious version bumps and
+  // downstream notifications.
+  this._init = false;
+  // A live recompute threw; see `_f` in track-core's SignalWithList.
+  this._f = false;
+  this._g = getter;
+  // Monotonic version counter, bumped only when re-evaluation produces a
+  // value different from the previous (Object.is comparison).
+  this.__v = 0;
+  // Read from outside by the input walk (track-core) and the trampoline:
+  // `_e` while the getter runs, `_q` while an interrupted recompute waits on
+  // the trampoline's stack, `_x` once disposed (inert), `_p` while a failure
+  // waits for its reader.
+  this._e = false;
+  this._q = false;
+  this._x = false;
+  this._p = false;
+  this._sub = undefined;
+  this._attempt = undefined;
+  this._validate = validateDerived;
+  this.__name = undefined;
+  // Owned by the reactive core (see SignalWithList in track-core).
+  this.subsHead = null;
+  this.subsTail = null;
+  this.__sc = 0;
+  this.__activeNode = null;
+}
+
+/**
  * derived creates a derived reactive signal whose value updates when dependencies change.
  *
  * Uses lazy pull-based evaluation with a single dirty flag:
@@ -208,42 +252,7 @@ export function derived<T>(
   devAssert(typeof getter === "function", "derived: argument must be a getter function.");
   const debugName = options?.name;
   const equals = options?.equals;
-  // Every field is declared in this one literal, so all computeds share one
-  // object shape from the start instead of growing it field by field (which
-  // made creation measurably slower). The reactive core adds nothing later.
-  const cs: any = {
-    _v: undefined,
-    _d: false,
-    // Becomes true once the getter has produced at least one value. Used to
-    // gate the custom-`equals` short-circuit: comparing against
-    // `_v !== undefined` wrongly disabled `equals` whenever the previous value
-    // was a legitimate `undefined`, causing spurious version bumps and
-    // downstream notifications.
-    _init: false,
-    // A live recompute threw; see `_f` in track-core's SignalWithList.
-    _f: false,
-    _g: getter,
-    // Monotonic version counter, bumped only when re-evaluation produces a
-    // value different from the previous (Object.is comparison).
-    __v: 0,
-    // Read from outside by the input walk (track-core) and the trampoline:
-    // `_e` while the getter runs, `_q` while an interrupted recompute waits on
-    // the trampoline's stack, `_x` once disposed (inert), `_p` while a failure
-    // waits for its reader.
-    _e: false,
-    _q: false,
-    _x: false,
-    _p: false,
-    _sub: undefined,
-    _attempt: undefined,
-    _validate: validateDerived,
-    __name: undefined,
-    // Owned by the reactive core (see SignalWithList in track-core).
-    subsHead: null,
-    subsTail: null,
-    __sc: 0,
-    __activeNode: null,
-  };
+  const cs: any = new (ComputedState as any)(getter);
 
   // The exception from the last failed recomputation, kept until one reader
   // takes it. See `attempt` for why it cannot be thrown on the spot.
