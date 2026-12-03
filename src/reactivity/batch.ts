@@ -1,18 +1,19 @@
 import type { ReactiveSignal } from "./signal";
-import { drainNotificationQueue, queueSignalNotification } from "./track";
+import { drainBatchedNotifications, queueBatchedNotification } from "./track";
 
 // Batch coordination state is plain module-local — the same first-copy-wins
 // function-sharing as track.ts (see its file header) keeps it a single source
 // of truth across duplicate runtime instances: the first copy publishes its
 // batch functions on a globalThis registry and every later copy re-exports
-// them, so all copies funnel through ONE copy's batchDepth / pendingSignals.
+// them, so all copies funnel through ONE copy's batchDepth.
 let batchDepth = 0;
-const pendingSignals = new Set<ReactiveSignal>();
 
 /**
  * Batch multiple state updates into a single notification pass.
- * Subscribers are only notified once after the batch completes,
- * preventing excessive re-renders during bulk updates.
+ * Effects and bindings run once, after the batch completes, preventing
+ * excessive re-renders during bulk updates. Reads inside the batch are always
+ * current: a signal returns what was just written, and a `derived` that depends
+ * on it recomputes when read.
  *
  * Can be nested — only the outermost batch triggers notifications.
  *
@@ -38,18 +39,19 @@ function batchImpl<T>(fn: () => T): T {
   } finally {
     batchDepth--;
     if (batchDepth === 0) {
-      flushBatch();
+      drainBatchedNotifications();
     }
   }
 }
 
 /**
- * Queue a signal for deferred notification during a batch.
- * If not batching, returns false so the caller can notify immediately.
+ * During a batch, invalidate what depends on the signal now and defer running
+ * its effects. If not batching, returns false so the caller can notify
+ * immediately.
  */
 function enqueueBatchedSignalImpl(signal: ReactiveSignal): boolean {
   if (batchDepth === 0) return false;
-  pendingSignals.add(signal);
+  queueBatchedNotification(signal);
   return true;
 }
 
@@ -58,26 +60,6 @@ function enqueueBatchedSignalImpl(signal: ReactiveSignal): boolean {
  */
 function isBatchingImpl(): boolean {
   return batchDepth > 0;
-}
-
-/**
- * Flush all pending signals after a batch completes.
- *
- * Iterates pending signals directly (no intermediate array allocation),
- * then drains once — ensuring each subscriber runs at most once
- * regardless of how many signals changed.
- */
-function flushBatch(): void {
-  // Clear-before-drain + try/finally so a throwing subscriber during
-  // notification can't strand pendingSignals for the next batch.
-  try {
-    for (const signal of pendingSignals) {
-      queueSignalNotification(signal);
-    }
-  } finally {
-    pendingSignals.clear();
-  }
-  drainNotificationQueue();
 }
 
 // ---------- Shared-instance registry (see track.ts) -----------------------

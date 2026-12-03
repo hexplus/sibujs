@@ -57,7 +57,7 @@ export function defer<T>(getter: () => T): (() => T) & { dispose: () => void } {
   const flush = () => {
     pending = false;
     if (disposed) return;
-    setValue(latest);
+    setValue(() => latest);
   };
 
   const schedule = () => {

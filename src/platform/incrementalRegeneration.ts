@@ -76,7 +76,7 @@ export function createISR<T>(options: ISROptions<T>): {
       const result = await fetcher({ signal: controller.signal });
       if (disposed || controller.signal.aborted) return;
       batch(() => {
-        setData(result);
+        setData(() => result);
         setStale(false);
       });
       armDeadline();

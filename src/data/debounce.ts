@@ -25,7 +25,7 @@ export function debounce<T>(getter: () => T, delay: number): DisposableAccessor<
     const value = getter();
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
-      setDebounced(value);
+      setDebounced(() => value);
       timer = null;
     }, delay);
   });

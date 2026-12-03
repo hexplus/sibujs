@@ -150,7 +150,7 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
       if (e.newValue === null) {
         applyingFromStorage = true;
         try {
-          setValue(initial);
+          setValue(() => initial);
         } finally {
           applyingFromStorage = false;
         }
@@ -163,7 +163,7 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
         if (options.validate && !options.validate(parsed)) return;
         applyingFromStorage = true;
         try {
-          setValue(parsed as T);
+          setValue(() => parsed as T);
         } finally {
           applyingFromStorage = false;
         }

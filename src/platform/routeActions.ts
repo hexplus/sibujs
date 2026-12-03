@@ -36,7 +36,7 @@ export function createAction<T>(actionFn: ActionFn<T>): ActionResult<T> {
       const result = await actionFn(input);
       if (runId === activeRun) {
         batch(() => {
-          setData(result);
+          setData(() => result);
           setLoading(false);
         });
       }

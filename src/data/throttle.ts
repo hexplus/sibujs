@@ -29,7 +29,7 @@ export function throttle<T>(getter: () => T, interval: number): DisposableAccess
   // trailing emission used to end the cooldown, so a change 1ms later emitted
   // immediately: two updates back-to-back despite "at most once per interval".
   function emit(value: T): void {
-    setThrottled(value);
+    setThrottled(() => value);
     lastEmitted = value;
     cooldown = true;
     pending = null;

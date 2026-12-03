@@ -151,7 +151,8 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
       terminalError = undefined;
 
       batch(() => {
-        setData(result);
+        // Wrapped: a function result is a value, not an updater.
+        setData(() => result);
         setLoading(false);
         setStatus("success");
       });

@@ -36,7 +36,9 @@ export function ref<T>(initial?: T): Ref<T | undefined> {
       return get();
     },
     set current(value: T | undefined) {
-      set(value);
+      // Assigned, not updated: a function is a value here (a signal setter would
+      // call it).
+      set(() => value);
     },
   };
 }

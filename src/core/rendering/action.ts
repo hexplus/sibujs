@@ -1,3 +1,4 @@
+import { trapTab } from "../../utils/tabbable";
 import { reportError } from "../errors";
 import { registerDisposer } from "./dispose";
 
@@ -263,31 +264,9 @@ export const autoResize: ActionFn<void> = (element) => {
  * ```
  */
 export const trapFocus: ActionFn<void> = (element) => {
-  const focusable =
-    'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
-
   const handler = (e: KeyboardEvent) => {
-    if (e.key !== "Tab") return;
-
-    const elements = Array.from(element.querySelectorAll<HTMLElement>(focusable));
-    if (elements.length === 0) return;
-
-    const first = elements[0];
-    const last = elements[elements.length - 1];
-    // The focused element of the document the trap lives in. The global
-    // `document.activeElement` is another document's focus when the element
-    // is hosted in an iframe, so the wrap-around never triggered there.
-    const active = element.ownerDocument.activeElement;
-
-    if (e.shiftKey && active === first) {
-      e.preventDefault();
-      last.focus();
-    } else if (!e.shiftKey && active === last) {
-      e.preventDefault();
-      first.focus();
-    }
+    if (e.key === "Tab") trapTab(e, element);
   };
-
   element.addEventListener("keydown", handler);
   return () => element.removeEventListener("keydown", handler);
 };

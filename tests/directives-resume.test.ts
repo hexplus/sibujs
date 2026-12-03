@@ -297,6 +297,8 @@ describe("router.instantiateComponent() with a paused scope", () => {
           until: () => until,
           cancellation: () => cancelled,
           close: () => {},
+          closed: () => false,
+          onClose: () => () => {},
         },
       } as never,
       resume: () => {

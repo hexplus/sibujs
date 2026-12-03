@@ -381,7 +381,9 @@ export function query<T>(
   // writing to the same request-scoped map instead of leaking to the global.
   const cache = getActiveQueryCache();
 
-  const [data, setData] = signal<T | undefined>(initialData);
+  const [data, writeData] = signal<T | undefined>(initialData);
+  // Wrapped: a function value is stored, not run as an updater.
+  const setData = (value: T | undefined): void => writeData(() => value);
   const [isFetching, setIsFetching] = signal(false);
   const [error, setError] = signal<Error | undefined>(undefined);
   // Mirrors the entry's `dataUpdatedAt`. `isStale` used to recompute off
@@ -509,7 +511,7 @@ export function query<T>(
     }
     if (!changed) return;
     baseExplicit = entry?.explicit === true;
-    setBase(value);
+    setBase(() => value);
   }
 
   // ── select ────────────────────────────────────────────────────────────────
@@ -698,6 +700,9 @@ export function query<T>(
     }
     // A server render waits for this request before it serializes.
     entry.promise = trackPending(promise, `query:${key}`, false) as Promise<T>;
+    // Every observer of the entry shows the request as running, not only the
+    // one that started it.
+    notifyListeners(entry.listeners, "query cache listener");
 
     try {
       const result = await promise;
@@ -751,7 +756,8 @@ export function query<T>(
         // An abort is not an application error, but every observer still has
         // to leave the fetching state or it spins forever.
         notifyListeners(entry.listeners, "query cache listener");
-        if (!disposed && currentKey === key) setIsFetching(false);
+        // From the entry: one of them may have started the next request.
+        if (!disposed && currentKey === key) setIsFetching(entry.promise !== null);
         return;
       }
 
@@ -765,7 +771,7 @@ export function query<T>(
 
       batch(() => {
         setError(errorObj);
-        setIsFetching(false);
+        setIsFetching(entry.promise !== null);
       });
       runCallback("query onError", () => onError?.(errorObj));
     } finally {
@@ -800,7 +806,8 @@ export function query<T>(
     batch(() => {
       commitBase(entry, view);
       setError(entry.error);
-      if (!entry.promise) setIsFetching(false);
+      // The request belongs to the entry, so this follows it both ways.
+      setIsFetching(entry.promise !== null);
       setUpdatedAt(entry.dataUpdatedAt);
     });
   }
@@ -840,7 +847,7 @@ export function query<T>(
     // key needed no fetch. Mirror the new entry instead: a request already in
     // flight for it clears the flag through `onCacheUpdate` when it settles,
     // and a fetch started below raises it again.
-    if (keyChanged) setIsFetching(entry.promise !== null);
+    if (keyChanged || reattached) setIsFetching(entry.promise !== null);
 
     if (entry.data !== undefined) {
       const view = viewOf(entry);

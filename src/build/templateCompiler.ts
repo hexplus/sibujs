@@ -12,9 +12,9 @@
  *   __sibujs$t0((cls), (() => count()))
  *   ...
  *   function __sibujs$t0(v0, v1) {
- *     const e0 = document.createElement("div");
+ *     const e0 = __sibujs$el("div");
  *     __sibujs$attr(e0, "class", v0);
- *     const e1 = document.createElement("span");
+ *     const e1 = __sibujs$el("span");
  *     __sibujs$child(e1, v1);
  *     e0.appendChild(e1);
  *     return e0;
@@ -38,6 +38,10 @@
  * below is a line-for-line port of the runtime's, and the emitted code replays
  * the runtime's execute phase step by step:
  *
+ *   - element                      → `__createElement` (sibujs/performance), the
+ *     runtime's own creation step: during a hydration that adopts server nodes
+ *     it returns the server's element, and on the server it gives the element
+ *     the id that lets the browser find it
  *   - static / boolean attribute   → `setAttribute`, as the runtime does (its
  *     `setTrustedAttribute` refuses only `srcdoc` and the contextual element
  *     policy, which cannot refuse a static write outside `<meta>` and `<link>`
@@ -394,7 +398,7 @@ const IDL_SYNCED_ATTRS = new Set(["value", "checked"]);
 
 interface Helpers {
   prefix: string;
-  used: Set<"attr" | "str" | "on" | "child" | "run">;
+  used: Set<"el" | "attr" | "str" | "on" | "child" | "run">;
   tags: Set<string>;
   svg: boolean;
 }
@@ -431,11 +435,8 @@ function generateBody(roots: TmplChild[], h: Helpers): string | null {
     const v = `e${n++}`;
     h.tags.add(el.tag);
     if (el.svg) h.svg = true;
-    lines.push(
-      el.svg
-        ? `const ${v} = document.createElementNS(${q(SVG_NS)}, ${q(el.tag)});`
-        : `const ${v} = document.createElement(${q(el.tag)});`,
-    );
+    h.used.add("el");
+    lines.push(`const ${v} = ${P}el(${q(el.tag)}${el.svg ? `, ${q(SVG_NS)}` : ""});`);
     for (const attr of el.attrs) {
       switch (attr.t) {
         case 0:
@@ -497,7 +498,8 @@ function generateBody(roots: TmplChild[], h: Helpers): string | null {
   // roots, the wrapper's child count equals the root count, so the runtime's
   // "unwrap a single element child" branch can never fire here — the fast
   // path above already took that case.
-  lines.push(`const w = document.createElement("div");`);
+  h.used.add("el");
+  lines.push(`const w = ${P}el("div");`);
   for (const root of roots) {
     if (root.t === 0) {
       const c = genElement(root.el);
@@ -586,6 +588,7 @@ function importSource(h: Helpers): string {
   if (h.used.has("run")) core.push(`__renderParsedTemplate as ${P}run`);
   const lines: string[] = [];
   if (core.length > 0) lines.push(`import { ${core.join(", ")} } from "sibujs";`);
+  if (h.used.has("el")) lines.push(`import { __createElement as ${P}el } from "sibujs/performance";`);
   if (h.used.has("attr")) lines.push(`import { bindAttrs as ${P}bindAttrs } from "sibujs/performance";`);
   return lines.join("\n");
 }

@@ -99,7 +99,7 @@ request: work is registered with `trackPending()` (which `lazy()`, `query()`,
 twice in a row, or the timeout. A timed-out render serializes what is ready.
 
 `renderRoute()` sets ONE deadline (`timeout`) when the request starts. The
-initial navigation (guards — `beforeEnter` is not covered by `guardTimeout`)
+initial navigation (its guards included, each also limited by `guardTimeout`)
 comes first, and its outcome and the matched records decide the response: a
 redirect, a failed navigation, a `render: "client"` route or a `headOnly` mode
 (the pre-renderer's `["ssr"]`) is answered right there, without loading the
@@ -194,12 +194,23 @@ update in place when the locale changes or messages arrive.
 
 ```ts
 runInSSRContext(fn);  // per-request store — correct for a server
-withSSR(fn);          // mutates the CURRENT store — fine for a one-shot render
+withSSR(fn);          // SSR mode only: fine for a script or a test
 ```
 
-`withSSR()` flips the flag on whatever store is active. Outside
-`runInSSRContext` that is the process-global fallback. Use it for scripts and
-tests; use `runInSSRContext` for anything serving concurrent requests.
+`withSSR()` turns SSR mode on for its callback and nothing else. A synchronous
+callback returns its value, an async one its promise. For an async callback SSR
+mode lasts until it ends, across every `await`, and only for the work it started:
+other code running meanwhile is not in SSR mode, and overlapping or nested calls
+do not affect each other. An effect created after an `await` is skipped, as it is
+before one.
+
+Inside `runInSSRContext` the callback uses that request's ids, caches and locale.
+Outside one it creates no request. Use `runInSSRContext` for anything serving
+concurrent requests.
+
+On a runtime without `AsyncLocalStorage`, SSR mode ends when the callback
+returns, so an async callback leaves it at its first `await`. A development
+warning says so.
 
 `withSSR()` therefore does not scope the locale either: a `setLocale()` inside
 it updates the client locale, because no request store was created.

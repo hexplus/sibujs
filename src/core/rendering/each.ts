@@ -6,6 +6,7 @@ import {
   resumeTracking,
   structuralBinding,
   suspendTracking,
+  untracked,
 } from "../../reactivity/track";
 import { isNode } from "../../utils/isNode";
 import { DEV, devAssert, devWarn, devWarnLazy } from "../dev";
@@ -14,7 +15,7 @@ import { type Accessor, signal } from "../signals/signal";
 import { captureScope, inScope, keyedScope } from "./adoptScope";
 import { dispose, registerDisposer, withDisposerRollback } from "./dispose";
 import { isHydrating } from "./hydrationHooks";
-import { queueFirstRender, registerRange } from "./range";
+import { liveRange, queueFirstRender, rangeStarts, registerRange, resumePending } from "./range";
 import { requireDocument } from "./requireDocument";
 import type { NodeChild } from "./types";
 
@@ -129,9 +130,18 @@ interface RowReads {
  * `item()` / `index()` update through the normal reactive path.
  */
 interface Row<T> {
+  /** What `render` returned. A fragment is empty once inserted, but keeps its own cleanups. */
   node: Node;
+  /**
+   * The nodes the row starts from, when it may be more than one node: a
+   * fragment's children, or the anchor of a nested `when` / `match` / `each`.
+   * Each start may show further siblings that come and go, so what the row
+   * occupies is read from them when it moves or goes away (see `liveRange`).
+   * `null` for the common row: one element or text node.
+   */
+  starts: Node[] | null;
   item: EachItem<T>;
-  setItem: (next: T) => void;
+  setItem: (next: () => T) => void;
   index: EachIndex;
   setIndex: (next: number) => void;
   /** Dev only: direct reads made by `render`; always null in production. */
@@ -147,6 +157,24 @@ let renderingRow: RowReads | null = null;
 // same direct read reports it once. Written only inside a `devWarnLazy`
 // callback, so in production this is an unreferenced empty Set.
 const warnedReadSites = new Set<string>();
+
+/** Record where a row starts; `null` for a plain element or text node. */
+function rowStarts(node: Node): Node[] | null {
+  if (node.nodeType === 1 || node.nodeType === 3) return null;
+  const starts = rangeStarts(node);
+  // An empty fragment still needs a place in the list.
+  return starts.length > 0 ? starts : [document.createComment("")];
+}
+
+/** Dispose and remove everything a row occupies now. */
+function releaseRow(row: { node: Node; starts: Node[] | null }): void {
+  for (const node of row.starts === null ? [row.node] : liveRange(row.starts)) {
+    dispose(node);
+    node.parentNode?.removeChild(node);
+  }
+  // Empty by now, so this reaches only the fragment's own cleanups.
+  if (row.node.nodeType === 11) dispose(row.node);
+}
 
 /** Attach `peek()` to a row cell's getter: a plain read of the signal's value. */
 function withPeek<V>(get: Accessor<V>): Accessor<V> & { peek(): V } {
@@ -241,7 +269,7 @@ export function each<T>(
   let oldLen = 0;
   // Double-buffer maps: swap instead of allocate.
   //
-  // A row is the unit of reuse: its DOM node plus the reactive cells that make
+  // A row is the unit of reuse: its DOM range plus the reactive cells that make
   // `item()` / `index()` fresh without re-running `render`.
   let nodeMap = new Map<string | number, Row<T>>();
   let workMap = new Map<string | number, Row<T>>();
@@ -255,11 +283,13 @@ export function each<T>(
   // Set while a pass may hold rows in the scratch storage below, so a pass that
   // threw partway is noticed by the next one.
   let passInFlight = false;
-  // Reusable arrays — grow as needed, never shrink. `newNodes` holds rows only
+  // Reusable arrays: they grow as needed and never shrink. `newRows` holds rows only
   // during a pass: placement empties each slot, because a stale slot would keep
   // a removed row (and whatever it references) reachable up to the longest
   // length the list has ever had.
-  let newNodes: (Node | undefined)[] = [];
+  let newRows: (Row<T> | undefined)[] = [];
+  // Starts of the rows built this pass that may hold a nested renderer.
+  let freshStarts: Node[] = [];
   let newKeysBuf: (string | number)[] = [];
   let isStableBuf: Uint8Array = new Uint8Array(0);
   const oldKeyIndex = new Map<string | number, number>();
@@ -308,9 +338,9 @@ export function each<T>(
     if (passInFlight) releaseScratch();
     passInFlight = true;
 
-    // Ensure node array is large enough
-    if (newNodes.length < newLen) {
-      newNodes = new Array(newLen);
+    // Ensure row array is large enough
+    if (newRows.length < newLen) {
+      newRows = new Array(newLen);
     }
 
     workMap.clear();
@@ -439,20 +469,16 @@ export function each<T>(
         // committed, and the row it returned — which no map holds yet — is
         // released here.
         if (rangeDisposed) return dispose(node);
-        row = { node, item, setItem, index, setIndex, reads };
+        row = { node, starts: rowStarts(node), item, setItem, index, setIndex, reads };
+        if (row.starts !== null) for (const start of row.starts) freshStarts.push(start);
       }
       workMap.set(key, row);
-      newNodes[i] = row.node;
+      newRows[i] = row;
     }
 
     // --- Phase 2: Remove old rows not present in new keys ---
     for (const [key, row] of nodeMap) {
-      if (!workMap.has(key)) {
-        dispose(row.node);
-        if (row.node.parentNode) {
-          parent.removeChild(row.node);
-        }
-      }
+      if (!workMap.has(key)) releaseRow(row);
     }
 
     // --- Phase 3: LIS-based reordering ---
@@ -514,10 +540,23 @@ export function each<T>(
     let nextRef: Node | null = end;
 
     for (let i = newLen - 1; i >= 0; i--) {
-      const node = newNodes[i] as Node;
+      const row = newRows[i] as Row<T>;
       // The committed row map owns live rows from here on.
-      newNodes[i] = undefined;
+      newRows[i] = undefined;
 
+      if (row.starts !== null) {
+        // The whole row moves, so read what it occupies before moving any of it.
+        if (!isStableBuf[i]) {
+          const nodes = liveRange(row.starts);
+          const inPlace = nodes[nodes.length - 1].nextSibling === nextRef && nodes[0].parentNode === parent;
+          // (`nodes[0] === nextRef`: a duplicate key, already placed.)
+          if (!inPlace && nodes[0] !== nextRef) for (const n of nodes) parent.insertBefore(n, nextRef);
+        }
+        nextRef = row.starts[0];
+        continue;
+      }
+
+      const node = row.node;
       if (isStableBuf[i]) {
         nextRef = node;
       } else {
@@ -543,11 +582,20 @@ export function each<T>(
 
     flushRowCells();
     passInFlight = false;
+
+    // A nested renderer that was waiting to be attached renders now. Untracked:
+    // what it reads is its own dependency, not this list's.
+    if (freshStarts.length > 0) {
+      const starts = freshStarts;
+      freshStarts = [];
+      untracked(() => resumePending(starts));
+    }
   };
 
   /** Drop every row reference the scratch storage holds. */
   function releaseScratch(): void {
-    newNodes = [];
+    newRows = [];
+    freshStarts = [];
     pendingRows.length = 0;
     pendingItems.length = 0;
     pendingIndices.length = 0;
@@ -571,7 +619,9 @@ export function each<T>(
       for (let i = 0; i < count; i++) {
         const row = pendingRows[i];
         if (row.reads !== null) warnStaleRead(row, pendingItems[i], pendingIndices[i]);
-        row.setItem(pendingItems[i]);
+        // Wrapped: a function item is a value, not an updater.
+        const item = pendingItems[i];
+        row.setItem(() => item);
         row.setIndex(pendingIndices[i]);
         // Drop the strong reference so a removed item is not retained by the
         // scratch buffer until the next reconciliation overwrites the slot.
@@ -650,10 +700,7 @@ export function each<T>(
     // render that disposed this list): the new ones are only in `workMap`,
     // which is empty outside a pass.
     for (const map of [nodeMap, workMap]) {
-      for (const row of map.values()) {
-        dispose(row.node);
-        row.node.parentNode?.removeChild(row.node);
-      }
+      for (const row of map.values()) releaseRow(row);
     }
 
     if (end.parentNode) end.parentNode.removeChild(end);

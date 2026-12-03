@@ -1,5 +1,5 @@
 import { normalizeError, reportError } from "../core/errors";
-import { dispose, registerDisposer, replaceChildrenSafely } from "../core/rendering/dispose";
+import { dispose, registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { button, div, p, span } from "../core/rendering/html";
 import { takePendingError } from "../core/rendering/lazy";
 import { onMount } from "../core/rendering/lifecycle";
@@ -269,7 +269,7 @@ export function ErrorBoundary(
     const fn = fallback || defaultFallback;
     try {
       // `err` and `retry` both belong to THIS boundary instance.
-      return fn(err, retry);
+      return withDisposerRollback(() => fn(err, retry));
     } catch (fallbackError) {
       // The fallback renderer itself failed. This second error must not vanish:
       // route it through the central pipeline so an OUTER boundary can claim it
@@ -303,7 +303,10 @@ export function ErrorBoundary(
       }
 
       try {
-        const result = children();
+        // Children that throw return no node to dispose, and this boundary
+        // turns the failure into a fallback, so what they bound before throwing
+        // is released here.
+        const result = withDisposerRollback(children);
 
         // Handle async children (Promise-returning components)
         if (result && typeof (result as unknown as Promise<Element>).then === "function") {

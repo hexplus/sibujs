@@ -165,7 +165,7 @@ function disposeEffect(ctx: EffectCtx): void {
   const h = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
   if (h) {
     try {
-      h.emit("effect:destroy", { effectFn: ctx.fn });
+      h.emit("effect:destroy", { effectFn: ctx.fn, effect: ctx });
     } catch {
       /* devtools hook errors should not break user teardown */
     }
@@ -262,7 +262,7 @@ export function effect(effectFn: EffectBody | (() => void), options?: EffectOpti
     const body = ctx.bodyFn;
     ctx.bodyFn = () => {
       body();
-      emitDevtools(runHook, "effect:run", { effectFn });
+      emitDevtools(runHook, "effect:run", { effectFn, effect: ctx });
     };
   }
 
@@ -347,7 +347,7 @@ export function effect(effectFn: EffectBody | (() => void), options?: EffectOpti
   }
 
   const hook = _g.__SIBU_DEVTOOLS_GLOBAL_HOOK__;
-  if (hook) emitDevtools(hook, "effect:create", { effectFn });
+  if (hook) emitDevtools(hook, "effect:create", { effectFn, effect: ctx });
 
   return () => disposeEffect(ctx);
 }

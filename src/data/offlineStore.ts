@@ -61,8 +61,30 @@ export interface SyncAdapter<T> {
    * see twice should be safe to apply twice.
    */
   push: (changes: SyncChange<T>[]) => Promise<SyncResult>;
-  /** Pull remote changes since last sync */
-  pull: (since: number | null) => Promise<T[]>;
+  /**
+   * Pull remote changes since the last sync.
+   *
+   * **With a cursor (preferred).** Return `{ items, cursor }`, where `cursor` is
+   * the server's own mark for the snapshot it answered with (a revision, a
+   * change-log position, a token). It is passed back as the second argument of
+   * the next pull, and `undefined` means "send everything". It must be a value
+   * IndexedDB can store. Clocks play no part, so no change can be missed.
+   *
+   * **With a timestamp.** Return the array of items. `since` is the client time
+   * just before the previous successful pull was sent (`null` on the first), so
+   * a change the server makes while a pull is on its way is sent by the next
+   * one. Two things are then up to the adapter:
+   *
+   * - Pulls overlap, so a record can arrive twice. Storing it again changes
+   *   nothing locally; the server must not count it as a second change.
+   * - `since` is read from the client's clock. If that can run ahead of the
+   *   server's, ask for changes since somewhat earlier (`since - 60_000`), or
+   *   use a cursor.
+   *
+   * The mark is saved in the same transaction as the items. If either cannot be
+   * saved, neither is, and the next pull asks for the same changes again.
+   */
+  pull: (since: number | null, cursor?: unknown) => Promise<T[] | PullResult<T>>;
   /**
    * Conflict resolution strategy. Defaults to `"client-wins"`.
    *
@@ -96,6 +118,14 @@ export interface SyncChange<T> {
   timestamp: number;
 }
 
+/** What a `pull()` that works with server cursors returns. */
+export interface PullResult<T> {
+  /** The records changed since the cursor the pull was given. */
+  items: T[];
+  /** The server's mark for this snapshot, handed to the next `pull()`. */
+  cursor: unknown;
+}
+
 export interface SyncResult {
   ok: boolean;
   error?: string;
@@ -114,7 +144,7 @@ export interface OfflineStore<T> {
   query: (filter: (item: T) => boolean) => T[];
   /** Whether a sync is in progress */
   isSyncing: () => boolean;
-  /** Timestamp of last successful sync */
+  /** When the last successful sync finished. Shown to people; pulls do not use it. */
   lastSynced: () => number | null;
   /** Trigger a manual sync */
   sync: () => Promise<void>;
@@ -170,18 +200,6 @@ function idbGet<T>(db: IDBDatabase, store: string, key: IDBValidKey): Promise<T 
     const req = tx.objectStore(store).get(key);
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
-  });
-}
-
-function idbPut<T>(db: IDBDatabase, store: string, item: T, key?: IDBValidKey): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readwrite");
-    // Out-of-line stores (no keyPath, e.g. "_meta") require an explicit key;
-    // calling put(item) without one throws DataError.
-    if (key !== undefined) tx.objectStore(store).put(item, key);
-    else tx.objectStore(store).put(item);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
   });
 }
 
@@ -268,14 +286,34 @@ function idbDeleteKeys(db: IDBDatabase, store: string, keys: IDBValidKey[]): Pro
   });
 }
 
-function idbPutMany<T>(db: IDBDatabase, store: string, items: T[]): Promise<void> {
-  if (items.length === 0) return Promise.resolve();
+/** Where the next pull starts from. */
+interface Checkpoint {
+  since: number;
+  cursor?: unknown;
+}
+
+/**
+ * Store what a pull delivered together with the mark that says it was
+ * delivered, in one transaction: the mark never gets ahead of the items.
+ */
+function idbCommitPull<T>(db: IDBDatabase, items: T[], checkpoint: Checkpoint, lastSynced: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(store, "readwrite");
-    const objStore = tx.objectStore(store);
-    for (const item of items) objStore.put(item);
+    const tx = db.transaction(["items", "_meta"], "readwrite");
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+    try {
+      const store = tx.objectStore("items");
+      for (const item of items) store.put(item);
+      const meta = tx.objectStore("_meta");
+      meta.put(checkpoint, "checkpoint");
+      meta.put(lastSynced, "lastSynced");
+    } catch (error) {
+      // `put` throws for a value IndexedDB cannot store, and what was already
+      // requested would still be committed.
+      reject(error);
+      tx.abort();
+    }
   });
 }
 
@@ -441,8 +479,23 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
         }
       }
 
-      const remoteItems = await syncAdapter.pull(lastSynced());
+      // Read from the database, not from this instance: another store on it
+      // may have synced since. A database last synced by a version without
+      // checkpoints has only the time.
+      const checkpoint = await idbGet<Checkpoint>(db, "_meta", "checkpoint");
+      const since = checkpoint?.since ?? (await idbGet<number>(db, "_meta", "lastSynced")) ?? null;
       if (closed) return;
+      // Taken before the pull: the answer may not hold what the server changes
+      // from here on. One millisecond less, so a change made within this one
+      // passes a server's `time > since`.
+      const boundary = Date.now() - 1;
+      const pulled = await (checkpoint?.cursor === undefined
+        ? syncAdapter.pull(since)
+        : syncAdapter.pull(since, checkpoint.cursor));
+      if (closed) return;
+      const remoteItems = Array.isArray(pulled) ? pulled : pulled.items;
+      if (!Array.isArray(remoteItems)) throw new TypeError("pull() must return an array or { items, cursor }");
+      const cursor = Array.isArray(pulled) ? undefined : pulled.cursor;
       // A key with an unpushed local change is a CONFLICT: the remote value and
       // the local value both claim to be current. Which one wins is the
       // adapter's declared `conflictStrategy` — previously the strategy was
@@ -457,13 +510,9 @@ export async function offlineStore<T extends object>(options: OfflineStoreOption
 
       const resolved = await resolveRemoteItems(syncAdapter, remoteItems, pendingByKey);
       if (closed) return;
-      // Batch into a single transaction so a mid-loop crash can't leave
-      // partial state with `lastSynced` un-updated.
-      await idbPutMany(db, "items", resolved);
-      if (closed) return;
 
       const now = Date.now();
-      await idbPut(db, "_meta", now, "lastSynced");
+      await idbCommitPull(db, resolved, cursor === undefined ? { since: boundary } : { since: boundary, cursor }, now);
       if (closed) return;
       setLastSynced(now);
       await refreshData();

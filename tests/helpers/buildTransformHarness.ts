@@ -21,7 +21,7 @@ import * as tags from "../../src/core/rendering/html";
 import { SVG_NS, tagFactory } from "../../src/core/rendering/tagFactory";
 import { signal } from "../../src/core/signals/signal";
 import { staticTemplate } from "../../src/performance/compiled";
-import { bindAttrs } from "../../src/performance/reactiveAttr";
+import { __createElement, bindAttrs } from "../../src/performance/reactiveAttr";
 
 /** Export tables for the package entries the transforms may reference. */
 export const MODULES: Record<string, Record<string, unknown>> = {
@@ -39,7 +39,7 @@ export const MODULES: Record<string, Record<string, unknown>> = {
     signal,
     context,
   },
-  "sibujs/performance": { bindAttrs, staticTemplate },
+  "sibujs/performance": { __createElement, bindAttrs, staticTemplate },
 };
 
 const IMPORT_RE = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2;?/g;

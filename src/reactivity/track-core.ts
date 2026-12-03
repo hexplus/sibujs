@@ -1026,6 +1026,9 @@ function hasFrozenOwner(sub: SubWithList): boolean {
 
 // ---------- Epoch counter for retrack-based pruning -----------------------
 
+// Besides stamping runs, the counter moves whenever an edge is added or a run
+// ends, so "unchanged since" means no subscriber has re-run or subscribed (see
+// `queueBatchedNotification`).
 let subscriberEpochCounter = 0;
 
 // ---------- retrack -------------------------------------------------------
@@ -1093,6 +1096,7 @@ export function retrack(effectFn: () => void, subscriber: Subscriber): void {
   try {
     effectFn();
   } finally {
+    subscriberEpochCounter++;
     currentSubscriber = prev;
     currentOwnerScope = prevScope;
     currentStructOwner = prevStructOwner;
@@ -1444,6 +1448,7 @@ export function recordDependency(signal: ReactiveSignal) {
   // New edge. Stash whatever `__activeNode` was (may be null, may be an
   // outer tracking context's node) into `prevActive` so the post-walk
   // restores it.
+  subscriberEpochCounter++;
   const node = allocNode(signal, sub, epoch);
   node.depVersion = sig.__v ?? Number.NaN;
   node.prevActive = active;
@@ -1769,6 +1774,51 @@ export function queueSignalNotification(signal: ReactiveSignal): void {
     }
     node = node.sigNext;
   }
+}
+
+// ---------- Batched notifications -----------------------------------------
+//
+// A write inside `batch()` is split in two. Its INVALIDATION happens at once:
+// every computed downstream is marked dirty, so a read later in the batch body
+// recomputes instead of returning the value from before the write. The
+// EXECUTION of effects and bindings waits: the ones the write reaches are set
+// aside here and queued when the outermost batch ends.
+//
+// They are kept apart from `pendingQueue` because a drain can start while the
+// batch is open (a resumed branch calls `settleHeld`), and it must not run them
+// early or clear them.
+// ---------------------------------------------------------------------------
+const batchedSubs = new Set<Subscriber>();
+// The graph epoch at each signal's last walk. Writing the same signal again
+// while nothing has re-run or subscribed reaches exactly the same subscribers,
+// so the walk is skipped: N writes of one signal stay one walk.
+const batchedAt = new Map<ReactiveSignal, number>();
+
+/** Invalidate what `signal` reaches, and hold its effects for {@link drainBatchedNotifications}. */
+export function queueBatchedNotification(signal: ReactiveSignal): void {
+  if (batchedAt.get(signal) === subscriberEpochCounter) return;
+  batchedAt.set(signal, subscriberEpochCounter);
+  // Walk with the normal machinery, then take back what it queued.
+  const from = pendingQueue.length;
+  queueSignalNotification(signal);
+  for (let i = from; i < pendingQueue.length; i++) {
+    pendingSet.delete(pendingQueue[i]);
+    batchedSubs.add(pendingQueue[i]);
+  }
+  pendingQueue.length = from;
+}
+
+/** The outermost batch ended: queue the held effects and drain. */
+export function drainBatchedNotifications(): void {
+  batchedAt.clear();
+  for (const sub of batchedSubs) {
+    // No edges left: it was disposed during the batch.
+    if ((sub as SubWithList).depsHead == null || pendingSet.has(sub)) continue;
+    pendingSet.add(sub);
+    pendingQueue.push(sub);
+  }
+  batchedSubs.clear();
+  drainNotificationQueue();
 }
 
 /**

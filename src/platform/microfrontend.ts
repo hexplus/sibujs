@@ -315,7 +315,7 @@ export function defineRemoteComponent<R extends Element = HTMLElement>(
  */
 export function createSharedScope<T extends object>(initialState: T): SharedScope<T> {
   // Store a reactive signal per key
-  const signals = new Map<keyof T, { get: () => T[keyof T]; set: (v: T[keyof T]) => void }>();
+  const signals = new Map<keyof T, { get: () => T[keyof T]; set: (next: () => T[keyof T]) => void }>();
 
   // One record per subscription, per key. set() snapshots RECORDS, not
   // callbacks, so a callback unsubscribed and re-subscribed during delivery is a
@@ -353,7 +353,8 @@ export function createSharedScope<T extends object>(initialState: T): SharedScop
 
   function set<K extends keyof T>(key: K, value: T[K]): void {
     ensureSignal(key);
-    signals.get(key)?.set(value);
+    // Wrapped: a function value is stored, not run as an updater.
+    signals.get(key)?.set(() => value);
 
     // Notify plain subscribers from a snapshot, each isolated. A throwing
     // subscriber (another micro-frontend, typically) is reported and the rest

@@ -54,18 +54,19 @@ export function optimistic<T>(initialValue: T): {
   async function update(optimisticValue: T, asyncAction: () => Promise<T>): Promise<void> {
     const myVersion = ++version;
     const previousValue = value();
-    setValue(optimisticValue);
+    // Wrapped, here and below: a function value is stored, not run.
+    setValue(() => optimisticValue);
     inflightCount++;
     setPending(true);
 
     try {
       const result = await asyncAction();
       if (version === myVersion) {
-        setValue(result);
+        setValue(() => result);
       }
     } catch {
       if (version === myVersion) {
-        setValue(previousValue);
+        setValue(() => previousValue);
       }
     } finally {
       inflightCount--;

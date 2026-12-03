@@ -170,7 +170,7 @@ describe("FocusTrap behavior", () => {
       "<button disabled>d</button>" +
       '<button aria-hidden="true">h</button>' +
       "<button inert>i</button>" +
-      '<div contenteditable="false" tabindex="0">ce</div>';
+      '<div contenteditable="false">ce</div>';
     trap = FocusTrap(inner, { autoFocus: false });
     document.body.appendChild(trap);
     // No throw; Tab handler runs getFocusable across all filter branches.
