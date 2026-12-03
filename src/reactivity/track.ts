@@ -69,6 +69,8 @@ interface ReactiveApi {
   captureFrozen?: typeof core.captureFrozen;
   holdSubtree?: typeof core.holdSubtree;
   settleComputedInputs?: typeof core.settleComputedInputs;
+  queueBatchedNotification?: typeof core.queueBatchedNotification;
+  drainBatchedNotifications?: typeof core.drainBatchedNotifications;
   version: string;
   __dupWarned?: boolean;
 }
@@ -124,6 +126,8 @@ function resolveReactiveApi(): ReactiveApi {
     captureFrozen: core.captureFrozen,
     holdSubtree: core.holdSubtree,
     settleComputedInputs: core.settleComputedInputs,
+    queueBatchedNotification: core.queueBatchedNotification,
+    drainBatchedNotifications: core.drainBatchedNotifications,
     version: _runtimeVersion,
   };
   g[REGISTRY_KEY] = local;
@@ -192,3 +196,11 @@ export type { HeldCheck } from "./track-core";
 // reads the same edge shape.
 export const settleComputedInputs: typeof core.settleComputedInputs =
   API.settleComputedInputs ?? core.settleComputedInputs;
+
+// An older first-loaded copy owns the only queue the page drains, so the
+// fallback goes through it: computeds are invalidated at once there too, and
+// effects wait in that copy's queue until the batch drains it.
+export const queueBatchedNotification: typeof core.queueBatchedNotification =
+  API.queueBatchedNotification ?? API.queueSignalNotification;
+export const drainBatchedNotifications: typeof core.drainBatchedNotifications =
+  API.drainBatchedNotifications ?? API.drainNotificationQueue;

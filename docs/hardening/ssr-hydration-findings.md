@@ -185,6 +185,10 @@ Both are exported, similarly named, and only one is safe for a concurrent
 server. Pinned by a test and documented; no code change, since `withSSR` is
 correct for its intended one-shot use.
 
+> **Update after 5.0.1.** `withSSR()` now opens a scope of its own, so SSR mode
+> covers an async callback to its end and does not reach other work. It still
+> creates no request.
+
 ---
 
 ## Investigated and found correct

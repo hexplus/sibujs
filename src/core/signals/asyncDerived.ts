@@ -155,7 +155,7 @@ export function asyncDerived<T>(
     } catch (err) {
       if (stale()) return;
       batch(() => {
-        setError(err);
+        setError(() => err);
         setLoading(false);
       });
       return;
@@ -170,7 +170,8 @@ export function asyncDerived<T>(
           if (stale()) return;
           controller = null;
           batch(() => {
-            setValue(result);
+            // Wrapped: a function result is a value, not an updater.
+            setValue(() => result);
             setLoading(false);
           });
         },
@@ -178,7 +179,7 @@ export function asyncDerived<T>(
           if (stale()) return;
           controller = null;
           batch(() => {
-            setError(err);
+            setError(() => err);
             setLoading(false);
           });
         },

@@ -156,8 +156,8 @@ export function infiniteQuery<TData, TPageParam = number>(
 
         batch(() => {
           setPages(newPages);
-          setNextPageParam(nextParam);
-          setPrevPageParam(prevParam);
+          setNextPageParam(() => nextParam);
+          setPrevPageParam(() => prevParam);
           setIsFetching(false);
           setIsFetchingNext(false);
           setIsFetchingPrev(false);
@@ -219,7 +219,7 @@ export function infiniteQuery<TData, TPageParam = number>(
       abortController?.abort();
       batch(() => {
         setPages([]);
-        setNextPageParam(initialPageParam);
+        setNextPageParam(() => initialPageParam);
         setPrevPageParam(undefined);
       });
       fetchPage(initialPageParam, "initial");
@@ -236,7 +236,7 @@ export function infiniteQuery<TData, TPageParam = number>(
       inFlight = null;
       batch(() => {
         setPages([]);
-        setNextPageParam(initialPageParam);
+        setNextPageParam(() => initialPageParam);
         setPrevPageParam(undefined);
         setError(undefined);
         setIsFetching(false);
@@ -271,7 +271,7 @@ export function infiniteQuery<TData, TPageParam = number>(
     if (disposed) return;
     batch(() => {
       setPages([]);
-      setNextPageParam(initialPageParam);
+      setNextPageParam(() => initialPageParam);
       setPrevPageParam(undefined);
     });
     await fetchPage(initialPageParam, "initial");

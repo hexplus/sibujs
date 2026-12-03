@@ -100,24 +100,33 @@ export function serviceWorker(scriptUrl: string, options?: RegistrationOptions):
     trackedReg = reg;
     updateFoundHandler = () => {
       if (unregistered) return;
-      const newWorker = reg.installing;
-      if (newWorker) {
-        // Detach prior installing-worker listener so multiple updatefound
-        // events don't accumulate statechange listeners on stale workers.
-        if (trackedWorker && stateChangeHandler) {
-          trackedWorker.removeEventListener("statechange", stateChangeHandler);
-        }
-        trackedWorker = newWorker;
-        stateChangeHandler = () => {
-          if (unregistered) return;
-          if (newWorker.state === "installed" && navigator.serviceWorker.controller) {
-            setIsUpdateAvailable(true);
-          }
-        };
-        newWorker.addEventListener("statechange", stateChangeHandler);
-      }
+      if (reg.installing) trackInstalling(reg.installing);
     };
     reg.addEventListener("updatefound", updateFoundHandler);
+
+    // What happened before this wrapper was listening: an update that is
+    // already waiting, or one that is being installed right now.
+    if (reg.waiting) markUpdate();
+    if (reg.installing) trackInstalling(reg.installing);
+  }
+
+  /** An installed worker is an update only when another one controls the page. */
+  function markUpdate(): void {
+    if (navigator.serviceWorker.controller) setIsUpdateAvailable(true);
+  }
+
+  function trackInstalling(worker: ServiceWorker): void {
+    if (worker === trackedWorker) return;
+    // Detach prior installing-worker listener so multiple updatefound
+    // events don't accumulate statechange listeners on stale workers.
+    if (trackedWorker && stateChangeHandler) {
+      trackedWorker.removeEventListener("statechange", stateChangeHandler);
+    }
+    trackedWorker = worker;
+    stateChangeHandler = () => {
+      if (!unregistered && worker.state === "installed") markUpdate();
+    };
+    worker.addEventListener("statechange", stateChangeHandler);
   }
 
   /** Publish a registration as the wrapper's active one. */

@@ -6,6 +6,97 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- No API removals. Some fixes change observable behavior:
+  - A `derived` read inside `batch()` now sees the writes made earlier in that
+    batch. Effects and bindings still run once, when the batch ends.
+  - `Outlet()` renders the next record below the layout it is in, so three or
+    more nested records show every layout. It used to render the last record
+    and skip the ones between.
+  - `KeepAliveRoute()` renders the parent layout around the page, as `Route()`
+    does, and shows nothing when no route matches. It used to keep the last
+    page on screen.
+  - `beforeEnter` guards obey `guardTimeout`, and are no longer waited for once
+    the navigation is replaced or the router is destroyed.
+  - The `href` of a `RouterLink` includes the router's `base`.
+  - `offlineStore()`: `pull` receives the time just before the previous pull
+    began (minus 1 ms), not the time it ended, so it can return an item twice.
+    `lastSynced()` is still the time the last sync ended.
+  - `query()`: `fetching()` is true for every observer of a key while its
+    request runs, not only for the one that started it.
+  - `deferredValue()` follows its source until `dispose()` is called on the
+    accessor it returns.
+  - `uniqueId()` counts per request on the server.
+  - `withSSR()` with an async callback keeps SSR mode on until it ends.
+    `disableSSR()` inside it affects that callback only.
+  - `FocusTrap` and `trapFocus` follow the browser's tab order: one stop per
+    radio group, positive `tabindex` first, nothing hidden or disabled.
+  - `springSignal()` replaces a negative or `NaN` stiffness or damping with the
+    default, and limits them to 4 and 2. With stiffness 0 it jumps to the target.
+  - `sibuRouteSplitting()` starts from Vite's `root`, writes full paths in its
+    imports, warns about a missing routes folder, and fails on one it cannot
+    read.
+- The default CDN global grows by about 830 B gzip. An application grows by
+  about 130 B gzip, or 330 B with `each()`.
+
+### Fixed: router
+
+- Outlets and cached routes rendered on the server no longer stay registered
+  after their request, so memory does not grow with each render, and
+  `destroyRouter()` does not touch another request's outlets.
+- `Outlet()` renders nested records at every level and keeps the layouts that
+  did not change.
+- `KeepAliveRoute()` renders layouts, and inside a layout it caches that
+  layout's pages. It hides the page when no route matches and shows it again
+  when one does.
+- `RouterLink` writes the `base` in its `href`, so opening it in a new tab
+  reaches the same page as a click.
+- A `beforeEnter` guard that never answers no longer blocks the caller of
+  `push()` forever.
+
+### Fixed: core, data and patterns
+
+- `each()`: a row that is a fragment, or a nested `when`, `match` or `each`, is
+  moved and removed as a whole, including nodes that appeared after it was
+  inserted.
+- `batch()`: a `derived` read after a write in the same batch is current.
+- Function values: APIs that take a value stored in a signal keep a function as
+  it is instead of calling it. This covers `ref`, `context`, `asyncDerived`,
+  `resource`, `query`, `mutation`, `infiniteQuery`, `debounce`, `throttle`,
+  `previous`, `optimistic`, `persisted`, `deferredValue`, `defer`, `each` items,
+  shared scopes, route actions, `createISR` and the store adapters.
+- `when`, `match`, reactive children and `ErrorBoundary`: bindings made by a
+  render that fails are released, and what was on screen stays.
+- `offlineStore()`: a change made on the server while a pull is running is
+  picked up by the next one. `pull` can return `{ items, cursor }` (new
+  `PullResult` type) and then receives that cursor as its second argument.
+  Items and checkpoint are saved together, so a failed save repeats the pull.
+- `query()`: observers that share a key agree on `fetching()`.
+- `springSignal()` stays stable at low frame rates.
+- `deferredValue()` has `dispose()`.
+- `transitionState()`: `isPending()` ends when the callback throws, and with
+  several transitions running it ends with the last one.
+- `FocusTrap` and `trapFocus` wrap at the real first and last tab stops.
+
+### Fixed: SSR, devtools and tooling
+
+- Templates compiled by the Vite plugin reuse server nodes during adopting
+  hydration instead of creating new ones.
+- `uniqueId()` is not shared between requests rendered at the same time.
+- `withSSR()` stays in SSR mode across `await`, and overlapping calls do not
+  affect each other. On a runtime without `AsyncLocalStorage` SSR mode ends
+  when the callback returns, with a development warning.
+- Devtools drop disposed effects, and tell apart two effects that run the same
+  function.
+- `serviceWorker()` reports an update that was already waiting or installing
+  when it registered.
+- `sibuRouteSplitting()` finds routes when Vite runs from another folder.
+- `hydrateInTest()`: `cleanup()` disposes what was hydrated, and can be called
+  twice.
+
 ## [5.0.1] - 2026-12-01
 
 ### Upgrade notes

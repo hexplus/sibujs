@@ -1,7 +1,7 @@
 import { DEV, devWarn } from "../core/dev";
 import { reportError } from "../core/errors";
 import { captureScope, inScope } from "../core/rendering/adoptScope";
-import { dispose } from "../core/rendering/dispose";
+import { dispose, withDisposerRollback } from "../core/rendering/dispose";
 import { captureFocusWithin, restoreFocusWithin } from "../core/rendering/focusPreservation";
 import { liveRange, rangeStarts, registerRange } from "../core/rendering/range";
 import type { NodeChild } from "../core/rendering/types";
@@ -48,10 +48,14 @@ export function bindChildNode(
   // Every run builds its nodes in this child's own scope (adopting hydration).
   const scope = captureScope();
 
+  // A getter that throws returns no node to dispose, so what it bound before
+  // throwing is released.
+  const build = () => withDisposerRollback(getter);
+
   function commit() {
     let result: NodeChild | NodeChild[];
     try {
-      result = inScope(scope, getter);
+      result = inScope(scope, build);
     } catch (err) {
       // The getter is USER code. Keeping the previously rendered children is
       // the right containment, but reporting only under a dev flag made the

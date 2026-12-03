@@ -5,12 +5,17 @@ import { prefersReducedMotion } from "./reducedMotion";
  * Options for springSignal.
  */
 export interface SpringOptions {
-  /** Spring stiffness (0–1). Higher = snappier. Default: 0.15 */
+  /** Spring stiffness (0 to 1). Higher = snappier. With 0 the value jumps to its target. Default: 0.15 */
   stiffness?: number;
-  /** Damping ratio (0–1). Higher = less bouncy. Default: 0.8 */
+  /** Damping ratio (0 to 1). Higher = less bouncy. With 0 the value never comes to rest. Default: 0.8 */
   damping?: number;
   /** Precision threshold to stop the animation. Default: 0.01 */
   precision?: number;
+}
+
+/** A usable coefficient: `fallback` for one that is negative or not a number. */
+function coefficient(value: number | undefined, fallback: number, max: number): number {
+  return value !== undefined && value >= 0 ? Math.min(value, max) : fallback;
 }
 
 /**
@@ -46,8 +51,8 @@ export function springSignal(
   initial: number,
   options?: SpringOptions,
 ): [get: () => number, set: (target: number) => void, dispose: () => void] {
-  const stiffness = options?.stiffness ?? 0.15;
-  const damping = options?.damping ?? 0.8;
+  const stiffness = coefficient(options?.stiffness, 0.15, 4);
+  const damping = coefficient(options?.damping, 0.8, 2);
   const precision = options?.precision ?? 0.01;
 
   const [value, setValue] = signal(initial);
@@ -68,6 +73,10 @@ export function springSignal(
   // tab is throttled / backgrounded.
   const REF_DT_MS = 1000 / 60;
   const MAX_STEP_RATIO = 4; // never integrate more than 4 reference steps
+  // The longest step that is stable for these coefficients: in a longer one the
+  // spring overshoots by more each time. A late frame is integrated as several
+  // of these instead of as one long step.
+  const maxStep = 1 / Math.max(1, damping, Math.sqrt(stiffness));
 
   function tick(now: number): void {
     rafId = null;
@@ -79,12 +88,13 @@ export function springSignal(
     const dt = Number.isFinite(rawDt) && rawDt > 0 ? rawDt : REF_DT_MS;
     const ratio = Math.min(MAX_STEP_RATIO, Math.max(0.1, dt / REF_DT_MS));
 
-    const force = -stiffness * (current - target);
-    const dampingForce = -damping * velocity;
-    velocity += (force + dampingForce) * ratio;
-    current += velocity * ratio;
+    for (let left = ratio; left > 0; left -= maxStep) {
+      const step = Math.min(left, maxStep);
+      velocity += (-stiffness * (current - target) - damping * velocity) * step;
+      current += velocity * step;
+    }
 
-    if (Math.abs(current - target) < precision && Math.abs(velocity) < precision) {
+    if (stiffness === 0 || (Math.abs(current - target) < precision && Math.abs(velocity) < precision)) {
       current = target;
       velocity = 0;
       lastTime = 0;
@@ -110,8 +120,9 @@ export function springSignal(
     if (disposed) return;
     target = newTarget;
 
-    // Snap immediately when reduced motion is preferred or frames are unavailable
-    if (!canAnimate() || prefersReducedMotion()) {
+    // Snap immediately when reduced motion is preferred, frames are unavailable,
+    // or there is no finite distance to animate over
+    if (!canAnimate() || prefersReducedMotion() || !Number.isFinite(newTarget - current)) {
       current = newTarget;
       velocity = 0;
       cancelFrame();

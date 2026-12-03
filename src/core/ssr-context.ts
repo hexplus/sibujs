@@ -23,7 +23,7 @@
  * Per-request SSR store. Currently holds the SSR flag plus a
  * suspense-id counter so concurrent streaming renders never collide.
  */
-import { devWarn } from "./dev";
+import { devWarn, devWarnLazy } from "./dev";
 import { holdHydration, hydrationOwners } from "./rendering/hydrationHooks";
 import { currentBoundary } from "./rendering/streamBoundary";
 export interface SSRStore {
@@ -70,6 +70,8 @@ export interface SSRStore {
   errors?: Array<{ error: Error; context: { phase: string; name?: string; node?: unknown } }>;
   /** Request-scoped slots of other subsystems (router, head collector, transferred state). */
   slots?: Map<string, unknown>;
+  /** A `withSSR()` scope opened outside any request: it has the flag, and no request state. */
+  detached?: boolean;
 }
 
 /** One unit of async work a server render waits for. */
@@ -244,7 +246,10 @@ export function getSSRStore(): SSRStore {
  * scope is exactly what `runInSSRContext` establishes.
  */
 export function getRequestStore(): SSRStore | null {
-  if (als) return als.getStore() ?? null;
+  if (als) {
+    const store = als.getStore();
+    return store && !store.detached ? store : null;
+  }
   // Without AsyncLocalStorage there is one shared store, which `runInSSRContext`
   // mutates under save/restore. Inside such a scope it is the closest thing to a
   // request store this runtime has; outside one it is the process global and
@@ -400,22 +405,58 @@ export function trackPending<T>(promise: T, label: string, hydration = true): T 
   return promise;
 }
 
+/** Everything `base` holds, shared, under an SSR flag of its own. */
+function ssrScope(base: SSRStore, detached: boolean): SSRStore {
+  const own: Partial<SSRStore> = { ssr: true, detached };
+  const holder = (key: PropertyKey): object => (key in own ? own : base);
+  return new Proxy(base, {
+    get: (_, key) => Reflect.get(holder(key), key),
+    set: (_, key, value) => Reflect.set(holder(key), key, value),
+  });
+}
+
 /**
- * Run a function in SSR mode. Automatically enables/disables SSR around the callback.
- * Returns whatever the callback returns.
+ * Run a function in SSR mode and return what it returns: a value for a
+ * synchronous callback, its promise for an async one. What it throws, or
+ * rejects with, reaches the caller unchanged.
  *
- * Nesting-safe: saves the prior SSR flag and restores it in the `finally`
- * block. A nested `withSSR(...)` call cannot prematurely flip the outer
- * scope's SSR flag back to `false`, and an exception thrown inside `fn`
- * still leaves the flag in its original state.
+ * For an async callback SSR mode lasts until it ends, across every `await`, and
+ * only for the work it started. Other code running meanwhile is not in SSR mode,
+ * and overlapping or nested calls do not affect each other.
+ *
+ * It only turns SSR mode on. Inside a request (`runInSSRContext`) the callback
+ * uses that request's ids, caches and locale; outside one it has no request
+ * state of its own. Use `runInSSRContext` on a server that answers several
+ * requests at a time.
+ *
+ * Without AsyncLocalStorage (browsers, some edge runtimes) nothing can tell the
+ * work of one callback from the rest, so there SSR mode ends when the callback
+ * returns, at its first `await`. A development warning says so.
+ *
+ * @param fn The callback.
+ * @returns What `fn` returns.
  */
 export function withSSR<T>(fn: () => T): T {
+  if (als) {
+    const current = als.getStore();
+    return als.run(ssrScope(current ?? fallbackStore, current?.detached ?? !current), fn);
+  }
+  // Unreachable under the Node test runner, where `als` is always present.
+  /* v8 ignore start */
   const store = getSSRStore();
   const wasSSR = store.ssr;
   store.ssr = true;
   try {
-    return fn();
+    const result = fn();
+    devWarnLazy(() =>
+      typeof (result as { then?: unknown } | null | undefined)?.then === "function"
+        ? "withSSR() got an async callback, and this runtime has no AsyncLocalStorage. " +
+          "SSR mode ended at the callback's first `await`."
+        : "",
+    );
+    return result;
   } finally {
     if (!wasSSR) store.ssr = false;
   }
+  /* v8 ignore stop */
 }

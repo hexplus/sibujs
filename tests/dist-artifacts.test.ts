@@ -517,6 +517,20 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // ~36,100 B (-~14,850 B raw, -~4,790 B gzip). Against 4.15.7 the default
     // CDN file is ~5,490 B gzip (13%) smaller.
     //
+    // Raw cap 99,500 B to 101,928 B and gzip cap 36,500 B to 37,331 B for the
+    // 5.0.1 review fixes: a write inside `batch()` invalidates computeds at once
+    // and sets its effects aside until the batch ends, `each()` moves and
+    // removes everything a row shows instead of its one node, `when` / `match`,
+    // reactive children and `ErrorBoundary` release what a failed render had
+    // built, `trapFocus` follows the browser's tab order, effects carry an
+    // identity for devtools, and value writes are wrapped so a function is
+    // stored as a value. Measured against the 5.0.1 build: raw 99,296 B to
+    // 101,724 B, gzip 36,162 B to 36,993 B (+2,428 B raw, +831 B gzip). The
+    // bundled apps grow with it, and each limit by what was measured: "signal
+    // only" 5,114 B to 5,240 B (+126 B), "signal, div, mount" 13,683 B to
+    // 13,810 B (+127 B), "signal, each, li, ul, mount" 15,259 B to 15,584 B
+    // (+325 B).
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.

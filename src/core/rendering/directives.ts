@@ -13,7 +13,7 @@ import { reportError } from "../errors";
 import { isServer } from "../ssr-context";
 import { captureScope, inScope } from "./adoptScope";
 import { type DirectiveTransition, HARD_CAP_MS, now, type PhaseRun, runPhase } from "./branchTransition";
-import { dispose, registerDisposer } from "./dispose";
+import { dispose, registerDisposer, withDisposerRollback } from "./dispose";
 import { captureFocusWithin, type FocusPolicy, type FocusSnapshot, restoreFocusWithin } from "./focusPreservation";
 import {
   anyPending,
@@ -631,7 +631,9 @@ function directive(
     const inBranch = <T>(fn: () => T): T => owner.run(() => untracked(() => inScope(scope, fn)));
     let built: Branch | null;
     try {
-      built = inBranch(() => resolveBranch(branch, attachedOnce, name));
+      // A factory that throws returns no node to dispose, so what it bound
+      // before throwing is released here.
+      built = inBranch(() => withDisposerRollback(() => resolveBranch(branch, attachedOnce, name)));
     } catch (err) {
       owner.stop();
       throw err;

@@ -25,6 +25,7 @@ import type { StructuralBinding } from "../reactivity/track-core";
 import { prerenderWait } from "../utils/prerenderHook";
 import { sanitizeUrl, stripControlChars } from "../utils/sanitize";
 import { setSafeAttribute } from "../utils/setSafeAttribute";
+import { destroyOutlets, registerOutlet } from "./outletRegistry";
 import {
   createRouteHeadController,
   type RouteHead,
@@ -471,6 +472,10 @@ export interface RouterOptions {
    *   an entry whose state is not a plain object has no saved position.
    */
   readonly scrollBehavior?: ScrollBehavior;
+  /**
+   * Milliseconds a guard may take to answer (`beforeEach`, `beforeEnter`,
+   * `beforeResolve`; default 5000). After that the navigation fails.
+   */
   readonly guardTimeout?: number;
   readonly cacheSize?: number;
   readonly errorRetryDelay?: number;
@@ -976,6 +981,42 @@ class GuardManager {
       // Note: cleanup (clearTimeout + removeEventListener) happens in the
       // next() callback, the catch block, the timeout handler, or the abort
       // handler — whichever resolves the guard first.
+    });
+  }
+
+  /**
+   * Run one route's `beforeEnter` guard under the same rules as the global
+   * guards: the wait ends when the guard answers, when the navigation is
+   * replaced or its router destroyed, or when the timeout passes. The guard
+   * itself cannot be stopped; what it answers after that is ignored.
+   */
+  runBeforeEnter(guard: Guard, to: RouteContext, from: RouteContext, signal: AbortSignal): Promise<boolean | string> {
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        done();
+        reject(new NavigationFailureError("aborted", from, to, undefined, abortReasonOf(signal)));
+      };
+      const timeoutId = setTimeout(() => {
+        done();
+        reject(new Error("Guard timeout"));
+      }, this.timeout);
+      const done = () => {
+        clearTimeout(timeoutId);
+        signal.removeEventListener("abort", onAbort);
+      };
+      signal.addEventListener("abort", onAbort);
+      const fail = (error: unknown) => {
+        done();
+        reject(error);
+      };
+      try {
+        Promise.resolve(guard(to, from)).then((result) => {
+          done();
+          resolve(result);
+        }, fail);
+      } catch (error) {
+        fail(error);
+      }
     });
   }
 
@@ -1908,11 +1949,10 @@ export class SibuRouter {
           for (const guard of guards) {
             if (signal.aborted) throw new Error("Navigation aborted");
 
-            const result = await guard(to, from);
-            // A user `beforeEnter` is awaited directly, so unlike the runner in
-            // GuardManager nothing rejects it on abort. Re-check here: a stale
-            // navigation must stop progressing rather than fall through to
-            // redirect resolution or the commit boundary.
+            const result = await this.guards.runBeforeEnter(guard, to, from, signal);
+            // Aborted while the answer was on its way: a stale navigation must
+            // stop here rather than fall through to redirect resolution or the
+            // commit boundary.
             if (signal.aborted) {
               throw new NavigationFailureError("aborted", from, to, undefined, abortReasonOf(signal));
             }
@@ -2156,6 +2196,17 @@ export class SibuRouter {
     );
   }
 
+  /**
+   * The URL the browser uses for a route location: what goes in the address bar
+   * and in a link's `href`. Hash mode keeps the route in the fragment; otherwise
+   * the router's `base` comes first. Matching and active links never use this:
+   * they compare route locations, without the base.
+   */
+  private browserHref(location: string): string {
+    if (this.options.mode === "hash") return `#${location}`;
+    return location.startsWith("/") ? this.options.base + location : location;
+  }
+
   private updateHistory(to: RouteContext, options: { replace?: boolean; state?: unknown }): void {
     // Written from `queryAll`, not `query`: rebuilding the URL from the
     // last-value-wins record dropped every earlier value of a repeated key, so
@@ -2170,9 +2221,7 @@ export class SibuRouter {
     // so this cannot re-enter `handleLocationChange()`.
     const loc = (globalThis as { location?: Location }).location;
     const fullPath =
-      this.options.mode === "hash"
-        ? `${loc ? loc.pathname + loc.search : ""}#${routeUrl}`
-        : this.options.base + routeUrl;
+      (this.options.mode === "hash" && loc ? loc.pathname + loc.search : "") + this.browserHref(routeUrl);
 
     // No browser history to write to. Reached whenever the router runs outside
     // a browser: bare Node, an SSR request, or a hand-wired jsdom test harness
@@ -2743,6 +2792,8 @@ class RouteScope {
    * outlet, and ends (`lifecycleScope()` work included) with the instance.
    */
   owner: StructuralBinding | null = null;
+  /** Which record of `route.matched` the instance renders. */
+  depth = 0;
   private readonly get: () => RouteContext | null;
   private readonly set: (route: RouteContext | null) => void;
   private released = false;
@@ -2984,8 +3035,10 @@ async function instantiateScoped(
   adopt: AdoptScope | null = null,
   gate: PauseGate | null = null,
   current: (() => boolean) | null = null,
+  depth = 0,
 ): Promise<Element> {
   const scope = new RouteScope(route);
+  scope.depth = depth;
   scope.adopt = adopt;
   scope.gate = gate;
   scope.current = current;
@@ -2994,21 +3047,81 @@ async function instantiateScoped(
   // with the instance, not with whatever shell encloses the outlet.
   const owner = gate ? gate.run(() => structuralBinding(NOOP)) : structuralBinding(NOOP);
   scope.owner = owner;
+  let builds = building.get(router);
+  if (builds === undefined) building.set(router, (builds = { count: 0, adopting: 0, waiting: new Set() }));
+  builds.count++;
+  if (adopt) builds.adopting++;
   let node: Element;
   try {
     node = await router.instantiateComponent(plan, routeDef, routePath, scope);
+    if (node) {
+      instanceScopes.set(node, scope);
+      registerDisposer(node, () => {
+        owner.stop();
+        scope.release();
+      });
+    } else owner.stop();
   } catch (error) {
     owner.stop();
     throw error;
+  } finally {
+    builds.count--;
+    if (adopt) builds.adopting--;
+    const waiting = [...builds.waiting];
+    builds.waiting.clear();
+    for (const retry of waiting) retry();
   }
-  if (node) {
-    instanceScopes.set(node, scope);
-    registerDisposer(node, () => {
-      owner.stop();
-      scope.release();
-    });
-  } else owner.stop();
   return node;
+}
+
+// Per router: how many route instances are being built, and the outlets
+// waiting for one of them to be finished (see `outletDepth`).
+const building = new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<() => void> }>();
+// The level of each outlet that has been placed, by its anchor.
+const outletLevels = new WeakMap<Node, number>();
+
+/**
+ * The first matched record an outlet may render: the one below the route
+ * instance the outlet is in, or `top` when it is in none.
+ *
+ * An outlet built after an `await` in an async component has no owner scope, so
+ * it looks for the instance around its anchor instead. While an instance is
+ * still being built that may be the one the outlet is in, so the answer is
+ * `null` and `retry` runs once it is done. Guessing there could render the same
+ * layout inside itself without end. An outlet that is already in the document is
+ * in no unfinished instance, unless that instance adopts server markup.
+ */
+function outletDepth(
+  router: SibuRouter,
+  scope: RouteScope | null,
+  anchor: Node,
+  top: number,
+  retry: () => void,
+): number | null {
+  let level = outletLevels.get(anchor);
+  if (level !== undefined) return level;
+  for (let n = anchor.parentNode; scope === null && n !== null; n = n.parentNode) scope = instanceScopes.get(n) ?? null;
+  if (scope === null) {
+    const builds = building.get(router);
+    if (builds && (anchor.isConnected ? builds.adopting : builds.count) > 0) {
+      builds.waiting.add(retry);
+      return null;
+    }
+  }
+  level = scope === null ? top : scope.depth + 1;
+  // Fixed once the outlet is placed: a slow page it builds itself must not make
+  // its next pass wait.
+  if (anchor.parentNode !== null) outletLevels.set(anchor, level);
+  return level;
+}
+
+/**
+ * The index of the record an outlet renders, from `depth` down, or -1. Records
+ * without a component of their own (a redirect with children) are passed over.
+ */
+function renderedIndex(matched: readonly RouteDef[], depth: number): number {
+  for (let i = depth; i < matched.length; i++) if ("component" in matched[i]) return i;
+  return -1;
 }
 
 /** Forward a kept instance the route of the navigation that kept it. */
@@ -3206,9 +3319,6 @@ export function afterEach(hook: (to: RouteContext, from: RouteContext) => void):
 // ============================================================================
 // ROUTE COMPONENT
 // ============================================================================
-
-// Registry of Route cleanup functions for destroyRouter
-const routeCleanups: (() => void)[] = [];
 
 // Per-record param names, derived once from the record's own path pattern.
 const ownParamNamesCache = new WeakMap<RouteDef, readonly string[]>();
@@ -3726,6 +3836,7 @@ export function Route(): Node {
 
   const routeCleanup = () => {
     if (routeTorn) return;
+    unregister();
     // Order matters: mark torn and invalidate the generation *first*, so every
     // pending continuation permanently loses ownership before anything else is
     // released.
@@ -3747,7 +3858,7 @@ export function Route(): Node {
   // holding this anchor takes it along (see core/rendering/range.ts).
   registerNodesRange(anchor, () => [currentNode, loadingNode, errorNode]);
   registerDisposer(anchor, routeCleanup);
-  routeCleanups.push(routeCleanup);
+  const unregister = registerOutlet(routeCleanup);
 
   return anchor;
 }
@@ -3773,11 +3884,17 @@ export function Route(): Node {
  * Keying on `route.path` alone would serve one query's cached DOM and state for
  * another.
  *
+ * With nested routes the outlet renders the same record `Route()` (or, inside a
+ * layout, `Outlet()`) would, and a cached view is that record with everything
+ * nested in it. `include` names the view by any of those records, and any of
+ * them opts it out with `keepAlive: false`. A layout that is not cached stays
+ * mounted while only its child changes.
+ *
  * ## Reuse and disposal
  *
  * | Event | Effect on a cached view |
  * |---|---|
- * | navigated away from | detached, kept in cache, **not** disposed |
+ * | navigated away from, or no route matches | detached, kept in cache, **not** disposed |
  * | navigated back to | the same node is re-attached — no remount |
  * | evicted past `max` (LRU) | disposed and dropped |
  * | excluded by `include` or `keepAlive: false` | never cached; disposed on navigation away |
@@ -3850,6 +3967,7 @@ export function KeepAliveRoute(options?: {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
 
   const anchor = document.createComment("keep-alive-route");
+  const parentScope = activeRouteScope();
   const cache = new Map<string, Node>();
   const lruOrder: string[] = [];
   // Captured while the outlet is created, in its structural context: whether
@@ -3902,6 +4020,9 @@ export function KeepAliveRoute(options?: {
   let currentNode: Node | null = null;
   let currentKey = "";
   let currentCached = false;
+  /** The record and instance key of the current page (see `instanceKey`). */
+  let currentRecord: RouteDef | null = null;
+  let currentInstance = "";
   /**
    * Monotonic update generation — the same temporal-ownership model `Route()`
    * uses for `navSeq`.
@@ -3922,6 +4043,8 @@ export function KeepAliveRoute(options?: {
   let kaTorn = false;
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
+  // Re-runs a pass that could not tell its level yet (see `outletDepth`).
+  const retryBuilt = bindOwnerScope(() => whenActive(gate, update));
 
   const update = async () => {
     routerRevision();
@@ -3934,14 +4057,19 @@ export function KeepAliveRoute(options?: {
 
     const route = scopedRoute(router);
     const match = router["matcher"].match(route.path);
-    if (!match) {
+    /** Nothing to show here: an outcome of its own, and the old page goes. */
+    const showNothing = () => {
+      hideCurrent();
       settleEmpty(route, loaded, () => !kaTorn && seq === updateSeq);
+    };
+    if (!match) {
+      showNothing();
       return;
     }
 
-    const { route: routeDef } = match;
-    if ("redirect" in routeDef) {
-      const redirectPath = typeof routeDef.redirect === "function" ? routeDef.redirect(route) : routeDef.redirect;
+    const leaf = match.route;
+    if ("redirect" in leaf) {
+      const redirectPath = typeof leaf.redirect === "function" ? leaf.redirect(route) : leaf.redirect;
       queueMicrotask(() => {
         _routerRef.current?.navigate(redirectPath).catch((err) => {
           if (typeof console !== "undefined") console.error("[router] redirect failed:", err);
@@ -3950,8 +4078,15 @@ export function KeepAliveRoute(options?: {
       return;
     }
 
-    if (!("component" in routeDef)) {
-      settleEmpty(route, loaded, () => !kaTorn && seq === updateSeq);
+    // The record this outlet renders: the top-level one, as `Route()` does, or
+    // inside a layout the next one down, as `Outlet()` does.
+    const { matched } = match;
+    const depth = outletDepth(router, parentScope, anchor, 0, retryBuilt);
+    if (depth === null) return;
+    const index = renderedIndex(matched, depth);
+    const routeDef = matched[index];
+    if (!routeDef || !("component" in routeDef)) {
+      showNothing();
       return;
     }
 
@@ -3962,15 +4097,28 @@ export function KeepAliveRoute(options?: {
     // is the same cached view, as it is the same route everywhere else.
     const cacheKey = JSON.stringify([route.path, queryIdentity(route.queryAll), route.hash]);
 
-    // Check if this route should be cached
-    // A route opts out with `keepAlive: false`, whatever the include list says.
+    // Check if this route should be cached. The view is the rendered record
+    // with everything nested in it, so any of those records can name it in the
+    // include list, and any of them opts it out with `keepAlive: false`.
+    const shown = matched.slice(index);
     const shouldCache =
       !cacheNone &&
-      routeDef.keepAlive !== false &&
-      (!includeNames || (routeDef.name != null && includeNames.includes(routeDef.name)));
+      shown.every((record) => record.keepAlive !== false) &&
+      (!includeNames || shown.some((record) => record.name != null && includeNames.includes(record.name)));
 
-    // Same route — skip
-    if (cacheKey === currentKey && currentNode) {
+    // Same route: skip. So does an uncached layout whose child changed: it
+    // stays mounted and its own outlet renders the child, as under `Route()`.
+    const instance = instanceKey(routeDef, matched.slice(depth, index + 1), route);
+    if (
+      currentNode &&
+      (cacheKey === currentKey ||
+        (!currentCached &&
+          !shouldCache &&
+          index < matched.length - 1 &&
+          routeDef === currentRecord &&
+          instance === currentInstance))
+    ) {
+      currentKey = cacheKey;
       updateInstanceRoute(currentNode, route);
       loaded.done();
       return;
@@ -4018,6 +4166,7 @@ export function KeepAliveRoute(options?: {
           null,
           gate,
           () => !kaTorn && seq === updateSeq,
+          index,
         );
       } catch (error) {
         // Reported when observed; a cancellation is not a failure.
@@ -4044,7 +4193,32 @@ export function KeepAliveRoute(options?: {
     // disposing it — returning would leak every disposer it registered. A
     // paused branch holds a new node until it resumes, or ends; a cached page
     // is not shown in a paused branch either.
-    await commit(seq, node as Node, fromCache, cacheKey, shouldCache, route);
+    await commit(seq, node as Node, fromCache, cacheKey, shouldCache, route, routeDef, instance);
+  };
+
+  /**
+   * Take the current page off the screen: disposed, or kept in the cache (and
+   * paused, with `suspendInactive`). Returns whether there was one.
+   */
+  const hideCurrent = (): boolean => {
+    const outgoing = currentNode;
+    if (outgoing === null) return false;
+    const wasCached = currentCached;
+    forgetCurrent();
+    // The removal runs a custom element's `disconnectedCallback`: if that tore
+    // the outlet down, a cached page went with the cache: it is not suspended
+    // (held) again.
+    outgoing.parentNode?.removeChild(outgoing);
+    if (!wasCached) disposeOwned(outgoing);
+    else if (!kaTorn) suspend(outgoing);
+    return true;
+  };
+
+  const forgetCurrent = () => {
+    currentNode = null;
+    currentKey = "";
+    currentCached = false;
+    currentRecord = null;
   };
 
   /** Commit a resolved view, once its pass may still commit (see `commitPass`). */
@@ -4055,6 +4229,8 @@ export function KeepAliveRoute(options?: {
     cacheKey: string,
     shouldCache: boolean,
     route: RouteContext,
+    record: RouteDef,
+    instance: string,
   ): Promise<void> =>
     commitPass(gate, {
       node: fromCache ? null : node,
@@ -4065,21 +4241,7 @@ export function KeepAliveRoute(options?: {
       // The outgoing view goes first: detached, and disposed unless it is
       // cached (then paused, with `suspendInactive`). Once only: it is no
       // longer the current view afterwards.
-      teardown: () => {
-        const outgoing = currentNode;
-        if (outgoing === null || outgoing === node || !anchor.parentNode) return false;
-        const wasCached = currentCached;
-        currentNode = null;
-        currentKey = "";
-        currentCached = false;
-        // The removal runs a custom element's `disconnectedCallback`: if that
-        // tore the outlet down, a cached page went with the cache — it is
-        // not suspended (held) again.
-        outgoing.parentNode?.removeChild(outgoing);
-        if (!wasCached) disposeOwned(outgoing);
-        else if (!kaTorn) suspend(outgoing);
-        return true;
-      },
+      teardown: () => currentNode !== node && anchor.parentNode !== null && hideCurrent(),
       insert: () => {
         const parent = anchor.parentNode;
         if (!parent) {
@@ -4104,16 +4266,14 @@ export function KeepAliveRoute(options?: {
         currentNode = node;
         currentCached = fromCache || shouldCache;
         currentKey = cacheKey;
+        currentRecord = record;
+        currentInstance = instance;
         try {
           parent.insertBefore(node, anchor.nextSibling);
         } catch (error) {
           // Nothing was inserted. A cached page stays cached; a new one is
           // dropped from the cache and disposed.
-          if (currentNode === node) {
-            currentNode = null;
-            currentKey = "";
-            currentCached = false;
-          }
+          if (currentNode === node) forgetCurrent();
           if (!fromCache) {
             if (cache.get(cacheKey) === node) {
               cache.delete(cacheKey);
@@ -4180,6 +4340,7 @@ export function KeepAliveRoute(options?: {
 
   const kaCleanup = () => {
     if (kaTorn) return;
+    unregister();
     kaTorn = true;
     gate.close();
     loaded.cancel();
@@ -4201,9 +4362,7 @@ export function KeepAliveRoute(options?: {
     // An uncached current view is not in `cache`, so it would otherwise be
     // detached but never torn down.
     if (currentNode && !currentCached) disposeOwned(currentNode);
-    currentNode = null;
-    currentKey = "";
-    currentCached = false;
+    forgetCurrent();
   };
   // The cached detached subtrees are the heaviest leak here — release them when
   // the outlet's anchor subtree is disposed, not only on destroyRouter().
@@ -4211,7 +4370,7 @@ export function KeepAliveRoute(options?: {
   // holding this anchor takes it along (see core/rendering/range.ts).
   registerNodesRange(anchor, () => [currentNode]);
   registerDisposer(anchor, kaCleanup);
-  routeCleanups.push(kaCleanup);
+  const unregister = registerOutlet(kaCleanup);
 
   return anchor;
 }
@@ -4288,10 +4447,10 @@ export function RouterLink(
   const targetQuery = queryIdentity(hrefQueryRaw);
 
   const link = document.createElement("a");
-  // In hash mode the route lives in the fragment, so the rendered href must too:
-  // otherwise open-in-new-tab, copy-link and middle-click land on a pathname the
-  // hash router never reads.
-  link.href = kind === "internal" && _routerRef.current["options"].mode === "hash" ? `#${href}` : href;
+  // The browser's URL, not the route's: open-in-new-tab, copy-link and
+  // middle-click follow the href itself, so it carries the base (or, in hash
+  // mode, the fragment) that a routed click adds on its own.
+  link.href = kind === "internal" ? _routerRef.current["browserHref"](href) : href;
 
   // Set target and rel for security
   if (target) {
@@ -4813,8 +4972,7 @@ export function buildURL(to: NavigationTarget): string {
 
 export function destroyRouter(): void {
   // Clean up Route-rendered DOM nodes
-  for (const fn of routeCleanups) fn();
-  routeCleanups.length = 0;
+  destroyOutlets();
 
   if (_routerRef.current) {
     _routerRef.current.destroy();
@@ -4863,15 +5021,18 @@ export function __removeRouterPagehideHandler(): void {
 
 /**
  * Outlet renders the child route component within a layout.
- * Use inside a parent route's component to render matched children.
+ * Use inside a parent route's component to render matched children. Each
+ * level renders the next one: with three nested records, `Route()` renders the
+ * first, its `Outlet()` the second, and the second's `Outlet()` the third.
  *
  * The child is remounted when the matched child record changes or when its
- * instance key does — by default the params declared below the top-level
- * record, so a child-only param change remounts the child and leaves the
- * layout in place (see `RouteBase.key`).
+ * instance key does: by default the params that record declares, so a
+ * child-only param change remounts the child and leaves the layout in place
+ * (see `RouteBase.key`).
  */
 export function Outlet(): Node {
   const anchor = document.createComment("route-outlet-nested");
+  const parentScope = activeRouteScope();
   const adoptScope = captureScope();
   // Captured while the outlet is created, in its structural context: whether
   // the branch holding it has since frozen (begun its leave). Every async
@@ -4892,6 +5053,8 @@ export function Outlet(): Node {
   let outletTorn = false;
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
+  // Re-runs a pass that could not tell its level yet (see `outletDepth`).
+  const retryBuilt = bindOwnerScope(() => whenActive(gate, update));
 
   const clearCurrent = () => {
     if (currentNode) {
@@ -4938,14 +5101,18 @@ export function Outlet(): Node {
 
     // Left the nested area (or matched a flat route): drop any stale child so
     // the layout doesn't keep rendering the previous page's content.
-    if (route.matched.length < 2) {
+    const depth = outletDepth(_routerRef.current, parentScope, anchor, 1, retryBuilt);
+    if (depth === null) return;
+    if (route.matched.length <= depth) {
       clearCurrent();
       settleEmpty(route, loaded, () => !outletTorn && seq === navSeq);
       return;
     }
 
-    // Render the deepest matched route's component
-    const childRoute = route.matched[route.matched.length - 1];
+    // Render the next matched record down: a layout, whose own Outlet renders
+    // the one after it, or the page itself.
+    const index = renderedIndex(route.matched, depth);
+    const childRoute = route.matched[index];
     if (!childRoute || !("component" in childRoute)) {
       clearCurrent();
       loaded.done();
@@ -4953,13 +5120,13 @@ export function Outlet(): Node {
     }
 
     // Same child instance still applies — nothing to do. The key covers the
-    // params declared by the records below the top level (the ones this outlet
-    // renders on behalf of). Which outlet remounts depends on where a param is
+    // params declared by the record this outlet renders (and any record it
+    // passed over to reach it). Which outlet remounts depends on where a param is
     // declared: with `/users` → child `/:id/posts`, `/users/1/posts` →
     // `/users/2/posts` remounts only this child and the layout keeps its
     // instance; with `/users/:id` → child `/posts`, the id is the LAYOUT's own
     // param, so `Route()` remounts the layout and this outlet with it.
-    const key = instanceKey(childRoute, route.matched.slice(1), route);
+    const key = instanceKey(childRoute, route.matched.slice(depth, index + 1), route);
     if (childRoute === currentChild && key === currentKey && currentNode) {
       // Kept across this navigation: the child follows it.
       updateInstanceRoute(currentNode, route);
@@ -4969,7 +5136,7 @@ export function Outlet(): Node {
 
     try {
       // Use a composite cache key so parent and child don't collide
-      const cacheKey = `${route.path}\0${childRoute.path}`;
+      const cacheKey = `${route.path}\0${index}\0${childRoute.path}`;
       // Resolving the plan never invokes the component factory. (LOAD-001)
       const plan = await _routerRef.current.loadPlan(childRoute, cacheKey);
 
@@ -4998,6 +5165,7 @@ export function Outlet(): Node {
         keyedScope(adoptScope, childRoute.path),
         gate,
         () => commitTarget(seq) !== null,
+        index,
       );
 
       // Ownership is checked again at every step before the insertion (the
@@ -5075,6 +5243,7 @@ export function Outlet(): Node {
   }
   const outletCleanup = () => {
     if (outletTorn) return;
+    unregister();
     // Order matters: mark torn and invalidate the generation *first*, so every
     // pending continuation permanently loses ownership before anything else is
     // released.
@@ -5096,7 +5265,7 @@ export function Outlet(): Node {
   // holding this anchor takes it along (see core/rendering/range.ts).
   registerNodesRange(anchor, () => [currentNode]);
   registerDisposer(anchor, outletCleanup);
-  routeCleanups.push(outletCleanup);
+  const unregister = registerOutlet(outletCleanup);
   return anchor;
 }
 

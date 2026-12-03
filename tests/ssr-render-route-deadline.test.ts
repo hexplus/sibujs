@@ -58,7 +58,7 @@ describe("renderRoute — one deadline for the whole request", () => {
     expect(errors).not.toHaveBeenCalled();
   });
 
-  it("bounds a beforeEnter guard that never answers (guardTimeout does not cover beforeEnter)", async () => {
+  it("bounds a beforeEnter guard that never answers (the request deadline comes before a longer guardTimeout)", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const routes: RouteDef[] = [
       { path: "/", component: () => p("home"), beforeEnter: () => new Promise<boolean>(() => {}) },

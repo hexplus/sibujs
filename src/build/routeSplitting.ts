@@ -4,7 +4,10 @@
  */
 
 export interface RouteSplittingOptions {
-  /** Directory containing route files (default: "src/routes") */
+  /**
+   * Directory containing route files (default: "src/routes"). A relative one
+   * starts from Vite's `root`.
+   */
   routesDir?: string;
   /** Glob patterns to exclude */
   exclude?: string[];
@@ -31,7 +34,7 @@ type ChunkFileNames = string | ((chunkInfo: never) => string);
 interface RouteEntry {
   /** URL path pattern (e.g., "/users/:id") */
   path: string;
-  /** Import path relative to project root */
+  /** Path of the route file inside the routes directory */
   importPath: string;
   /** Generated chunk name */
   chunkName: string;
@@ -142,13 +145,15 @@ function buildRouteEntries(files: string[], chunkPrefix: string): RouteEntry[] {
 }
 
 /**
- * Generate the virtual module code that exports lazy routes.
+ * Generate the virtual module code that exports lazy routes. `routesDir` is the
+ * full path of the directory: a virtual module has no folder of its own for a
+ * relative import to start from.
  */
 function generateRouteModule(entries: RouteEntry[], routesDir: string): string {
   const imports = entries
     .map(
       (e, i) =>
-        `const route${i} = () => import(/* webpackChunkName: "${e.chunkName}" */ "${routesDir}/${e.importPath}");`,
+        `const route${i} = () => import(/* webpackChunkName: "${e.chunkName}" */ ${JSON.stringify(`${routesDir}/${e.importPath}`)});`,
     )
     .join("\n");
 
@@ -157,6 +162,26 @@ function generateRouteModule(entries: RouteEntry[], routesDir: string): string {
   // `lazy` comes from the published package name; the old `"sibu"` specifier
   // did not resolve, so every build that imported the virtual module failed.
   return `import { lazy } from "sibujs";\n\n${imports}\n\nexport const routes = [\n${routes}\n];\n`;
+}
+
+const slashes = (path: string): string => path.replace(/\\/g, "/");
+
+/**
+ * The full path of `path`, starting from `root` when it is relative, with
+ * forward slashes. Node modules are only loaded on demand in this package's
+ * build entry, and the hot update hook has no time to wait for one.
+ */
+function fullPath(root: string, path: string): string {
+  const start = /^(?:\/\/|(?:[a-zA-Z]:)?\/)/;
+  let full = slashes(path);
+  if (!start.test(full)) full = `${slashes(root)}/${full}`;
+  const prefix = start.exec(full)?.[0] ?? "";
+  const parts: string[] = [];
+  for (const part of full.slice(prefix.length).split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part);
+  }
+  return prefix + parts.join("/");
 }
 
 const VIRTUAL_ID = "virtual:sibu-routes";
@@ -189,6 +214,7 @@ const RESOLVED_VIRTUAL_ID = `\0${VIRTUAL_ID}`;
 export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
   name: string;
   enforce: "pre";
+  configResolved: (config: { root: string }) => void;
   resolveId: (id: string) => string | undefined;
   load: (id: string) => Promise<string | undefined>;
   outputOptions: <O extends { chunkFileNames?: ChunkFileNames }>(output: O) => O;
@@ -202,19 +228,25 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
 } {
   const { routesDir = "src/routes", exclude = [], chunkPrefix = "route-" } = options;
 
-  let projectRoot = "";
+  // Vite's resolved root; the current directory outside Vite.
+  let projectRoot: string | undefined;
+  const fullRoutesDir = (): string => fullPath(projectRoot ?? process.cwd(), routesDir);
   // Route module id (normalized) -> its chunk name, filled when the virtual
   // module is generated and read when Rollup names the output chunks.
   const routeChunks = new Map<string, string>();
   const isWindows = typeof process !== "undefined" && process.platform === "win32";
   const normalizeId = (id: string): string => {
-    const path = id.replace(/[?#].*$/, "").replace(/\\/g, "/");
+    const path = slashes(id.replace(/[?#].*$/, ""));
     return isWindows ? path.toLowerCase() : path;
   };
 
   return {
     name: "sibu-route-splitting",
     enforce: "pre",
+
+    configResolved(config) {
+      projectRoot = config.root;
+    },
 
     resolveId(id: string) {
       if (id === VIRTUAL_ID) {
@@ -226,29 +258,26 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
     async load(id: string) {
       if (id !== RESOLVED_VIRTUAL_ID) return undefined;
 
-      // Dynamically import fs and path (Node.js only, build time)
+      // Dynamically import fs (Node.js only, build time)
       const { readdir } = await import("node:fs/promises");
-      const { resolve } = await import("node:path");
+      const dir = fullRoutesDir();
+      routeChunks.clear();
 
-      // Resolve project root from Vite config or cwd
-      if (!projectRoot) {
-        projectRoot = process.cwd();
-      }
-
-      const fullRoutesDir = resolve(projectRoot, routesDir);
-
+      let files: string[];
       try {
-        const files = await scanRoutes(fullRoutesDir, exclude, {
+        files = await scanRoutes(dir, exclude, {
           readdir: readdir as Parameters<typeof scanRoutes>[2]["readdir"],
         });
-        const entries = buildRouteEntries(files, chunkPrefix);
-        routeChunks.clear();
-        for (const e of entries) routeChunks.set(normalizeId(resolve(fullRoutesDir, e.importPath)), e.chunkName);
-        return generateRouteModule(entries, routesDir.startsWith("/") ? routesDir : `./${routesDir}`);
-      } catch {
-        // Routes directory doesn't exist yet — return empty routes
+      } catch (error) {
+        // Only a missing directory means "no routes yet", and it is said which
+        // one was missing. Any other failure would hide real routes.
+        if ((error as { code?: string }).code !== "ENOENT") throw error;
+        (this as { warn?: (message: string) => void }).warn?.(`no routes: ${dir} does not exist`);
         return "export const routes = [];\n";
       }
+      const entries = buildRouteEntries(files, chunkPrefix);
+      for (const e of entries) routeChunks.set(normalizeId(`${dir}/${e.importPath}`), e.chunkName);
+      return generateRouteModule(entries, dir);
     },
 
     // Rollup and Rolldown ignore the `webpackChunkName` comment, so the chunk
@@ -269,8 +298,8 @@ export function sibuRouteSplitting(options: RouteSplittingOptions = {}): {
     },
 
     handleHotUpdate(ctx) {
-      const normalizedRoutesDir = routesDir.replace(/\\/g, "/");
-      if (ctx.file.replace(/\\/g, "/").includes(normalizedRoutesDir)) {
+      const file = fullPath(projectRoot ?? process.cwd(), ctx.file);
+      if (normalizeId(file).startsWith(`${normalizeId(fullRoutesDir())}/`)) {
         // Invalidate the virtual module when route files change
         const mod = ctx.server.moduleGraph.getModuleById(RESOLVED_VIRTUAL_ID);
         if (mod) {

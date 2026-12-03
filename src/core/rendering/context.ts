@@ -63,7 +63,10 @@ export interface Context<T> {
  * @returns A Context object with provide, use, get, and set methods
  */
 export function context<T>(defaultValue: T): Context<T> {
-  const [getValue, setValue] = signal<T>(defaultValue);
+  const [getValue, write] = signal<T>(defaultValue);
+  // A signal setter calls a function argument as an updater, so the value is
+  // wrapped in one: a function-valued context is stored, not run.
+  const setValue = (value: T): void => write(() => value);
 
   // Development-only guardrails. `context()` is an application-global reactive
   // value: it is neither subtree-scoped nor SSR request-scoped, which is a

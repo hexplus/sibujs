@@ -159,9 +159,11 @@ Cost: one pointer save/restore per run, and one property per subscriber.
 
 ### Scheduling
 
-Writes notify synchronously by default. `batch(fn)` defers notification until
-the outermost batch exits, so a burst of writes produces one flush. Batches
-nest; only the outermost one flushes. If a batch body throws, the scheduler
+Writes notify synchronously by default. `batch(fn)` defers effects and bindings
+until the outermost batch exits, so a burst of writes produces one flush. Reads
+are not deferred: inside the batch a signal returns what was just written, and a
+`derived` that depends on it recomputes when it is read. Batches nest; only the
+outermost one flushes. If a batch body throws, the scheduler
 state is restored before the exception propagates, so a thrown batch never
 wedges the runtime into a permanently-batching state.
 

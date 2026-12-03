@@ -27,7 +27,8 @@ export function previous<T>(getter: () => T): DisposableAccessor<T | undefined> 
   const stop = effect(() => {
     const next = getter();
     if (!Object.is(next, current)) {
-      setPrevious(current);
+      const last = current;
+      setPrevious(() => last);
       current = next;
     }
   });

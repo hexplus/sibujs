@@ -384,12 +384,12 @@ export function initDevTools(config?: DevToolsConfig) {
   hook.on("effect:create", (payload: unknown) => {
     _dt.nextNodeId++;
     const name = inferName();
-    const p = payload as { effectFn: () => void };
+    const p = payload as EffectPayload;
     const node: DevNode = {
       id: _dt.nextNodeId,
       type: "effect",
       name,
-      ref: p.effectFn,
+      ref: effectRef(p),
       createdAt: Date.now(),
       evals: 0,
     };
@@ -398,8 +398,7 @@ export function initDevTools(config?: DevToolsConfig) {
   });
 
   hook.on("effect:run", (payload: unknown) => {
-    const p = payload as { effectFn: () => void; runCount: number };
-    const node = findNodeByRef(hook, p.effectFn);
+    const node = findNodeByRef(hook, effectRef(payload as EffectPayload));
     if (node) node.evals++;
     pushEvent(eventLog, maxEvents, {
       type: "render",
@@ -407,6 +406,13 @@ export function initDevTools(config?: DevToolsConfig) {
       duration: 0,
       timestamp: Date.now(),
     });
+    emit();
+  });
+
+  // As for a computed: a disposed effect leaves the inventory.
+  hook.on("effect:destroy", (payload: unknown) => {
+    const node = findNodeByRef(hook, effectRef(payload as EffectPayload));
+    if (node) hook.nodes.delete(node.id);
     emit();
   });
 
@@ -926,6 +932,17 @@ function inferName(): string {
     /* */
   }
   return "anonymous";
+}
+
+interface EffectPayload {
+  effectFn: () => void;
+  /** The effect itself. An older copy of the runtime sends only its function. */
+  effect?: object;
+}
+
+/** What identifies an effect: several of them may run the same function. */
+function effectRef(payload: EffectPayload): object {
+  return payload.effect ?? payload.effectFn;
 }
 
 function findNodeByRef(hook: SibuGlobalHook, ref: object): DevNode | undefined {

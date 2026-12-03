@@ -2054,9 +2054,13 @@ const WATCHED = Symbol.for("sibujs.serverDom.watched.v1");
 
 function inServerRender(): boolean {
   const shared = (
-    globalThis as Record<symbol, { als?: { getStore(): { ssr?: boolean } | undefined } | null } | undefined>
+    globalThis as Record<
+      symbol,
+      { als?: { getStore(): { ssr?: boolean; detached?: boolean } | undefined } | null } | undefined
+    >
   )[Symbol.for("sibujs.ssr.v1")];
-  return !!shared?.als?.getStore()?.ssr;
+  const store = shared?.als?.getStore();
+  return !!store?.ssr && !store.detached;
 }
 
 function watchProperty(target: object, key: string, api: string): void {

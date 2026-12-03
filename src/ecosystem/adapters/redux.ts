@@ -57,7 +57,7 @@ export function reduxAdapter<S>(options: ReduxAdapterOptions<S>): SibuPlugin {
 
     const unsubscribe = store.subscribe(() => {
       batch(() => {
-        setState(store.getState());
+        setState(() => store.getState());
       });
     });
 

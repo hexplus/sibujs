@@ -1,7 +1,17 @@
 import { reportError } from "../core/errors";
+import { createScopedElement } from "../core/rendering/adoptScope";
 import { bindAttribute } from "../reactivity/bindAttribute";
 import { reactiveBinding } from "../reactivity/track";
 import { setSafeAttribute } from "../utils/setSafeAttribute";
+
+/**
+ * Create an element the way the `html` tag does: through the hydration in
+ * progress, when there is one. The entry point compiled `html` templates call,
+ * not an API for applications.
+ *
+ * @internal
+ */
+export const __createElement: (tag: string, ns?: string) => Element = createScopedElement;
 
 /**
  * Every value the shared attribute primitive accepts, and nothing more.

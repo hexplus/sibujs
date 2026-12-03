@@ -3,6 +3,7 @@ import { onMount } from "../core/rendering/lifecycle";
 import { signal } from "../core/signals/signal";
 import { track } from "../reactivity/track";
 import { globalSingleton } from "../utils/globalSingleton";
+import { tabStops, trapTab } from "../utils/tabbable";
 
 // ============================================================================
 // ACCESSIBILITY
@@ -109,61 +110,9 @@ export function FocusTrap(
   const focusedAtCreation = document.activeElement as HTMLElement | null;
   let previouslyFocused: HTMLElement | null = null;
 
-  // Base selector — narrowed further by tree-walker filters below.
-  const FOCUSABLE_SELECTOR =
-    'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"]), [contenteditable]';
-
-  function isEffectivelyVisible(el: HTMLElement): boolean {
-    // Walk ancestors to detect hidden/inert/aria-hidden/display:none.
-    let node: HTMLElement | null = el;
-    while (node) {
-      if (node.hasAttribute("inert")) return false;
-      if (node.getAttribute("aria-hidden") === "true") return false;
-      if (node.hidden) return false;
-      // `offsetParent` is null for display:none (except on <body> / fixed).
-      // Use getClientRects as a secondary check.
-      node = node.parentElement;
-    }
-    if (el.offsetParent === null && el.getClientRects().length === 0) return false;
-    return true;
-  }
-
-  function getFocusable(): HTMLElement[] {
-    const raw = Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-    const out: HTMLElement[] = [];
-    for (const el of raw) {
-      if (el.hasAttribute("disabled")) continue;
-      if (el.getAttribute("aria-hidden") === "true") continue;
-      if (el.hasAttribute("inert")) continue;
-      // `contenteditable="false"` should not be focusable via this path.
-      const ce = el.getAttribute("contenteditable");
-      if (ce !== null && ce === "false") continue;
-      if (!isEffectivelyVisible(el)) continue;
-      out.push(el);
-    }
-    return out;
-  }
-
   const onTrapKeydown = (e: KeyboardEvent) => {
-    if (e.key !== "Tab") return;
-    const focusable = getFocusable();
-    if (focusable.length === 0) {
-      e.preventDefault();
-      return;
-    }
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
-    if (e.shiftKey) {
-      if (document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      }
-    } else {
-      if (document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
+    // Nothing inside to go to: focus stays where it is.
+    if (e.key === "Tab" && !trapTab(e, container)) e.preventDefault();
   };
   container.addEventListener("keydown", onTrapKeydown);
 
@@ -193,7 +142,7 @@ export function FocusTrap(
     if (disposed) return;
     const active = document.activeElement as HTMLElement | null;
     previouslyFocused = active && !container.contains(active) ? active : focusedAtCreation;
-    if (options.autoFocus !== false) getFocusable()[0]?.focus();
+    if (options.autoFocus !== false) tabStops(container)[0]?.focus();
     return restoreFocusAndCleanup;
   }, container);
 

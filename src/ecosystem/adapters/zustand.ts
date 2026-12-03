@@ -66,7 +66,7 @@ export function zustandAdapter<S>(options: ZustandAdapterOptions<S>): SibuPlugin
 
     const unsubscribe = store.subscribe((state) => {
       batch(() => {
-        setSibuState(state);
+        setSibuState(() => state);
       });
     });
 

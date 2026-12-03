@@ -10,6 +10,7 @@
 //   expect(takeover.created).toBe(0);
 //   expect(takeover.mismatches).toEqual([]);
 
+import { dispose } from "../core/rendering/dispose";
 import type { AdoptMismatch, AdoptResult } from "../platform/hydrateAdopt";
 import { type RenderRouteOptions, type RouteRenderResult, renderRoute } from "../platform/renderRoute";
 import { hydrate } from "../platform/ssr";
@@ -130,7 +131,7 @@ export interface HydrationReport {
   mismatches: AdoptMismatch[];
   /** The full adoption result (adopt only). */
   result: AdoptResult | null;
-  /** Remove the container. */
+  /** Dispose what the hydration bound and remove the container. May be called more than once. */
   cleanup(): void;
 }
 
@@ -195,6 +196,11 @@ export async function hydrateInTest(
     adopted: result?.adopted ?? 0,
     mismatches: result?.mismatches ?? [],
     result,
-    cleanup: () => container.remove(),
+    cleanup: () => {
+      // Disposed first: removing the nodes alone leaves their bindings alive.
+      // A second call finds nothing left to do.
+      dispose(container);
+      container.remove();
+    },
   };
 }

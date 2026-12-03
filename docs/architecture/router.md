@@ -98,9 +98,15 @@ transaction A                     transaction B
 The check lives at the boundary rather than after each individual `await`
 because the boundary is where every path converges, and redirect recursion
 re-enters it on every hop. Two additional checks exist purely to stop stale work
-early: after the raw `await` on a route's `beforeEnter`, and before the loop in
-each global guard runner — the latter because an empty guard list would
-otherwise never reach the in-loop check.
+early: after a route's `beforeEnter` answers, and before the loop in each global
+guard runner, because an empty guard list would otherwise never reach the in-loop
+check.
+
+Waiting for a guard never outlives the navigation. `beforeEach`, `beforeEnter`
+and `beforeResolve` guards all stop being waited for when the navigation is
+replaced, when the router is destroyed, or when `guardTimeout` passes, so the
+caller of `push()` always gets its result. The guard's own work cannot be stopped;
+what it answers afterwards is ignored.
 
 ### Post-commit side effects cannot revoke a navigation
 
@@ -325,7 +331,7 @@ that record's *instance key* are unchanged. Anything else is a replacement.
 | Outlet | Record it renders | Params in the default key |
 |---|---|---|
 | `Route()` | `matched[0]` (top level) | the params declared in `matched[0]`'s own path |
-| `Outlet()` | the deepest matched record | the params declared in every record below the top level |
+| `Outlet()` | the next record below the layout it is in | the params declared in the record it renders |
 
 The matcher only exposes the merged params of the whole chain, so each record's
 share is recovered from its own path pattern (`:name` and `:name?`, aliases
@@ -346,8 +352,13 @@ routes: /records/:id   ·   /users { /:id/posts }   ·   /orgs/:org { /projects 
 A route's `key: (route) => string` replaces the default key for the level that
 renders that record. A constant keeps one instance across param changes; the
 instance must then read params reactively. The key is evaluated untracked.
-`KeepAliveRoute()` ignores `key`: it already keeps one instance per full
-location.
+A view cached by `KeepAliveRoute()` ignores `key`: it already keeps one instance
+per full location.
+
+With three nested records, `Route()` renders the first, its `Outlet()` renders
+the second, and the second's `Outlet()` renders the third. A record without a
+component is passed over. `KeepAliveRoute()` counts levels the same way: at the
+top it renders `matched[0]`, inside a layout it renders the next record down.
 
 ### Route-instance scope
 
@@ -583,10 +594,10 @@ chunk resolves with token 4 ≠ 5 ──► dropped, never created, never cached
 
 | Event | Effect on a cached view |
 |---|---|
-| Navigated away from | detached from the DOM, kept in cache, **not** disposed |
+| Navigated away from, or no route matches | detached from the DOM, kept in cache, **not** disposed |
 | Navigated back to | the same node is re-attached — no remount |
 | Evicted past `max` (LRU) | disposed and dropped |
-| Excluded by `include` | never cached; disposed on navigation away |
+| Excluded by `include`, or `keepAlive: false` on any record in the view | never cached; disposed on navigation away (a layout stays mounted while only its child changes) |
 | Outlet disposed / `destroyRouter()` | whole cache disposed and cleared |
 
 After the outlet is disposed, no in-flight load may repopulate the cache or

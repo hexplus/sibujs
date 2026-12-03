@@ -88,7 +88,7 @@ export function mobXAdapter(options: MobXAdapterOptions): SibuPlugin {
       const disposer = autorun(() => {
         const newValue = expression();
         batch(() => {
-          setValue(newValue as T);
+          setValue(() => newValue as T);
         });
       });
 

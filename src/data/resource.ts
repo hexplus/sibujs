@@ -197,9 +197,11 @@ export function resource<T, S = void>(
       runSelect("resource structuralSharing", () => applyStructuralSharing(sharing, currentData, next, explicit)),
     );
     currentData = shared.ok ? shared.value : next;
-    setData(currentData);
+    const committed = currentData;
+    // Wrapped: a function value is stored, not run as an updater.
+    setData(() => committed);
     if (onServer && options.key !== undefined) transferSlot()?.set(options.key, currentData);
-    return currentData;
+    return committed as T;
   }
 
   let abortController: AbortController | null = null;

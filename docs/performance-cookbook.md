@@ -213,6 +213,9 @@ const [rawData, setRawData] = signal<number[]>([]);
 
 // Syncs at low priority — won't block user input
 const deferredData = deferredValue(() => rawData());
+
+// It follows its source until you dispose it.
+deferredData.dispose();
 ```
 
 ### Scheduler priority levels

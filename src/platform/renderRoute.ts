@@ -27,6 +27,7 @@
 
 import { DEV } from "../core/dev";
 import { assertRequestIsolation, getRequestStore, runInSSRContext } from "../core/ssr-context";
+import { destroyOutlets } from "../plugins/outletRegistry";
 import { createRouter, route as currentRoute, Route, type RouteDef, type RouterOptions } from "../plugins/router";
 import { normalizeRouterBase } from "../plugins/routerBase";
 import { collectServerHead } from "./serverHead";
@@ -331,6 +332,9 @@ export function renderRoute(
         redirectBy: null,
       };
     } finally {
+      // Whatever this request left mounted (a render that failed or ran out of
+      // time) goes with it. Other requests keep theirs.
+      destroyOutlets();
       router.destroy();
     }
   });
