@@ -22,6 +22,7 @@ import {
   untracked,
 } from "../reactivity/track";
 import type { StructuralBinding } from "../reactivity/track-core";
+import { globalSingleton } from "../utils/globalSingleton";
 import { prerenderWait } from "../utils/prerenderHook";
 import { sanitizeUrl, stripControlChars } from "../utils/sanitize";
 import { setSafeAttribute } from "../utils/setSafeAttribute";
@@ -2748,6 +2749,8 @@ export function setRoutes(routes: RouteDef[]): void {
 // ROUTE-INSTANCE SCOPE
 // ============================================================================
 
+const ROUTE_SCOPE: unique symbol = Symbol.for("sibujs.routeScope.v1");
+
 /**
  * The route one mounted route instance was committed with.
  *
@@ -2775,6 +2778,8 @@ export function setRoutes(routes: RouteDef[]): void {
  * page rendered) is not the page's, and falls back to the router-global route.
  */
 class RouteScope {
+  /** Marks a scope of any copy of this module (see `activeRouteScope`). */
+  readonly [ROUTE_SCOPE] = true;
   /** Creation scope the instance is built in (adopting hydration); see `adoptScope`. */
   adopt: AdoptScope | null = null;
   /**
@@ -3001,7 +3006,8 @@ function commitPass(gate: PauseGate, c: Omit<HeldCommit, "held" | "owned"> & { o
 /** The route scope of whichever route instance owns the running code, if any. */
 function activeRouteScope(): RouteScope | null {
   const scope = getOwnerScope();
-  return scope instanceof RouteScope ? scope : null;
+  // By mark, not `instanceof`: a duplicate copy of this module has its own class.
+  return typeof scope === "object" && scope !== null && ROUTE_SCOPE in scope ? (scope as RouteScope) : null;
 }
 
 /**
@@ -3017,8 +3023,17 @@ function scopedRoute(router: SibuRouter): RouteContext {
   return router.currentRoute;
 }
 
-// Scope of every mounted route instance, by the instance's root node.
-const instanceScopes = new WeakMap<Node, RouteScope>();
+// What an outlet's level is read from (see `outletDepth`). Shared by duplicate
+// copies of this module, as the router is: an outlet of one copy may sit in an
+// instance that an outlet of another copy rendered, and must know its level.
+const { instanceScopes, building, outletLevels } = globalSingleton(Symbol.for("sibujs.router.instances.v1"), () => ({
+  /** Scope of every mounted route instance, by the instance's root node. */
+  instanceScopes: new WeakMap<Node, RouteScope>(),
+  /** Per router: how many instances are being built, and the outlets waiting for one of them. */
+  building: new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<BuildWait> }>(),
+  /** The level of each outlet that has been placed, by its anchor. */
+  outletLevels: new WeakMap<Node, number>(),
+}));
 
 /**
  * Create one route instance for `route`, inside a fresh scope, and bind the
@@ -3077,10 +3092,6 @@ async function instantiateScoped(
   return node;
 }
 
-// Per router: how many route instances are being built, and the outlets
-// waiting for one of them to be finished (see `outletDepth`).
-const building = new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<BuildWait> }>();
-
 /**
  * One outlet's wait for an unfinished instance (see `outletDepth`). It is
  * cancelled when the outlet is disposed and at the start of each pass, so an
@@ -3104,9 +3115,6 @@ function buildWait(retry: () => void): BuildWait {
   };
   return wait;
 }
-
-// The level of each outlet that has been placed, by its anchor.
-const outletLevels = new WeakMap<Node, number>();
 
 /**
  * The first matched record an outlet may render: the one below the route

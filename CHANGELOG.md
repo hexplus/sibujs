@@ -33,13 +33,15 @@ This project follows [Semantic Versioning](https://semver.org/).
   - `withSSR()` with an async callback keeps SSR mode on until it ends.
     `disableSSR()` inside it affects that callback only.
   - `FocusTrap` and `trapFocus` follow the browser's tab order: one stop per
-    radio group, positive `tabindex` first, nothing hidden or disabled.
+    radio group, positive `tabindex` first, nothing hidden or disabled. In a
+    `contenteditable` editor they stop at the editor and its form controls, not
+    at editable parts or links inside it without a `tabindex`.
   - `springSignal()` replaces a negative or `NaN` stiffness or damping with the
     default, and limits them to 4 and 2. With stiffness 0 it jumps to the target.
   - `sibuRouteSplitting()` starts from Vite's `root`, writes full paths in its
     imports, warns about a missing routes folder, and fails on one it cannot
     read.
-- The default CDN global grows by about 830 B gzip. An application grows by
+- The default CDN global grows by about 900 B gzip. An application grows by
   about 130 B gzip, or 330 B with `each()`.
 
 ### Fixed: router
@@ -56,6 +58,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   reaches the same page as a click.
 - An `Outlet()` or `KeepAliveRoute()` disposed while a route component is still
   loading is released at once, even if that component never finishes.
+- Nested outlets find their level when a page holds two copies of the router,
+  for example an app's and one bundled into a component library. `route()` of
+  either copy also reads the page's own route.
 - A `beforeEnter` guard that never answers no longer blocks the caller of
   `push()` forever.
 

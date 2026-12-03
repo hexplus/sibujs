@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { FocusTrap } from "../../src/browser/a11y";
 import { action, trapFocus } from "../../src/core/rendering/action";
 import { dispose } from "../../src/core/rendering/dispose";
+import { tabStops } from "../../src/utils/tabbable";
 
 let root: HTMLElement | null = null;
 afterEach(() => {
@@ -69,6 +70,38 @@ describe.each(["FocusTrap", "trapFocus"])("%s", (kind) => {
     wraps("a", true, "b");
   });
 
+  // What Chromium's Tab key does with each of these, inside an editor.
+  it.each([
+    ["an editable part", '<div contenteditable="true">x</div>'],
+    ["a plaintext-only part", '<div contenteditable="plaintext-only">x</div>'],
+    ["an editable part further down", "<p><span contenteditable>x</span></p>"],
+    ["an editable part below an unknown value", '<p contenteditable="banana"><b contenteditable>x</b></p>'],
+    ["a link", '<a href="#x">x</a>'],
+    ["an editable link", '<a href="#x" contenteditable>x</a>'],
+  ])("in an editor, skips %s", (_name, inside) => {
+    trap(`<button id="a">a</button><div id="ed" contenteditable="true" tabindex="0">${inside}</div>`);
+    wraps("ed", false, "a");
+    wraps("a", true, "ed");
+  });
+
+  it.each([
+    ["an editable part with tabindex 0", '<div id="x" contenteditable="true" tabindex="0">x</div>'],
+    ["a link with tabindex 0", '<a id="x" href="#x" tabindex="0">x</a>'],
+    ["a link that is not editable", '<a id="x" href="#x" contenteditable="false">x</a>'],
+    ["a link in a part that is not editable", '<p contenteditable="false"><a id="x" href="#x">x</a></p>'],
+    ["a button", '<button id="x">x</button>'],
+    ["an input", '<input id="x">'],
+  ])("in an editor, stops at %s", (_name, inside) => {
+    trap(`<button id="a">a</button><div id="ed" contenteditable="true" tabindex="0">${inside}</div>`);
+    wraps("x", false, "a");
+    wraps("a", true, "x");
+  });
+
+  it.each(["banana", "inherit"])("does not take contenteditable=%s for an editor", (value) => {
+    trap(`<button id="a">a</button><button id="b">b</button><div contenteditable="${value}">x</div>`);
+    wraps("b", false, "a");
+  });
+
   it("orders a positive tabindex first", () => {
     trap('<button id="a">a</button><button id="two" tabindex="2">b</button><button id="one" tabindex="1">c</button>');
     wraps("a", false, "one");
@@ -89,4 +122,11 @@ describe.each(["FocusTrap", "trapFocus"])("%s", (kind) => {
     id("a").focus();
     expect(tab()).toBe(false);
   });
+});
+
+it("stops at an editor, and at one inside a part of it that is not editable", () => {
+  root = document.createElement("div");
+  root.innerHTML = `<div id="one" contenteditable><p contenteditable="false"><b id="two" contenteditable="TRUE">x</b></p></div>`;
+  document.body.append(root);
+  expect(tabStops(root).map((el) => el.id)).toEqual(["one", "two"]);
 });

@@ -26,6 +26,16 @@ function isHidden(el: HTMLElement): boolean {
   return false;
 }
 
+/** Whether the text of the element can be edited, by its own `contenteditable` or an inherited one. */
+function isEditable(el: Element | null): boolean {
+  for (; el; el = el.parentElement) {
+    const own = el.getAttribute("contenteditable")?.toLowerCase();
+    if (own === "" || own === "true" || own === "plaintext-only") return true;
+    if (own === "false") return false;
+  }
+  return false;
+}
+
 /** Whether Tab stops at the element. */
 function isTabStop(el: HTMLElement): boolean {
   const index = ownTabIndex(el);
@@ -33,9 +43,11 @@ function isTabStop(el: HTMLElement): boolean {
   if (index !== null && index < 0) return false;
   if (el.matches(":disabled")) return false;
   if (index === null) {
-    const native = el.matches("a,area,button,input,select,textarea,summary");
-    const editable = el.getAttribute("contenteditable");
-    if (!native && (editable === null || editable.toLowerCase() === "false")) return false;
+    // In an editor, Tab stops at the editor itself, not at editable parts or
+    // links inside it. Form controls keep their stop.
+    const inEditor = isEditable(el.parentElement);
+    const native = el.matches("button,input,select,textarea,summary") || (el.matches("a,area") && !isEditable(el));
+    if (!native && (inEditor || !isEditable(el))) return false;
   }
   if (el.localName === "input") {
     const input = el as HTMLInputElement;

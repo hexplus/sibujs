@@ -531,6 +531,11 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // 13,810 B (+127 B), "signal, each, li, ul, mount" 15,259 B to 15,584 B
     // (+325 B).
     //
+    // Raw cap 101,928 B to 102,090 B and gzip cap 37,331 B to 37,398 B:
+    // `trapFocus` tells an editor from the editable parts and links inside it,
+    // which Tab skips. Measured: raw 101,724 B to 101,886 B, gzip 36,993 B to
+    // 37,060 B (+162 B raw, +67 B gzip). The bundled apps did not change.
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.
