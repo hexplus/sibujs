@@ -56,8 +56,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   when one does.
 - `RouterLink` writes the `base` in its `href`, so opening it in a new tab
   reaches the same page as a click.
-- An `Outlet()` or `KeepAliveRoute()` disposed while a route component is still
-  loading is released at once, even if that component never finishes.
+- An outlet disposed during the router's first navigation, or while a route
+  component is still loading, is released at once, even if that never finishes.
 - A page can hold two copies of the router, for example an app's and one bundled
   into a component library. Nested outlets find their level, `route()` of either
   copy reads the page's own route, `destroyRouter()` releases the outlets of

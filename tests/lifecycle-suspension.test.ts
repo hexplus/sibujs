@@ -256,7 +256,14 @@ describe("3. every route factory call passes the gate", () => {
     return {
       scope: {
         adopt: null,
-        gate: { held: () => held, until: () => until, cancellation: () => cancelled, close: () => {} },
+        gate: {
+          held: () => held,
+          until: () => until,
+          cancellation: () => cancelled,
+          close: () => {},
+          closed: () => false,
+          onClose: () => () => {},
+        },
         current: () => current,
       } as never,
       resume: () => {

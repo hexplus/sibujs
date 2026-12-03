@@ -3,7 +3,7 @@ import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rend
 import { dispose, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
-import { beginLoading, registerNodesRange, type Settle } from "../core/rendering/range";
+import { beginLoading, registerNodesRange } from "../core/rendering/range";
 import { appendChildren, resolveClassValue, type TagEventHandlers, type TagProps } from "../core/rendering/tagFactory";
 import type { NodeChildren, Component as PublicComponent } from "../core/rendering/types";
 import { effect } from "../core/signals/effect";
@@ -1208,7 +1208,7 @@ class ComponentLoader {
       return this.instantiateFactory(plan.component, route, routePath, scope);
     }
 
-    const factory = await this.resolveModuleFactory(plan, route, routePath);
+    const factory = await unlessClosed(this.resolveModuleFactory(plan, route, routePath), scope?.gate);
     return this.instantiateFactory(factory, route, routePath, scope);
   }
 
@@ -1813,10 +1813,7 @@ export class SibuRouter {
   private settleBootstrap(): void {
     if (this.destroyed || this.navigator.isNavigating) return;
     const current = untracked(() => this.currentRouteGetter());
-    if (!bootstrapRoutes.delete(current)) return;
-    const waiting = bootstrapWaiters.get(current);
-    bootstrapWaiters.delete(current);
-    if (waiting) for (const settle of waiting) settle();
+    if (bootstrapRoutes.has(current)) for (const wait of endBootstrap(current)) wait.retry();
   }
 
   // Public API
@@ -2445,7 +2442,9 @@ export class SibuRouter {
     this.withdrawServerHead = null;
     this.serverHeadRoute = null;
     this.scrollPositions.clear();
-    // Nothing is left to wait for.
+    // Nothing is left to wait for. The waiting outlets are let go, not settled:
+    // a router that replaces this one runs them again.
+    endBootstrap(untracked(() => this.currentRouteGetter()));
     this.resolveReady();
   }
 
@@ -2867,7 +2866,7 @@ const NOOP = (): void => {};
 const { bootstrapRoutes, bootstrapWaiters } = globalSingleton(Symbol.for("sibujs.router.bootstrap.v1"), () => ({
   bootstrapRoutes: new WeakSet<RouteContext>(),
   /** Outlet passes that rendered nothing for a placeholder route, until the router's navigations are over. */
-  bootstrapWaiters: new WeakMap<RouteContext, Set<() => void>>(),
+  bootstrapWaiters: new WeakMap<RouteContext, Set<OutletWait>>(),
 }));
 
 /**
@@ -2875,19 +2874,62 @@ const { bootstrapRoutes, bootstrapWaiters } = globalSingleton(Symbol.for("sibujs
  * outcome, settled now — unless `route` is the placeholder a router holds
  * until its navigation completes. That is no outcome yet: the pass settles
  * once the router has no navigation in flight and the placeholder is still in
- * place (a guard cancelled the initial navigation), and only if it is still
- * `current()` then. Never while a navigation is pending: a newer one decides.
+ * place (a guard cancelled the initial navigation). Never while a navigation is
+ * pending: a newer one decides.
+ *
+ * Nothing happens for a pass that is no longer `current`: the cleanups of the
+ * old page may have disposed the outlet or run it again.
  */
-function settleEmpty(route: RouteContext, loaded: Settle, current: () => boolean): void {
+function settleEmpty(route: RouteContext, wait: OutletWait, current: boolean): void {
+  if (!current) return;
   if (!bootstrapRoutes.has(route)) {
-    loaded.done();
+    wait.retry();
     return;
   }
   let waiting = bootstrapWaiters.get(route);
   if (waiting === undefined) bootstrapWaiters.set(route, (waiting = new Set()));
-  waiting.add(() => {
-    if (current()) loaded.done();
-  });
+  wait.join(waiting);
+}
+
+/** `route` is a placeholder no longer. Returns the outlets that waited for that, taken off its list. */
+function endBootstrap(route: RouteContext): OutletWait[] {
+  bootstrapRoutes.delete(route);
+  const waiting = [...(bootstrapWaiters.get(route) ?? [])];
+  bootstrapWaiters.delete(route);
+  for (const wait of waiting) wait.cancel();
+  return waiting;
+}
+
+/**
+ * One outlet's place on a list of outlets that wait for something. It is
+ * cancelled when the outlet is disposed and at the start of each pass, so what
+ * is waited for holds no outlet that has stopped waiting, even if it never
+ * happens.
+ */
+interface OutletWait {
+  /** What the outlet does once the wait is over. */
+  retry: () => void;
+  /** The list it is on while it waits. */
+  list: Set<OutletWait> | null;
+  join(list: Set<OutletWait>): void;
+  cancel(): void;
+}
+
+function outletWait(retry: () => void): OutletWait {
+  const wait: OutletWait = {
+    retry,
+    list: null,
+    join: (list) => {
+      wait.cancel();
+      wait.list = list;
+      list.add(wait);
+    },
+    cancel: () => {
+      wait.list?.delete(wait);
+      wait.list = null;
+    },
+  };
+  return wait;
 }
 
 // Errors that cancel a gated instantiation, so outlets can tell them from a
@@ -2936,6 +2978,46 @@ function pauseGate(frozen: HeldCheck): PauseGate {
       };
     },
   };
+}
+
+/** The promise callbacks of one `unlessClosed()`, or `null` once it is over. */
+interface Waiting<T> {
+  to: { resolve: (value: T) => void; reject: (error: unknown) => void } | null;
+}
+
+/**
+ * `work`, or the gate's cancellation as soon as the gate closes. A lazy module
+ * is shared and may never load, so it must not hold an outlet that is gone.
+ */
+function unlessClosed<T>(work: Promise<T>, gate: PauseGate | null | undefined): Promise<T> {
+  if (!gate) return work;
+  if (gate.closed()) return Promise.reject(gate.cancellation());
+  return new Promise<T>((resolve, reject) => {
+    const cell: Waiting<T> = { to: null };
+    const untrack = gate.onClose(() => {
+      cell.to = null;
+      reject(gate.cancellation());
+    });
+    cell.to = {
+      resolve: (value) => {
+        untrack();
+        resolve(value);
+      },
+      reject: (error) => {
+        untrack();
+        reject(error);
+      },
+    };
+    passOn(work, cell);
+  });
+}
+
+/** On its own, so that all `work` keeps is `cell`. */
+function passOn<T>(work: Promise<T>, cell: Waiting<T>): void {
+  work.then(
+    (value) => cell.to?.resolve(value),
+    (error) => cell.to?.reject(error),
+  );
 }
 
 /**
@@ -3033,7 +3115,7 @@ const { instanceScopes, building, outletLevels } = globalSingleton(Symbol.for("s
   /** Scope of every mounted route instance, by the instance's root node. */
   instanceScopes: new WeakMap<Node, RouteScope>(),
   /** Per router: how many instances are being built, and the outlets waiting for one of them. */
-  building: new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<BuildWait> }>(),
+  building: new WeakMap<SibuRouter, { count: number; adopting: number; waiting: Set<OutletWait> }>(),
   /** The level of each outlet that has been placed, by its anchor. */
   outletLevels: new WeakMap<Node, number>(),
 }));
@@ -3096,30 +3178,6 @@ async function instantiateScoped(
 }
 
 /**
- * One outlet's wait for an unfinished instance (see `outletDepth`). It is
- * cancelled when the outlet is disposed and at the start of each pass, so an
- * instance that never finishes holds no outlet that has stopped waiting.
- */
-interface BuildWait {
-  retry: () => void;
-  /** The list it is on while it waits. */
-  list: Set<BuildWait> | null;
-  cancel(): void;
-}
-
-function buildWait(retry: () => void): BuildWait {
-  const wait: BuildWait = {
-    retry,
-    list: null,
-    cancel: () => {
-      wait.list?.delete(wait);
-      wait.list = null;
-    },
-  };
-  return wait;
-}
-
-/**
  * The first matched record an outlet may render: the one below the route
  * instance the outlet is in, or `top` when it is in none.
  *
@@ -3135,7 +3193,7 @@ function outletDepth(
   scope: RouteScope | null,
   anchor: Node,
   top: number,
-  wait: BuildWait,
+  wait: OutletWait,
 ): number | null {
   let level = outletLevels.get(anchor);
   if (level !== undefined) return level;
@@ -3143,8 +3201,7 @@ function outletDepth(
   if (scope === null) {
     const builds = building.get(router);
     if (builds && (anchor.isConnected ? builds.adopting : builds.count) > 0) {
-      wait.list = builds.waiting;
-      builds.waiting.add(wait);
+      wait.join(builds.waiting);
       return null;
     }
   }
@@ -3461,6 +3518,8 @@ export function Route(): Node {
   // returns (superseded, detached and waiting to be attached, cancelled) — or
   // until teardown. Later navigations never make it pending again.
   const loaded = beginLoading(anchor);
+  // Settles a pass that has nothing to show (see `settleEmpty`).
+  const empty = outletWait(() => loaded.done());
 
   /**
    * The parent this `seq` may still commit into, or `null` if it has lost
@@ -3639,6 +3698,7 @@ export function Route(): Node {
     // Tracked, so an outlet built before `createRouter()` renders once it runs.
     routerRevision();
     if (routeTorn || !_routerRef.current) return;
+    empty.cancel();
 
     // Claim the latest navigation slot. Any update still in flight for an
     // earlier slot becomes stale and must not mutate the DOM when it resolves.
@@ -3655,7 +3715,7 @@ export function Route(): Node {
         currentKey = null;
         cleanupNodes();
         // A terminal empty outcome: nothing will render.
-        settleEmpty(route, loaded, () => !routeTorn && seq === navSeq);
+        settleEmpty(route, empty, !routeTorn && seq === navSeq);
         return;
       }
 
@@ -3803,7 +3863,7 @@ export function Route(): Node {
           hideLoading();
           fail(seq, error, routeDef);
         }
-      } else settleEmpty(route, loaded, () => !routeTorn && seq === navSeq);
+      } else settleEmpty(route, empty, !routeTorn && seq === navSeq);
     } catch (error) {
       if (seq !== navSeq) return;
       if (routeTorn) return;
@@ -3886,6 +3946,7 @@ export function Route(): Node {
     loaded.cancel();
     routeTeardown();
     attachWait.cancel();
+    empty.cancel();
     unshownFailure = null;
     cleanupNodes();
     currentTopRoute = null;
@@ -4084,12 +4145,15 @@ export function KeepAliveRoute(options?: {
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
-  const built = buildWait(bindOwnerScope(() => whenActive(gate, update)));
+  const built = outletWait(bindOwnerScope(() => whenActive(gate, update)));
+  // Settles a pass that has nothing to show (see `settleEmpty`).
+  const empty = outletWait(() => loaded.done());
 
   const update = async () => {
     routerRevision();
     if (kaTorn || !_routerRef.current) return;
     built.cancel();
+    empty.cancel();
 
     // Claim the latest update slot. Any update still in flight for an earlier
     // slot is now superseded and must not cache, mount, or move anything.
@@ -4101,7 +4165,7 @@ export function KeepAliveRoute(options?: {
     /** Nothing to show here: an outcome of its own, and the old page goes. */
     const showNothing = () => {
       hideCurrent();
-      settleEmpty(route, loaded, () => !kaTorn && seq === updateSeq);
+      settleEmpty(route, empty, !kaTorn && seq === updateSeq);
     };
     if (!match) {
       showNothing();
@@ -4393,6 +4457,7 @@ export function KeepAliveRoute(options?: {
     kaTeardown();
     attachWait.cancel();
     built.cancel();
+    empty.cancel();
     for (const node of cache.values()) {
       disposeCached(node);
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -5096,7 +5161,9 @@ export function Outlet(): Node {
   // Pending until the current pass commits (see `Route`).
   const loaded = beginLoading(anchor);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
-  const built = buildWait(bindOwnerScope(() => whenActive(gate, update)));
+  const built = outletWait(bindOwnerScope(() => whenActive(gate, update)));
+  // Settles a pass that has nothing to show (see `settleEmpty`).
+  const empty = outletWait(() => loaded.done());
 
   const clearCurrent = () => {
     if (currentNode) {
@@ -5135,6 +5202,7 @@ export function Outlet(): Node {
     routerRevision();
     if (outletTorn || !_routerRef.current) return;
     built.cancel();
+    empty.cancel();
     const seq = ++navSeq;
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
@@ -5148,7 +5216,7 @@ export function Outlet(): Node {
     if (depth === null) return;
     if (route.matched.length <= depth) {
       clearCurrent();
-      settleEmpty(route, loaded, () => !outletTorn && seq === navSeq);
+      settleEmpty(route, empty, !outletTorn && seq === navSeq);
       return;
     }
 
@@ -5297,6 +5365,7 @@ export function Outlet(): Node {
     outletTeardown();
     attachWait.cancel();
     built.cancel();
+    empty.cancel();
     if (currentNode) {
       disposeOwned(currentNode);
       if (currentNode.parentNode) currentNode.parentNode.removeChild(currentNode);
