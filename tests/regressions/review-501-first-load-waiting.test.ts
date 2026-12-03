@@ -167,4 +167,52 @@ describe.each(OUTLETS)("%s during the first navigation", (kind, outlet) => {
     expect(gone.textContent).toBe("");
     expect(error).not.toHaveBeenCalled();
   });
+
+  describe.each([
+    ["while the module starts loading", (remove: () => void) => remove()],
+    ["right after the module starts loading", (remove: () => void) => queueMicrotask(remove)],
+  ])("removed %s", (_when, removeBy) => {
+    it.each([
+      [
+        "throws",
+        () => {
+          throw new Error("module failed");
+        },
+      ],
+      ["rejects", () => Promise.reject(new Error("module failed"))],
+      ["rejects later", () => settle().then(() => Promise.reject(new Error("module failed")))],
+    ])("leaves no failure unhandled when the module %s", async (_how, fail) => {
+      const unhandled: unknown[] = [];
+      const listeners = process.listeners("unhandledRejection");
+      process.removeAllListeners("unhandledRejection");
+      process.on("unhandledRejection", (reason) => unhandled.push(reason));
+      try {
+        let gone!: HTMLElement;
+        const loader = vi.fn(() => {
+          removeBy(() => dispose(gone));
+          return fail();
+        });
+        const component = routing.lazy(loader as unknown as Parameters<typeof routing.lazy>[0]);
+        const path = "/page";
+        const record = { path, component: () => span("page"), children: [{ path: "child", component }] };
+        const router = routing.createRouter([(kind === "Outlet" ? record : { path, component }) as routing.RouteDef], {
+          mode: "memory",
+          url: kind === "Outlet" ? "/page/child" : path,
+        });
+        await router.whenNavigated();
+        const error = vi.spyOn(console, "error").mockImplementation(() => {});
+        gone = div([outlet()]);
+        document.body.append(gone);
+        await settle();
+        await settle();
+        await settle();
+        expect(loader).toHaveBeenCalledTimes(1);
+        expect(unhandled).toEqual([]);
+        expect(error).not.toHaveBeenCalled();
+      } finally {
+        process.removeAllListeners("unhandledRejection");
+        for (const listener of listeners) process.on("unhandledRejection", listener);
+      }
+    });
+  });
 });

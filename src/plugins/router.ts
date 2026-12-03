@@ -2991,7 +2991,12 @@ interface Waiting<T> {
  */
 function unlessClosed<T>(work: Promise<T>, gate: PauseGate | null | undefined): Promise<T> {
   if (!gate) return work;
-  if (gate.closed()) return Promise.reject(gate.cancellation());
+  if (gate.closed()) {
+    // Starting the work may be what closed the gate. If it fails, nobody is left
+    // to tell, but the failure must not be reported as unhandled.
+    work.catch(NOOP);
+    return Promise.reject(gate.cancellation());
+  }
   return new Promise<T>((resolve, reject) => {
     const cell: Waiting<T> = { to: null };
     const untrack = gate.onClose(() => {

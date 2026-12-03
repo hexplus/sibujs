@@ -60,6 +60,11 @@ async function show(
   const router = one.createRouter([record(0)], { mode: "memory", url });
   document.body.append(div([top()]));
   await router.whenNavigated();
+  // Async layouts wait one after the other, so the whole page may take a while. If
+  // it never shows, the caller's assertion says what did.
+  const complete = () => expect(document.body.textContent).toContain(LETTERS[depth - 1]);
+  await vi.waitFor(complete, { timeout: 2000, interval: 5 }).catch(() => {});
+  // Long enough for an outlet that would go on building.
   await settle();
   await settle();
   return { text: document.body.textContent, built: built.join("") };
