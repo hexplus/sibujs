@@ -536,14 +536,14 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // which Tab skips. Measured: raw 101,724 B to 101,886 B, gzip 36,993 B to
     // 37,060 B (+162 B raw, +67 B gzip). The bundled apps did not change.
     //
-    // Raw cap 102,090 B to 102,347 B and gzip cap 37,398 B to 37,485 B for the
+    // Raw cap 102,090 B to 102,239 B and gzip cap 37,398 B to 37,445 B for the
     // 5.0.2 performance fixes: writes in `batch()` fill a held queue directly
     // instead of moving entries out of the pending one (two to three times as
     // fast), and a derived's state comes from a constructor (creating one is 1.6
-    // times as fast). Measured: raw 101,886 B to 102,143 B, gzip 37,060 B to
-    // 37,147 B (+257 B raw, +87 B gzip). The bundled apps: "signal, div, mount"
-    // 13,810 B to 13,899 B (+89 B), "signal, each, li, ul, mount" 15,584 B to
-    // 15,673 B (+89 B). "signal only" grew within its limit.
+    // times as fast). Measured: raw 101,886 B to 102,035 B, gzip 37,060 B to
+    // 37,107 B (+149 B raw, +47 B gzip). The bundled apps: "signal, div, mount"
+    // 13,810 B to 13,847 B (+37 B), "signal, each, li, ul, mount" 15,584 B to
+    // 15,632 B (+48 B). "signal only" grew within its limit (+25 B).
     //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the

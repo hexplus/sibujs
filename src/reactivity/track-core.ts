@@ -87,6 +87,9 @@ type SignalWithList = ReactiveSignal & {
   // "have I already recorded this signal for the current sub?" detection
   // without walking the subscriber's dep list.
   __activeNode?: SubNode | null;
+  // The graph epoch at its last walk inside a batch (see
+  // `queueBatchedNotification`).
+  _b?: number;
   // Monotonic version, bumped ONLY when the source's value actually changed.
   // `signal()` bumps it on a non-equal write; `derived()` bumps it only when a
   // recompute produced a value its comparator considers different. Absent on
@@ -1026,9 +1029,9 @@ function hasFrozenOwner(sub: SubWithList): boolean {
 
 // ---------- Epoch counter for retrack-based pruning -----------------------
 
-// Besides stamping runs, the counter moves whenever an edge is added or a run
-// ends, so "unchanged since" means no subscriber has re-run or subscribed (see
-// `queueBatchedNotification`).
+// Besides stamping runs, the counter moves whenever an edge is added, a run ends
+// or a batch ends, so "unchanged since" means the same batch and no subscriber
+// re-run or subscribed (see `queueBatchedNotification`).
 let subscriberEpochCounter = 0;
 
 // ---------- retrack -------------------------------------------------------
@@ -1790,16 +1793,6 @@ export function queueSignalNotification(signal: ReactiveSignal): void {
 // ---------------------------------------------------------------------------
 let heldQueue: Subscriber[] = [];
 let heldSet = new Set<Subscriber>();
-// The graph epoch at each signal's last walk. Writing the same signal again
-// while nothing has re-run or subscribed reaches exactly the same subscribers,
-// so the walk is skipped: N writes of one signal stay one walk. The map has
-// only signals with several subscribers: walking fewer costs no more than the
-// lookup (what is behind them is already marked, so the walk stops there). For
-// those, remembering the last one is enough.
-const walkedAt = new Map<ReactiveSignal, number>();
-const FEW_SUBSCRIBERS = 4;
-let lastWalked: ReactiveSignal | null = null;
-let lastWalkedAt = 0;
 
 /** Exchange the held subscribers with the pending ones. */
 function swapHeld(): void {
@@ -1811,17 +1804,18 @@ function swapHeld(): void {
   heldSet = set;
 }
 
-/** Invalidate what `signal` reaches, and hold its effects for {@link drainBatchedNotifications}. */
+/**
+ * Invalidate what `signal` reaches, and hold its effects for {@link drainBatchedNotifications}.
+ *
+ * Writing the same signal again while nothing has re-run or subscribed reaches
+ * exactly the same subscribers, so the walk is skipped: N writes of one signal
+ * stay one walk, in whatever order the signals of a batch are written. This
+ * holds for one subscriber too: a computed can have any number behind it.
+ */
 export function queueBatchedNotification(signal: ReactiveSignal): void {
-  const epoch = subscriberEpochCounter;
   const sig = signal as SignalWithList;
-  if (sig === lastWalked && epoch === lastWalkedAt) return;
-  if ((sig.__sc ?? 0) > FEW_SUBSCRIBERS) {
-    if (walkedAt.get(sig) === epoch) return;
-    walkedAt.set(sig, epoch);
-  }
-  lastWalked = sig;
-  lastWalkedAt = epoch;
+  if (sig._b === subscriberEpochCounter) return;
+  sig._b = subscriberEpochCounter;
   swapHeld();
   try {
     queueSignalNotification(sig);
@@ -1832,8 +1826,8 @@ export function queueBatchedNotification(signal: ReactiveSignal): void {
 
 /** The outermost batch ended: queue the held effects and drain. */
 export function drainBatchedNotifications(): void {
-  lastWalked = null;
-  walkedAt.clear();
+  // No walk of this batch counts for a later one.
+  subscriberEpochCounter++;
   const queue = heldQueue;
   const set = heldSet;
   // Nothing pending, as usual: the held pair becomes the pending one.
