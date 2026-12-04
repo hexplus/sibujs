@@ -35,12 +35,16 @@ export function lazyEffect(element: HTMLElement, effectFn: () => void, options?:
   const observer = new IntersectionObserver(
     (entries) => {
       if (disposed) return;
-      const entry = entries[0];
+      // Entries queue up in order; only the last one tells where it is now.
+      const entry = entries[entries.length - 1];
       if (!entry) return;
 
       if (entry.isIntersecting && !dispose) {
-        // Element became visible — activate the effect
-        dispose = effect(effectFn);
+        // Element became visible, so activate the effect. Its first run happens
+        // in here and may call the cleanup, which has nothing to stop yet.
+        const stop = effect(effectFn);
+        if (disposed) stop();
+        else dispose = stop;
       } else if (!entry.isIntersecting && dispose) {
         // Element left viewport — deactivate the effect
         dispose();

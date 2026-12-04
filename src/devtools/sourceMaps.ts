@@ -8,6 +8,8 @@
  * of whether source maps are available in the browser.
  */
 
+import { withDisposerRollback } from "../core/rendering/dispose";
+
 // ---------------------------------------------------------------------------
 // SibuError
 // ---------------------------------------------------------------------------
@@ -192,7 +194,9 @@ export function withErrorTracking(
 
   return (): HTMLElement => {
     try {
-      return component();
+      // A transaction: a component that throws gives back what it registered.
+      // The placeholder replaces it, so nothing could dispose it later.
+      return withDisposerRollback(component);
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       rep.report(error, { component: name });

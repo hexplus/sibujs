@@ -130,16 +130,19 @@ export function worker<TInput = unknown, TOutput = unknown>(
 
     worker.addEventListener("error", (e: ErrorEvent) => {
       revokeBlobUrl();
-      // The worker is terminated below: nothing outstanding will be answered.
-      pending = 0;
-      setError(new Error(e.message || "Worker error"));
-      setLoading(false);
       // Mirror workerFn behavior: terminate on uncaught error so subsequent
       // post() calls fail fast rather than silently target a broken worker.
+      // Before publishing, so that a reader's post() is one of them.
       if (worker) {
         worker.terminate();
         worker = null;
       }
+      // Nothing outstanding will be answered.
+      pending = 0;
+      batch(() => {
+        setError(new Error(e.message || "Worker error"));
+        setLoading(false);
+      });
     });
   } catch (err) {
     revokeBlobUrl();
@@ -249,12 +252,14 @@ export function workerFn<TArgs extends unknown[], TResult>(
       // future run() calls fail fast rather than silently mis-routing.
       revokeBlobUrl();
       const err = new Error(e.message || "Worker error");
-      while (queue.length > 0) queue.shift()!.reject(err);
-      setLoading(false);
+      // Before publishing: a run() a reader starts must fail now too. Posted to
+      // the worker about to be terminated, it never settled.
       if (worker) {
         worker.terminate();
         worker = null;
       }
+      while (queue.length > 0) queue.shift()!.reject(err);
+      setLoading(false);
     });
   } catch {
     revokeBlobUrl();

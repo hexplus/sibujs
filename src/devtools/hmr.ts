@@ -11,7 +11,7 @@
  * `import.meta.hot` API (Webpack, Vite, Parcel, etc.).
  */
 
-import { dispose as disposeNode } from "../core/rendering/dispose";
+import { dispose as disposeNode, withDisposerRollback } from "../core/rendering/dispose";
 import { signal } from "../core/signals/signal";
 
 // ---------------------------------------------------------------------------
@@ -176,7 +176,9 @@ export function registerHMR(
     }
     reg.disposeCallbacks.length = 0;
 
-    const newElement = newComponent();
+    // A transaction: a new version that throws gives back what it registered,
+    // and the old one stays in the page.
+    const newElement = withDisposerRollback(newComponent);
     const oldElement = reg.currentElement;
 
     if (oldElement?.parentNode) {
@@ -307,7 +309,8 @@ export function createHMRBoundary(id: string): {
             const oldEl = currentElement;
             const parent = oldEl.parentNode;
             if (parent) {
-              const newElement = currentComponent();
+              // A transaction, as in `update`.
+              const newElement = withDisposerRollback(currentComponent);
               parent.replaceChild(newElement, oldEl);
               // Tear down reactive bindings inside the previous version so
               // each hot reload doesn't accumulate effects/listeners.

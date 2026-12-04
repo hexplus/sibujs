@@ -58,6 +58,8 @@ export function createISR<T>(options: ISROptions<T>): {
   // `revalidateAfter` elapses, then it is marked stale and revalidated.
   const armDeadline = (): void => {
     clearDeadline();
+    // A reader of what was just published may have disposed this.
+    if (disposed) return;
     deadline = setTimeout(() => {
       deadline = undefined;
       if (disposed) return;

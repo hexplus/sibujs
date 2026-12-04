@@ -133,9 +133,16 @@ export function asyncDerived<T>(
     tick(); // track so `refresh()` re-runs
     if (disposed) return;
 
-    // Supersede the previous run before starting a new one.
-    abortInFlight();
+    // Supersede the previous run before starting a new one. First by number, so
+    // an abort listener that starts a newer run (or disposes) is seen below.
     const currentRun = ++runId;
+    // `stale` covers both races at once: a newer run having started, and the
+    // whole derivation having been disposed. A promise that settles after
+    // either must not write state: that is what makes disposal final.
+    const stale = (): boolean => disposed || currentRun !== runId;
+
+    abortInFlight();
+    if (stale()) return;
     const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
     controller = ac;
 
@@ -143,11 +150,6 @@ export function asyncDerived<T>(
       setLoading(true);
       setError(null);
     });
-
-    // `stale` covers both races at once: a newer run having started, and the
-    // whole derivation having been disposed. A promise that settles after
-    // either must not write state — that is what makes disposal final.
-    const stale = (): boolean => disposed || currentRun !== runId;
 
     let promise: Promise<T>;
     try {
@@ -200,7 +202,14 @@ export function asyncDerived<T>(
     error,
     refresh: () => {
       if (disposed) return;
-      setTick((n) => n + 1);
+      // Announced here, before the effect runs: readers of `loading` and `error`
+      // run at once, and one that disposes this must come before the factory.
+      // What the effect publishes reaches them only once its run is over.
+      batch(() => {
+        setLoading(true);
+        setError(null);
+      });
+      if (!disposed) setTick((n) => n + 1);
     },
     dispose: () => {
       if (disposed) return;

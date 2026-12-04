@@ -10,7 +10,63 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Upgrade notes
 
-- No API or behavior changes.
+- No API removals. Some fixes change observable behavior:
+  - The object `store()` returns lists its keys: `Object.keys`, `in`, spread and
+    `JSON.stringify` see the state, and the values they read are tracked.
+    Deleting or redefining a key, or freezing the object, throws, as assigning
+    a key already did.
+  - `deepSignal()` tells a hole in an array from `undefined`, and from any
+    other value.
+  - `optimistic()`: a failed update goes back to the last confirmed value, or
+    to an older update that is still running. `value` and `pending` change
+    together.
+  - `createWebpackConfig()`: `output.path` is absolute. A relative `outputPath`
+    starts at the working directory.
+  - `bundlerMetadata` is deprecated; use `generateImportMap()` from
+    `sibujs/build`. Its `name` is `"sibujs"`, and its import map has the
+    package's entry points.
+  - `createTestHarness()`: `teardown()` disposes what was rendered, and
+    `setup()` tears down a container that is still there.
+  - `infiniteQuery()`: a signal the fetcher reads no longer restarts the query
+    when it changes. Put it in the key.
+  - `mutation()`, `optimistic()`, `optimisticList()` and `timeline()`: calling
+    one of their functions inside an effect does not subscribe that effect.
+
+### Fixed
+
+- `deepEqual()` and `deepSignal()` skipped the holes of a sparse array, so
+  arrays with different contents compared equal and updates were lost.
+- `optimistic()`: when two overlapping updates both failed, the first one's
+  unsaved value stayed on screen.
+- `withBoundary()`, `withErrorTracking()`, `defineRemoteComponent()` and
+  `lazyChunk()` left the bindings of a component that threw running. So did the
+  router's outlets and its `Suspense`, a hot update, and the testing helpers.
+- `lazyChunk()` failed to show its error message when a component threw
+  `null` or `undefined`, and `defineRemoteComponent()` inserted a component
+  into a container its own build had disposed.
+- `store()` looked empty to spread, `Object.keys` and `JSON.stringify`.
+- Disposing a helper from something that reads it no longer lets it go on and
+  take a listener, timer, lock or request: `permissions()`, `battery()`,
+  `idle()`, `scroll()`, `clipboard()`, `wakeLock()`, `draggable()`,
+  `dropZone()`, `resize()`, `title()`, `Head()`, `throttle()`, `createISR()`,
+  `asyncDerived().refresh()`, `resource()`, `query()` and `infiniteQuery()`.
+- `resource()`, `query()`, `infiniteQuery()` and `mutation()`: a request that a
+  reader or an abort listener replaces while it starts is no longer sent. One
+  that an abort listener starts keeps its state: `mutation().reset()` and a key
+  change of a disabled `infiniteQuery()` cleared it.
+- `lazyEffect()` and the MobX adapter could not stop an effect whose first run
+  asked for it.
+- `lazyEffect()`, `intersection()` and `infiniteScroll()` used the first of
+  several queued observer entries instead of the last, so they could act on
+  where the element had been.
+- `throttle()` lost a change made by a reader of the trailing value.
+- `persisted()` did not store a value written in response to another tab.
+- `workerFn()`: a `run()` started while a worker error was published never
+  settled. It is refused.
+- `wasm()`: a `reload()` made while a load was starting loaded the module twice.
+- `createTestHarness().teardown()` left bindings running.
+- `waitForSignal()` left a timer that threw later when its predicate threw.
+- `createWebpackConfig()` produced a configuration that webpack refuses.
 
 ### Performance
 

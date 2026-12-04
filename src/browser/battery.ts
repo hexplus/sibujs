@@ -46,15 +46,16 @@ export function battery(): {
       .then((bm: BatteryManager) => {
         if (disposed) return;
 
-        battery = bm;
-
         batch(() => {
           setLevel(bm.level);
           setCharging(bm.charging);
           setChargingTime(bm.chargingTime);
           setDischargingTime(bm.dischargingTime);
         });
+        // A reader ran just now and may have disposed this.
+        if (disposed) return;
 
+        battery = bm;
         onLevelChange = () => setLevel(bm.level);
         onChargingChange = () => setCharging(bm.charging);
         onChargingTimeChange = () => setChargingTime(bm.chargingTime);

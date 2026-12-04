@@ -161,10 +161,13 @@ function applyMetaEntry(
     current = next;
   };
 
+  let stopped = false;
   const stopEffect = effect(() => {
     // Resolving every attribute here is also what subscribes this single effect
     // to all of them, so any change re-runs the whole validation.
     const plan = planMetaEntry(metaProps, CLIENT_RESOLVER);
+    // A getter itself may have disposed this.
+    if (stopped) return;
     if (plan.kind === "drop") {
       // Withdraw rather than merely skipping the write: an element already in
       // the head would otherwise stay live with its previous — now unapproved —
@@ -176,6 +179,7 @@ function applyMetaEntry(
   });
 
   return () => {
+    stopped = true;
     stopEffect();
     retract();
   };
@@ -327,12 +331,16 @@ export function Head(props: HeadProps): Comment {
       if (typeof props.title === "function") {
         const getter = props.title as () => string;
         let lease: ResourceLease<string> | null = null;
+        let stopped = false;
         const stopEffect = effect(() => {
           const next = getter();
+          // The getter itself may have disposed this.
+          if (stopped) return;
           if (lease) lease.set(next);
           else lease = acquireTitle(next);
         });
         effectCleanups.push(() => {
+          stopped = true;
           stopEffect();
           lease?.release();
           lease = null;

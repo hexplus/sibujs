@@ -22,8 +22,11 @@ export function title(value: string | (() => string)): () => void {
 
   if (typeof value === "function") {
     let lease: ResourceLease<string> | null = null;
+    let disposed = false;
     const cleanup = effect(() => {
       const next = value();
+      // The getter itself may have disposed this.
+      if (disposed) return;
       // The lease is acquired on the FIRST run so it is created with a real
       // value — acquiring with a placeholder would flash it into the document.
       if (lease) lease.set(next);
@@ -31,6 +34,7 @@ export function title(value: string | (() => string)): () => void {
     });
 
     return () => {
+      disposed = true;
       cleanup();
       lease?.release();
       lease = null;

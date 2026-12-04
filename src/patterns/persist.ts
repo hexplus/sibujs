@@ -121,14 +121,17 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
 
   const [value, setValue] = signal<T>(restored);
 
-  // Guard reentry when a storage event causes us to setValue(), which would
-  // otherwise bounce back through the persisting effect below.
-  let applyingFromStorage = false;
+  // The value a storage event is applying, so it does not bounce back through
+  // the persisting effect below. Only in its first run after that: what a reader
+  // writes in response is persisted like any other write.
+  let fromStorage: { value: T } | null = null;
 
   // Persist on every change
   const stopPersistEffect = effect(() => {
     const current = value();
-    if (applyingFromStorage) return;
+    const applied = fromStorage;
+    fromStorage = null;
+    if (applied !== null && Object.is(applied.value, current)) return;
     try {
       let serialized = serialize(current);
       if (encrypt) serialized = encrypt(serialized);
@@ -137,6 +140,15 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
       // Storage full or unavailable
     }
   });
+
+  function applyFromStorage(next: T): void {
+    fromStorage = { value: next };
+    try {
+      setValue(() => next);
+    } finally {
+      fromStorage = null;
+    }
+  }
 
   // Cross-tab synchronization via the `storage` event.
   // Only localStorage fires this event in other tabs. The listener is
@@ -148,12 +160,7 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
     storageListener = (e: StorageEvent) => {
       if (e.storageArea !== storage || e.key !== key) return;
       if (e.newValue === null) {
-        applyingFromStorage = true;
-        try {
-          setValue(() => initial);
-        } finally {
-          applyingFromStorage = false;
-        }
+        applyFromStorage(initial);
         return;
       }
       try {
@@ -161,12 +168,7 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
         if (decrypt) raw = decrypt(raw);
         const parsed = deserialize(raw);
         if (options.validate && !options.validate(parsed)) return;
-        applyingFromStorage = true;
-        try {
-          setValue(() => parsed as T);
-        } finally {
-          applyingFromStorage = false;
-        }
+        applyFromStorage(parsed as T);
       } catch {
         // Ignore malformed updates from other tabs
       }

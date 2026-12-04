@@ -2,6 +2,7 @@ import { derived } from "../core/signals/derived";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
+import { untracked } from "../reactivity/track";
 import { isAbortError } from "./abort";
 import { runCallback } from "./callbacks";
 import type { RetryOptions } from "./retry";
@@ -118,13 +119,21 @@ export function infiniteQuery<TData, TPageParam = number>(
   // can dedup instead of aborting a running fetch and silently dropping a page.
   let inFlight: Promise<void> | null = null;
 
+  /** The request a replaced one gave way to. A disposed query has none. */
+  const running = (): Promise<void> => (disposed ? null : inFlight) ?? Promise.resolve();
+
   function fetchPage(pageParam: TPageParam, direction: "next" | "prev" | "initial"): Promise<void> {
     if (disposed) return Promise.resolve();
 
-    abortController?.abort();
+    // Take over first, then abort the previous request: its abort listeners run
+    // at once, and may dispose this or start a newer request.
+    const previous = abortController;
     abortController = new AbortController();
     const signal = abortController.signal;
     const myRun = ++runId;
+    const stale = (): boolean => disposed || myRun !== runId;
+    previous?.abort();
+    if (stale()) return running();
 
     batch(() => {
       setIsFetching(true);
@@ -132,12 +141,19 @@ export function infiniteQuery<TData, TPageParam = number>(
       if (direction === "prev") setIsFetchingPrev(true);
       setError(undefined);
     });
+    // So may the readers of what was just published. A newer request is the one
+    // in flight, and must stay so.
+    if (stale()) return running();
 
     const promise = (async () => {
       try {
-        const page = await withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal);
+        // Untracked: a signal the fetcher reads before its first `await` is not
+        // part of the key. Tracked, its change dropped every page and started over.
+        const page = await untracked(() =>
+          withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal),
+        );
 
-        if (disposed || myRun !== runId) return;
+        if (stale()) return;
 
         const currentPages = pages();
         let newPages: TData[] = direction === "prev" ? [page, ...currentPages] : [...currentPages, page];
@@ -170,7 +186,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         runCallback("infiniteQuery onSuccess", () => onSuccess?.(newPages));
       } catch (err) {
         // A stale run owns nothing — a newer run's flags are not its to touch.
-        if (disposed || myRun !== runId) return;
+        if (stale()) return;
 
         if (isAbortError(err)) {
           // The CURRENT run was aborted. An abort is not an application error,
@@ -230,8 +246,10 @@ export function infiniteQuery<TData, TPageParam = number>(
       // fetch still running for that key is abandoned (aborted, and its run
       // invalidated in case the fetcher ignores the signal), so it cannot
       // append its page or keep the fetching flags raised.
+      // Aborted last: an abort listener may start a new fetch, whose state must
+      // not be cleared.
+      const previous = abortController;
       runId++;
-      abortController?.abort();
       abortController = null;
       inFlight = null;
       batch(() => {
@@ -243,6 +261,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         setIsFetchingNext(false);
         setIsFetchingPrev(false);
       });
+      previous?.abort();
     }
   });
 

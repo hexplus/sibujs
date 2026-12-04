@@ -152,6 +152,9 @@ export function wasm<T extends object = Record<string, unknown>>(
     setLoading(true);
     setError(null);
     setInstance(null);
+    // A reader that called reload() started a newer run, and this one would
+    // only load the same module again.
+    if (myRun !== runId) return;
 
     try {
       // Forward the WHOLE config — including `allowedOrigins` /

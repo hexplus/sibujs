@@ -98,8 +98,17 @@ export function deepEqual(a: unknown, b: unknown, seen?: Map<object, Set<object>
   // Array
   if (Array.isArray(a)) {
     if (!Array.isArray(b)) return false;
-    if (a.length !== (b as unknown[]).length) return false;
-    return a.every((val, i) => deepEqual(val, (b as unknown[])[i], seen));
+    const other = b as unknown[];
+    if (a.length !== other.length) return false;
+    // By index: `every` skips holes, so a sparse array matched any array that
+    // agreed with the entries it has. A hole is not an explicit `undefined`
+    // (`in`, `forEach` and `Object.keys` tell them apart), so it matches only
+    // another hole.
+    for (let i = 0; i < a.length; i++) {
+      if (Object.hasOwn(a, i) !== Object.hasOwn(other, i)) return false;
+      if (!deepEqual(a[i], other[i], seen)) return false;
+    }
+    return true;
   }
 
   // Boxed primitives: their value lives in an internal slot, not in keys.

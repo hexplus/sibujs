@@ -42,8 +42,13 @@ export function clipboard(): {
     // A superseded write resolves normally for its caller but publishes nothing.
     if (disposed || mine !== generation) return;
 
+    // Each write runs its readers at once, and one of them may dispose this or
+    // start a newer copy().
     setText(value);
+    if (mine !== generation) return;
     setCopied(true);
+    // Not for a newer copy(): it may fail, and `copied` still has to go back.
+    if (disposed) return;
 
     if (copiedTimer !== null) clearTimeout(copiedTimer);
     copiedTimer = setTimeout(() => {

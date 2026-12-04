@@ -172,6 +172,7 @@ export function waitForSignal<T>(
   return new Promise<T>((resolve, reject) => {
     let resolved = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let teardown: (() => void) | undefined;
 
     const finish = (fn: () => void) => {
       if (resolved) return;
@@ -184,22 +185,27 @@ export function waitForSignal<T>(
 
     timer = setTimeout(() => {
       finish(() => {
-        teardown();
+        teardown?.();
         reject(new Error(`waitForSignal: predicate did not match within ${timeoutMs}ms`));
       });
     }, timeoutMs);
 
-    const teardown = effect(() => {
-      if (resolved) return;
-      const value = getter();
-      if (predicate(value)) {
-        finish(() => {
-          // Defer teardown so the current effect pass completes cleanly
-          queueMicrotask(() => teardown());
-          resolve(value);
-        });
-      }
-    });
+    try {
+      teardown = effect(() => {
+        if (resolved) return;
+        const value = getter();
+        if (predicate(value)) {
+          finish(() => {
+            // Defer teardown so the current effect pass completes cleanly
+            queueMicrotask(() => teardown?.());
+            resolve(value);
+          });
+        }
+      });
+    } catch (error) {
+      // The getter or the predicate threw on the first run.
+      finish(() => reject(error));
+    }
   });
 }
 

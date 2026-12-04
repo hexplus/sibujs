@@ -62,6 +62,8 @@ export function mobXAdapter(options: MobXAdapterOptions): SibuPlugin {
   return createPlugin("sibu-mobx", (ctx) => {
     const { autorun } = options;
     const disposers: MobXReactionDisposer[] = [];
+    // Counts destroy() calls: a first run that calls it has nothing to stop yet.
+    let destroyed = 0;
 
     // Wrap a raw disposer so it is idempotent and self-removing. Every bridge
     // (fromMobX autoruns AND toMobX effects) is tracked here, so destroy()
@@ -84,6 +86,7 @@ export function mobXAdapter(options: MobXAdapterOptions): SibuPlugin {
       // populate the signal — autorun calls the view immediately, so calling
       // expression() here as well would double-evaluate observables.
       const [getValue, setValue] = signal<T | undefined>(undefined);
+      const before = destroyed;
 
       const disposer = autorun(() => {
         const newValue = expression();
@@ -96,18 +99,23 @@ export function mobXAdapter(options: MobXAdapterOptions): SibuPlugin {
       // unsubscribe individually without tearing down the whole adapter.
       const getter = (() => getValue() as T) as (() => T) & { dispose: () => void };
       getter.dispose = trackDisposer(disposer);
+      if (destroyed !== before) getter.dispose();
       return getter;
     }
 
     function toMobX(sibuGetter: () => unknown, callback: (value: unknown) => void): () => void {
+      const before = destroyed;
       const stop = effect(() => {
         callback(sibuGetter());
       });
       // Track so destroy() also tears down toMobX reactions (not just fromMobX).
-      return trackDisposer(stop);
+      const dispose = trackDisposer(stop);
+      if (destroyed !== before) dispose();
+      return dispose;
     }
 
     function destroy(): void {
+      destroyed++;
       // Iterate a copy: each wrapped disposer removes itself from `disposers`.
       for (const disposer of [...disposers]) {
         disposer();

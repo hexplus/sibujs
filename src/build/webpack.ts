@@ -204,6 +204,22 @@ export function createPureAnnotationsLoader(): (source: string) => string {
 }
 
 /**
+ * `dir` as an absolute path, relative to the working directory: webpack refuses
+ * a relative `output.path`.
+ *
+ * Node's `path` comes from `getBuiltinModule`, because this entry point also
+ * loads in a browser, where importing a Node module would fail.
+ */
+function absoluteDir(dir: string): string {
+  const getBuiltin =
+    typeof process === "undefined"
+      ? undefined
+      : (process as { getBuiltinModule?: (id: string) => unknown }).getBuiltinModule;
+  const path = getBuiltin?.("node:path") as { resolve: (dir: string) => string } | undefined;
+  return path ? path.resolve(dir) : dir;
+}
+
+/**
  * Generate Webpack configuration for SibuJS projects.
  *
  * Usage:
@@ -219,7 +235,7 @@ export function createWebpackConfig(
   options: {
     /** Entry point file */
     entry?: string;
-    /** Output directory path */
+    /** Output directory. A relative path starts at the working directory. Default: `dist`. */
     outputPath?: string;
     /** Build mode */
     mode?: "development" | "production";
@@ -234,7 +250,7 @@ export function createWebpackConfig(
     entry,
 
     output: {
-      path: outputPath,
+      path: absoluteDir(outputPath),
       filename: isDev ? "[name].js" : "[name].[contenthash:8].js",
       chunkFilename: isDev ? "[name].chunk.js" : "[name].[contenthash:8].chunk.js",
       clean: true,

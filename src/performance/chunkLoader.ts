@@ -4,7 +4,7 @@
  */
 
 import { reportError } from "../core/errors";
-import { dispose, registerDisposer } from "../core/rendering/dispose";
+import { dispose, registerDisposer, withDisposerRollback } from "../core/rendering/dispose";
 import { bindOwnerScope } from "../reactivity/track";
 import { sanitizeUrl } from "../utils/sanitize";
 
@@ -410,21 +410,25 @@ export function lazyChunk(
         // render that asked for it — as `lazy()` does.
         bindOwnerScope((component: () => HTMLElement) => {
           if (disposed) return;
-          const node = component();
-          // Building the component may itself have torn the container down.
-          if (disposed) {
-            dispose(node);
-            return;
-          }
-          clearChildren(container);
-          container.appendChild(node);
+          // A transaction: a component that throws gives back what it
+          // registered, because the error message takes its place.
+          withDisposerRollback(() => {
+            const node = component();
+            // Building the component may itself have torn the container down.
+            if (disposed) {
+              dispose(node);
+              return;
+            }
+            clearChildren(container);
+            container.appendChild(node);
+          });
         }),
       )
       .catch((err) => {
         if (disposed) return;
         clearChildren(container);
         const errorEl = document.createElement("div");
-        errorEl.textContent = `Failed to load chunk '${id}': ${err.message}`;
+        errorEl.textContent = `Failed to load chunk '${id}': ${err instanceof Error ? err.message : String(err)}`;
         container.appendChild(errorEl);
       });
 

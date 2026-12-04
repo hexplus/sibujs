@@ -24,15 +24,20 @@ export function throttle<T>(getter: () => T, interval: number): DisposableAccess
   let pending: { value: T } | null = null;
   let lastEmitted: T = getter();
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
 
   // Every emission — leading OR trailing — opens a full cooldown window. The
   // trailing emission used to end the cooldown, so a change 1ms later emitted
   // immediately: two updates back-to-back despite "at most once per interval".
   function emit(value: T): void {
-    setThrottled(() => value);
+    // The window is open before the value is published: readers run at once,
+    // and a source change one of them makes belongs to the trailing edge.
     lastEmitted = value;
     cooldown = true;
     pending = null;
+    setThrottled(() => value);
+    // A reader may have disposed this.
+    if (disposed) return;
     timer = setTimeout(endWindow, interval);
   }
 
@@ -62,6 +67,7 @@ export function throttle<T>(getter: () => T, interval: number): DisposableAccess
   // clear any pending cooldown timer so neither outlives the consumer.
   Object.defineProperty(throttled, "dispose", {
     value: () => {
+      disposed = true;
       stop();
       if (timer !== null) {
         clearTimeout(timer);

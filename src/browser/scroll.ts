@@ -26,6 +26,7 @@ export function scroll(target?: () => HTMLElement | null): {
   let scrollTimer: ReturnType<typeof setTimeout> | null = null;
   let currentTarget: EventTarget | null = null;
   let effectCleanup: (() => void) | null = null;
+  let disposed = false;
 
   if (typeof window === "undefined") {
     return { x, y, isScrolling, dispose: () => {} };
@@ -43,6 +44,8 @@ export function scroll(target?: () => HTMLElement | null): {
       }
       setIsScrolling(true);
     });
+    // A reader ran just now, or `target` did, and may have disposed this.
+    if (disposed) return;
 
     if (scrollTimer !== null) clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
@@ -62,13 +65,15 @@ export function scroll(target?: () => HTMLElement | null): {
     // Reactive target — re-attach listener when element changes
     effectCleanup = effect(() => {
       const el = target();
-      attachListener(el || window);
+      // `target` itself may have disposed this.
+      if (!disposed) attachListener(el || window);
     });
   } else {
     attachListener(window);
   }
 
   function dispose() {
+    disposed = true;
     effectCleanup?.();
     if (currentTarget) {
       currentTarget.removeEventListener("scroll", handler);

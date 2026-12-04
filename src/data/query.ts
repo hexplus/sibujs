@@ -681,6 +681,18 @@ export function query<T>(
     const generation = ++entry.generation;
 
     setIsFetching(true);
+    // A reader of `fetching` ran just now. If it called refetch() or cleared the
+    // cache, the key's request is now another one: a second would double it, so
+    // wait for that one instead. If it disposed the last observer (or moved it
+    // to another key), nobody is left to fetch for.
+    if (entry.generation !== generation) {
+      await cache.get(key)?.promise?.catch(() => {});
+      return;
+    }
+    if (entry.subscribers === 0) {
+      entry.controller = null;
+      return;
+    }
 
     let promise: Promise<unknown>;
     try {

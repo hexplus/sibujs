@@ -1,3 +1,4 @@
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createPureAnnotationsLoader, createWebpackConfig, sibuWebpackPlugin } from "../src/build/webpack";
 
@@ -246,7 +247,7 @@ describe("createWebpackConfig", () => {
     expect(config.mode).toBe("production");
     expect(config.entry).toBe("./src/index.ts");
     const output = config.output as Record<string, unknown>;
-    expect(output.path).toBe("dist");
+    expect(output.path).toBe(path.resolve("dist"));
     expect(output.filename).toContain("contenthash");
     const opt = config.optimization as Record<string, unknown>;
     expect(opt.minimize).toBe(true);
@@ -256,7 +257,7 @@ describe("createWebpackConfig", () => {
   it("honors custom entry and outputPath", () => {
     const config = createWebpackConfig({ entry: "./app.ts", outputPath: "build" });
     expect(config.entry).toBe("./app.ts");
-    expect((config.output as Record<string, unknown>).path).toBe("build");
+    expect((config.output as Record<string, unknown>).path).toBe(path.resolve("build"));
   });
 
   it("produces a development config with dev-friendly settings", () => {

@@ -1,7 +1,8 @@
 import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
-import { isAbortError } from "./abort";
+import { untracked } from "../reactivity/track";
+import { createAbortError, isAbortError } from "./abort";
 import { runCallback } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -111,10 +112,14 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
   async function execute(variables: TVariables): Promise<TData> {
     // Abort any in-flight mutation (incl. its retry chain) before starting a
     // new one, so a superseding mutate() doesn't leave a zombie retry loop.
-    abortController?.abort();
+    // Its abort listeners run at once and may call `reset()` or `mutate()`, so
+    // this run takes over first.
+    const previous = abortController;
     abortController = new AbortController();
     const signal = abortController.signal;
     const myRun = ++runId;
+    previous?.abort();
+    if (myRun !== runId) throw createAbortError();
     let context: TContext | undefined;
 
     // Deliberately NOT snapshotting the visible state here — starting a run
@@ -128,6 +133,10 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
     });
 
     try {
+      // A reader of `loading` ran just now. If it called `reset()` or `mutate()`,
+      // this run is cancelled before any of its steps.
+      if (myRun !== runId) throw createAbortError();
+
       // `onMutate` is deliberately NOT isolated. Unlike the notification
       // callbacks below, it is a step *of* the operation: it produces the
       // rollback context the rest of the mutation depends on. If it throws
@@ -248,10 +257,13 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
     }
   }
 
+  // Untracked: what `mutationFn` and `onMutate` read before their first `await`
+  // must not subscribe an effect that calls `mutate()`.
+  const run = (variables: TVariables): Promise<TData> => untracked(() => execute(variables));
+
   function reset(): void {
     runId++;
-    // Cancel any in-flight mutation + its pending retries.
-    abortController?.abort();
+    const previous = abortController;
     abortController = null;
     // reset() is itself a terminal transition, so it replaces the baseline. Any
     // run it just aborted is now stale and cannot restore what preceded the
@@ -264,6 +276,9 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
       setLoading(false);
       setStatus("idle");
     });
+    // Cancel any in-flight mutation + its pending retries. Last: an abort
+    // listener may start a new run, whose state must not be reset.
+    previous?.abort();
   }
 
   return {
@@ -276,7 +291,7 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
       // The error is already surfaced via the reactive `error` signal and
       // options.onError — but keep a devWarn so fire-and-forget mutate()
       // failures aren't completely invisible when onError isn't wired.
-      execute(variables).catch((err) => {
+      run(variables).catch((err) => {
         // An abort (reset()/supersession) is intentional — don't warn for it.
         if (isAbortError(err)) return;
         if (typeof console !== "undefined") {
@@ -284,7 +299,7 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
         }
       });
     },
-    mutateAsync: execute,
+    mutateAsync: run,
     reset,
   };
 }

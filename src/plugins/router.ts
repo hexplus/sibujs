@@ -1,6 +1,6 @@
 import { devWarn, isDev } from "../core/dev";
 import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
-import { dispose, registerDisposer } from "../core/rendering/dispose";
+import { dispose, registerDisposer, withDisposerRollback } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange } from "../core/rendering/range";
@@ -1299,7 +1299,10 @@ class ComponentLoader {
     // the instance is replaced. Nothing stays installed across an `await`:
     // both are entered around this synchronous call only.
     const owner = scope?.owner;
-    const invoke = () => (scope ? runWithOwnerScope(scope, component) : component());
+    //
+    // And as a transaction: a component that throws gives back what it
+    // registered, because the error view takes its place.
+    const invoke = () => withDisposerRollback(() => (scope ? runWithOwnerScope(scope, component) : component()));
     const build = owner ? () => owner.run(invoke) : invoke;
     const result = scope?.adopt ? inScope(scope.adopt, build) : build();
 
@@ -4817,7 +4820,8 @@ export function Suspense(props: {
       const factory = props.fallback;
       if (typeof factory === "function") {
         const owner = (fallbackOwner = frozen.run(() => structuralBinding(NOOP)));
-        fallback = owner.run(factory);
+        // A transaction, like the content below.
+        fallback = owner.run(() => withDisposerRollback(factory));
       } else fallback = factory;
     } catch (error) {
       console.error("[Suspense] Fallback error:", error);
@@ -4855,7 +4859,9 @@ export function Suspense(props: {
       const owner = contentOwner;
       // Ended before the render: the boundary is gone (see the guard above).
       if (owner === null) return;
-      const result = owner.run(props.nodes);
+      // A transaction: content that throws gives back what it registered,
+      // because the error view takes its place.
+      const result = owner.run(() => withDisposerRollback(props.nodes));
       let element: HTMLElement;
       // Thenable by SHAPE, not `instanceof Promise`.
       //

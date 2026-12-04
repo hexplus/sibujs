@@ -47,11 +47,13 @@ export function draggable(element: ElementTarget, data?: unknown): { isDragging:
   }
 
   const getter = resolveTarget(element);
+  let disposed = false;
   const cleanup = effect(() => {
     const el = getter();
     if (el === currentEl) return;
     detach();
-    if (!el) return;
+    // The target getter itself may have disposed this.
+    if (!el || disposed) return;
 
     currentEl = el;
     prevDraggableAttr = el.getAttribute("draggable");
@@ -72,7 +74,6 @@ export function draggable(element: ElementTarget, data?: unknown): { isDragging:
     el.addEventListener("dragend", onDragEnd);
   });
 
-  let disposed = false;
   function dispose() {
     if (disposed) return;
     disposed = true;
@@ -148,12 +149,14 @@ export function dropZone(
   }
 
   const getter = resolveTarget(element);
+  let disposed = false;
   const cleanup = effect(() => {
     const el = getter();
     if (el === currentEl) return;
     detach();
 
-    if (!el) return;
+    // The target getter itself may have disposed this.
+    if (!el || disposed) return;
     currentEl = el;
 
     onDragOver = (e: DragEvent) => {
@@ -216,6 +219,7 @@ export function dropZone(
   });
 
   function dispose() {
+    disposed = true;
     cleanup();
     detach();
   }
