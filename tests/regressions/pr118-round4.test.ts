@@ -1,6 +1,7 @@
-// Fourth round of the PR #118 review: a route factory that returns a module,
-// an outer render that fails while a route child is pending, and owners that
-// end while their async content is still pending.
+// Fourth and fifth rounds of the PR #118 review: a route factory that returns
+// a module, an outer render that fails while a route child is pending, owners
+// that end while their async content is still pending, and what the teardown
+// of an abandoned page may do while the outlet's update runs.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "../../src/components/ErrorBoundary";
@@ -14,7 +15,15 @@ import { div, span } from "../../src/core/rendering/html";
 import { signal } from "../../src/core/signals/signal";
 import { getSubscriberCount } from "../../src/devtools/introspect";
 import { withBoundary } from "../../src/patterns/composable";
-import { createRouter, destroyRouter, navigate, Route, Suspense } from "../../src/plugins/router";
+import {
+  createRouter,
+  destroyRouter,
+  KeepAliveRoute,
+  navigate,
+  Outlet,
+  Route,
+  Suspense,
+} from "../../src/plugins/router";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settleAll = async () => {
@@ -253,6 +262,163 @@ describe("owners that end while their async content is pending", () => {
       expect(getSubscriberCount(value)).toBe(1);
       await end();
       expect(getSubscriberCount(value)).toBe(0);
+    });
+  }
+});
+
+describe("an abandoned page's teardown runs outside the outlet's update", () => {
+  const outlets = [
+    ["Route", () => Route(), ""],
+    ["KeepAliveRoute", () => KeepAliveRoute(), ""],
+    ["Outlet", () => Route(), "/layout"],
+  ] as const;
+
+  /**
+   * Visit `/old`, whose async page registers `teardown` before its first
+   * `await`, then leave it for `/next` while it is still pending.
+   */
+  async function leavePending(
+    make: () => Node,
+    prefix: string,
+    teardown: () => void,
+    next: () => HTMLElement | Promise<HTMLElement>,
+  ) {
+    const old = deferred<void>();
+    let built = false;
+    const pages = [
+      {
+        path: "old",
+        component: async () => {
+          const node = span("old") as HTMLElement;
+          registerDisposer(node, teardown);
+          built = true;
+          await old.promise;
+          return node;
+        },
+      },
+      { path: "next", component: next },
+    ];
+    createRouter([
+      { path: "/", component: () => div("home") as HTMLElement },
+      ...(prefix
+        ? [{ path: prefix, component: () => div(Outlet()) as HTMLElement, children: pages }]
+        : pages.map((page) => ({ ...page, path: `/${page.path}` }))),
+    ] as never);
+    host.appendChild(make());
+    await settleAll();
+    await navigate(`${prefix}/old`);
+    await settleAll();
+    expect(built).toBe(true);
+    await navigate(`${prefix}/next`);
+    await settleAll();
+    return old;
+  }
+
+  for (const [name, make, prefix] of outlets) {
+    for (const reads of [true, false]) {
+      it(`${name}: a signal the teardown ${reads ? "reads" : "does not read"} does not restart the next page`, async () => {
+        const [aux, setAux] = signal(0);
+        let runs = 0;
+        let calls = 0;
+        const current = deferred<void>();
+        const old = await leavePending(
+          make,
+          prefix,
+          () => {
+            runs++;
+            if (reads) aux();
+          },
+          async () => {
+            calls++;
+            await current.promise;
+            return span("next") as HTMLElement;
+          },
+        );
+        expect(runs).toBe(1);
+        expect(calls).toBe(1);
+        setAux(1);
+        await settleAll();
+        expect(calls).toBe(1);
+        current.resolve();
+        old.resolve();
+        await settleAll();
+        expect(host.textContent).toContain("next");
+        expect(runs).toBe(1);
+      });
+    }
+
+    for (const destroys of [true, false]) {
+      it(`${name}: a teardown that ${destroys ? "destroys" : "does not destroy"} the router stops the update`, async () => {
+        const rejections: unknown[] = [];
+        const nodeListener = (reason: unknown) => rejections.push(reason);
+        process.on("unhandledRejection", nodeListener);
+        try {
+          let runs = 0;
+          const old = await leavePending(
+            make,
+            prefix,
+            () => {
+              runs++;
+              if (destroys) destroyRouter();
+            },
+            () => span("next") as HTMLElement,
+          );
+          old.resolve();
+          await settleAll();
+          expect(runs).toBe(1);
+          expect(rejections).toEqual([]);
+          if (destroys) expect(host.textContent).not.toContain("next");
+          else expect(host.textContent).toContain("next");
+        } finally {
+          process.off("unhandledRejection", nodeListener);
+        }
+      });
+    }
+
+    it(`${name}: a teardown that replaces the router leaves the old router's pass`, async () => {
+      const rejections: unknown[] = [];
+      const nodeListener = (reason: unknown) => rejections.push(reason);
+      process.on("unhandledRejection", nodeListener);
+      try {
+        let calls = 0;
+        const old = await leavePending(
+          make,
+          prefix,
+          () => {
+            createRouter([{ path: "/", component: () => div("replaced") as HTMLElement }]);
+          },
+          () => {
+            calls++;
+            return span("next") as HTMLElement;
+          },
+        );
+        old.resolve();
+        await settleAll();
+        expect(rejections).toEqual([]);
+        expect(calls).toBe(0);
+        expect(host.textContent).not.toContain("next");
+      } finally {
+        process.off("unhandledRejection", nodeListener);
+      }
+    });
+
+    it(`${name}: a teardown that navigates hands the outlet to the newer pass`, async () => {
+      let calls = 0;
+      const old = await leavePending(
+        make,
+        prefix,
+        () => void navigate("/"),
+        () => {
+          calls++;
+          return span("next") as HTMLElement;
+        },
+      );
+      await settleAll();
+      old.resolve();
+      await settleAll();
+      expect(host.textContent).toContain("home");
+      expect(host.textContent).not.toContain("next");
+      expect(calls).toBeLessThanOrEqual(1);
     });
   }
 });

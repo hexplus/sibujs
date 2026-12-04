@@ -2922,7 +2922,9 @@ const NOOP = (): void => {};
 function ownedTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
   const owner = captureFrozen();
   const [made, end] = openDisposerTransaction(build);
-  const unwatch = owner.onEnd(() => end(false));
+  // Untracked: the owner may end inside a tracked run, and the rollback runs
+  // teardowns, whose reads are no dependency of that run.
+  const unwatch = owner.onEnd(() => untracked(() => end(false)));
   return [
     made,
     (ok) => {
@@ -3014,11 +3016,16 @@ function pauseGate(frozen: HeldCheck): PauseGate {
   let closed = false;
   const pending = new Set<() => void>();
   const passes = new Set<() => void>();
-  const next = () => {
-    const abandoned = [...passes];
-    passes.clear();
-    for (const fn of abandoned) fn();
-  };
+  // Untracked: what it runs is teardown (the abandoned instance's lifecycle
+  // and what it registered), and the outlet's update calls it. A signal a
+  // teardown reads is no dependency of the update; tracked, its change re-ran
+  // the update and restarted the page that took over.
+  const next = () =>
+    untracked(() => {
+      const abandoned = [...passes];
+      passes.clear();
+      for (const fn of abandoned) fn();
+    });
   return {
     held: () => closed || frozen(),
     until: () => {
@@ -3795,14 +3802,18 @@ export function Route(): Node {
   const update = async () => {
     // Tracked, so an outlet built before `createRouter()` renders once it runs.
     routerRevision();
-    if (routeTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (routeTorn || !router) return;
     empty.cancel();
 
     // Claim the latest navigation slot. Any update still in flight for an
     // earlier slot becomes stale and must not mutate the DOM when it resolves.
     const seq = ++navSeq;
-    // A pass still building the previous instance is abandoned now.
+    // A pass still building the previous instance is abandoned now. Its
+    // teardown is application code: it may tear this outlet down, start a
+    // newer pass or destroy the router, and then this pass is over.
     gate.next();
+    if (routeTorn || seq !== navSeq || _routerRef.current !== router) return;
     // The route as this outlet's owner sees it: the router's route for a
     // top-level outlet, the enclosing instance's route for a nested one.
     const route = scopedRoute(_routerRef.current);
@@ -4251,16 +4262,18 @@ export function KeepAliveRoute(options?: {
 
   const update = async () => {
     routerRevision();
-    if (kaTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (kaTorn || !router) return;
     built.cancel();
     empty.cancel();
 
     // Claim the latest update slot. Any update still in flight for an earlier
     // slot is now superseded and must not cache, mount, or move anything.
     const seq = ++updateSeq;
-    // A pass still building the previous instance is abandoned now.
+    // A pass still building the previous instance is abandoned now, by
+    // application code that may end this pass (see `Route`).
     gate.next();
-    const router = _routerRef.current;
+    if (kaTorn || seq !== updateSeq || _routerRef.current !== router) return;
 
     const route = scopedRoute(router);
     const match = router["matcher"].match(route.path);
@@ -5316,12 +5329,15 @@ export function Outlet(): Node {
 
   const update = async () => {
     routerRevision();
-    if (outletTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (outletTorn || !router) return;
     built.cancel();
     empty.cancel();
     const seq = ++navSeq;
-    // A pass still building the previous instance is abandoned now.
+    // A pass still building the previous instance is abandoned now, by
+    // application code that may end this pass (see `Route`).
     gate.next();
+    if (outletTorn || seq !== navSeq || _routerRef.current !== router) return;
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
     // Outlet never sees the next route, so it leaves its child alone until
