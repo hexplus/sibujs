@@ -1,5 +1,11 @@
 import { normalizeError, reportError } from "../core/errors";
-import { dispose, registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import {
+  dispose,
+  registerDisposer,
+  replaceChildrenSafely,
+  rollBackDisposers,
+  withDisposerRollback,
+} from "../core/rendering/dispose";
 import { button, div, p, span } from "../core/rendering/html";
 import { takePendingError } from "../core/rendering/lazy";
 import { onMount } from "../core/rendering/lifecycle";
@@ -305,8 +311,10 @@ export function ErrorBoundary(
       try {
         // Children that throw return no node to dispose, and this boundary
         // turns the failure into a fallback, so what they bound before throwing
-        // is released here.
-        const result = withDisposerRollback(children);
+        // is released here. So is what async children bound before their first
+        // `await`, if they reject: `kept` holds it until then.
+        const kept: [Node, () => void][] = [];
+        const result = withDisposerRollback(children, kept);
 
         // Handle async children (Promise-returning components)
         if (result && typeof (result as unknown as Promise<Element>).then === "function") {
@@ -335,6 +343,7 @@ export function ErrorBoundary(
               // The fallback is rendered later, in the owner scope of the
               // render that produced the async child.
               bindOwnerScope((e: unknown) => {
+                rollBackDisposers(kept);
                 // Swallowed rather than reported: the boundary that would have
                 // shown this error no longer exists. Returning keeps the
                 // rejection handled, so it never surfaces as an unhandled one.

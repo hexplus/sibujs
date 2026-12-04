@@ -4,10 +4,12 @@
 // (custom sharing views, async route rollback, a loader that clears the cache).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ErrorBoundary } from "../../src/components/ErrorBoundary";
 import {
   dispose,
   openDisposerTransaction,
   registerDisposer,
+  rollBackDisposers,
   withDisposerRollback,
 } from "../../src/core/rendering/dispose";
 import { div, span } from "../../src/core/rendering/html";
@@ -556,6 +558,55 @@ describe("router: an async component's bindings follow its result", () => {
     expect(getSubscriberCount(value)).toBe(0);
   });
 
+  for (const order of ["failure first", "success first"] as const) {
+    it(`rolls back only the failed one of two pending at once (${order})`, async () => {
+      const [value] = signal("a");
+      const failing = deferred<void>();
+      const passing = deferred<void>();
+      const visited = visit(async () => {
+        span(value);
+        await failing.promise;
+        throw new Error("async failure");
+      });
+      await settleAll();
+      host.appendChild(
+        Suspense({
+          nodes: async () => {
+            const el = span({ class: "ok" }, value) as HTMLElement;
+            await passing.promise;
+            return el;
+          },
+        }),
+      );
+      await settleAll();
+      expect(getSubscriberCount(value)).toBe(2);
+      const steps = order === "failure first" ? [failing, passing] : [passing, failing];
+      for (const step of steps) {
+        step.resolve();
+        await settleAll();
+      }
+      await visited;
+      expect(host.textContent).toContain("async failure");
+      expect(host.querySelector(".ok")?.textContent).toBe("a");
+      expect(getSubscriberCount(value)).toBe(1);
+    });
+  }
+
+  it("a Suspense fallback that is no element", async () => {
+    const [value] = signal("a");
+    host.appendChild(
+      Suspense({
+        nodes: () => new Promise<HTMLElement>(() => {}),
+        fallback: () => {
+          span(value);
+          return null as never;
+        },
+      }),
+    );
+    await settleAll();
+    expect(getSubscriberCount(value)).toBe(0);
+  });
+
   it("Suspense content that rejects", async () => {
     const [value] = signal("a");
     host.appendChild(
@@ -766,5 +817,67 @@ describe("openDisposerTransaction()", () => {
       }),
     ).toThrow("outer");
     expect(ran).toEqual(["kept"]);
+  });
+});
+
+describe("ErrorBoundary(): async children's bindings follow their result", () => {
+  for (const ends of ["rejects", "resolves"] as const) {
+    it(`when the promise ${ends}`, async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const [value] = signal("a");
+      const boundary = ErrorBoundary({ fallback: (err) => div(`failed: ${err.message}`) as HTMLElement }, (async () => {
+        const el = span(value) as HTMLElement;
+        await Promise.resolve();
+        if (ends === "rejects") throw new Error("async failure");
+        return el;
+      }) as never);
+      document.body.appendChild(boundary);
+      expect(getSubscriberCount(value)).toBe(1);
+      for (let i = 0; i < 4; i++) await tick();
+      expect(boundary.textContent).toBe(ends === "rejects" ? "failed: async failure" : "a");
+      expect(getSubscriberCount(value)).toBe(ends === "rejects" ? 0 : 1);
+      dispose(boundary);
+      boundary.remove();
+      expect(getSubscriberCount(value)).toBe(0);
+    });
+  }
+});
+
+describe("withDisposerRollback(build, kept) and rollBackDisposers()", () => {
+  it("keeps a successful build's registrations for a later rollback, newest first, once", () => {
+    const ran: string[] = [];
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    const kept: [Node, () => void][] = [];
+    withDisposerRollback(() => {
+      registerDisposer(a, () => ran.push("a"));
+      registerDisposer(b, () => ran.push("b"));
+    }, kept);
+    expect(kept).toHaveLength(2);
+    rollBackDisposers(kept);
+    expect(ran).toEqual(["b", "a"]);
+    expect(kept).toHaveLength(0);
+    dispose(a);
+    dispose(b);
+    expect(ran).toEqual(["b", "a"]);
+  });
+
+  it("skips what was disposed meanwhile, and drains what a teardown registers", () => {
+    const ran: string[] = [];
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    const late = document.createElement("div");
+    const kept: [Node, () => void][] = [];
+    withDisposerRollback(() => {
+      registerDisposer(a, () => ran.push("a"));
+      registerDisposer(b, () => {
+        ran.push("b");
+        registerDisposer(late, () => ran.push("late"));
+      });
+    }, kept);
+    dispose(a);
+    expect(ran).toEqual(["a"]);
+    rollBackDisposers(kept);
+    expect(ran).toEqual(["a", "b", "late"]);
   });
 });

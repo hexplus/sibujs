@@ -94,7 +94,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 - Router: a component that returned something other than an element left its
   bindings running, as one that threw did. So did an async component, or async
   `Suspense` content, that rejected or resolved to something other than an
-  element: what it bound before its first `await` is now released.
+  element: what it bound before its first `await` is now released. So did a
+  `Suspense` fallback that returned something other than an element.
+- `ErrorBoundary()`: async children that rejected left running what they
+  bound before their first `await`.
 - `infiniteQuery()` and `asyncDerived()`: a signal read by an abort listener of
   the previous request became a dependency, so its change started over. An
   `asyncDerived()` abort listener that calls `refresh()` no longer sends a

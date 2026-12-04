@@ -162,11 +162,13 @@ export function registerDisposer(node: Node, teardown: () => void): void {
  * though the half-built nodes were never returned to the caller.
  *
  * On success the registrations stay, and an enclosing transaction inherits
- * them, so an outer failure rolls back nested successful work too.
+ * them, so an outer failure rolls back nested successful work too. They are
+ * also added to `kept`, if given, for an owner that learns only later that the
+ * build failed (see {@link rollBackDisposers}).
  *
  * @internal
  */
-export function withDisposerRollback<T>(build: () => T): T {
+export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void][]): T {
   const frame: DisposerCapture = { entries: [], closed: false };
   const captured = frame.entries;
   registrationCaptures.push(frame);
@@ -223,12 +225,33 @@ export function withDisposerRollback<T>(build: () => T): T {
   // alive: the live ones now belong to the parent (or to nobody), and the
   // disposed ones are gone. Registrations made later resolve through
   // `forwardTo`, never into this array.
+  if (kept) for (const entry of captured) kept.push(entry);
   captured.length = 0;
   return result;
 }
 
 /** Thrown inside a transaction only to make it roll back. */
 const ROLL_BACK = {};
+
+/**
+ * Roll back registrations kept from a transaction that succeeded (see the
+ * `kept` of {@link withDisposerRollback}), as if it had thrown: what is still
+ * registered runs and is unregistered, newest first, and what those teardowns
+ * register is drained too. `kept` is emptied.
+ *
+ * @internal
+ */
+export function rollBackDisposers(kept: [Node, () => void][]): void {
+  try {
+    withDisposerRollback(() => {
+      const frame = currentDisposerCapture();
+      for (const entry of kept.splice(0)) frame?.entries.push(entry);
+      throw ROLL_BACK;
+    });
+  } catch (err) {
+    if (err !== ROLL_BACK) throw err;
+  }
+}
 
 /**
  * {@link withDisposerRollback} for a build whose outcome is known only later,
@@ -260,17 +283,7 @@ export function openDisposerTransaction<T>(build: () => T): [T, (ok: boolean) =>
       }
       return;
     }
-    // Rolled back by a transaction of its own, which runs only what is still
-    // registered, newest first, and drains what those teardowns register.
-    try {
-      withDisposerRollback(() => {
-        const rollback = currentDisposerCapture();
-        for (const entry of captured) rollback?.entries.push(entry);
-        throw ROLL_BACK;
-      });
-    } catch (err) {
-      if (err !== ROLL_BACK) throw err;
-    }
+    rollBackDisposers(captured);
   };
   registrationCaptures.push(frame);
   let result: T;

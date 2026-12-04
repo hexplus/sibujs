@@ -1,6 +1,6 @@
 import { devWarn, isDev } from "../core/dev";
 import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
-import { dispose, openDisposerTransaction, registerDisposer, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, openDisposerTransaction, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange } from "../core/rendering/range";
@@ -4856,12 +4856,14 @@ export function Suspense(props: {
     if (!anchor.parentNode) return;
 
     let fallback: HTMLElement | (() => HTMLElement) | undefined;
+    let end: ((ok: boolean) => void) | undefined;
     try {
       const factory = props.fallback;
       if (typeof factory === "function") {
         const owner = (fallbackOwner = frozen.run(() => structuralBinding(NOOP)));
-        // A transaction, like the content below.
-        fallback = owner.run(() => withDisposerRollback(factory));
+        // A transaction, like the content below: a fallback that throws, or is
+        // no element, gives back what it registered.
+        [fallback, end] = owner.run(() => openDisposerTransaction(factory));
       } else fallback = factory;
     } catch (error) {
       console.error("[Suspense] Fallback error:", error);
@@ -4874,7 +4876,9 @@ export function Suspense(props: {
     // the fallback was then dropped in silence while the promise stayed
     // pending — a boundary showing nothing at all. `nodeType === 1` is what
     // "is an element" actually means, in any realm.
-    if (!fallback || (fallback as unknown as Node).nodeType !== 1) {
+    const isElement = !!fallback && (fallback as unknown as Node).nodeType === 1;
+    end?.(isElement);
+    if (!isElement) {
       endFallback();
       return;
     }
