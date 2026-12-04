@@ -167,12 +167,24 @@ export interface QueryResult<T> {
   dispose: () => void;
 }
 
+/**
+ * How a request ended, for the observers that joined it. `undefined`: it did
+ * not end for its entry, which was abandoned or had nobody left to fetch for.
+ */
+type Outcome = "success" | "abort" | Error | undefined;
+
 interface CacheEntry {
   data: unknown;
   error: Error | undefined;
   dataUpdatedAt: number;
   subscribers: number;
   gcTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * The running request, as an operation: reserved before anything the
+   * application can observe, and resolved (never rejected) with its `Outcome`
+   * once the result is in the entry. Not the fetcher's own promise: that one
+   * settles before the result is in, and does not exist while the fetcher starts.
+   */
   promise: Promise<unknown> | null;
   listeners: Set<() => void>;
   refetchers: Set<() => Promise<void>>;
@@ -633,43 +645,27 @@ export function query<T>(
     const entry = getOrCreateEntry(cache, key);
     attachToEntry(entry, key);
 
-    // Dedup: another subscriber is already fetching this key — await its result.
-    // Capture the in-flight promise so a cache invalidation that swaps it
-    // mid-await doesn't make us read entry.data/entry.error from the new fetch.
+    // Dedup: the key is already being fetched, so wait for that request. What
+    // it resolves with is its own outcome, whatever the entry holds by then.
     if (entry.promise) {
       setIsFetching(true);
-      const captured = entry.promise;
-      try {
-        await captured;
-      } catch {
-        // The owner records the outcome on the entry; a waiter only mirrors it.
-      } finally {
-        // Settle on EVERY terminal path. The previous version refreshed only
-        // when `entry.promise === captured`, but the owner nulls `entry.promise`
-        // before waiters resume — so that check was false on every normal
-        // completion and waiters stayed `fetching` forever (QRY-002).
-        // `onCacheUpdate()` is what clears the flag, so it must always run, and
-        // it must run BEFORE the callbacks so they observe fresh state.
-        if (!disposed && currentKey === key) {
-          onCacheUpdate();
-          // Isolated: this whole block sits in a `finally`, so an exception
-          // here would escape doFetch() entirely — and doFetch() is called
-          // unawaited from an effect, a timer, and window listeners, so it
-          // would surface as an unhandled rejection rather than as anything a
-          // caller could catch.
-          if (entry.error) {
-            const settledError = entry.error;
-            runCallback("query onError", () => onError?.(settledError));
-          } else if (entry.data !== undefined) {
-            // The value this observer holds (before `select`), not the raw
-            // one: with sharing on, an identical refetch reports the SAME
-            // reference `data` kept.
-            const settledData = viewOf(entry) as T;
-            runCallback("query onSuccess", () => onSuccess?.(settledData));
-          }
-          runCallback("query onSettled", () => onSettled?.());
-        }
+      const outcome = (await entry.promise.catch(() => {})) as Outcome;
+      if (disposed || currentKey !== key) return;
+      // On EVERY outcome: this is what clears `fetching` (QRY-002). Before the
+      // callbacks, so they observe fresh state.
+      onCacheUpdate();
+      // An abandoned request has nothing to report, as for its owner.
+      if (outcome === undefined) return;
+      if (outcome instanceof Error) {
+        runCallback("query onError", () => onError?.(outcome));
+      } else if (outcome === "success") {
+        // The value this observer holds (before `select`), not the raw one:
+        // with sharing on, an identical refetch reports the SAME reference
+        // `data` kept.
+        const settledData = viewOf(entry) as T;
+        runCallback("query onSuccess", () => onSuccess?.(settledData));
       }
+      runCallback("query onSettled", () => onSettled?.());
       return;
     }
 
@@ -680,44 +676,42 @@ export function query<T>(
     const signal = entry.controller.signal;
     const generation = ++entry.generation;
 
-    setIsFetching(true);
-    // A reader of `fetching` ran just now. If it called refetch() or cleared the
-    // cache, the key's request is now another one: a second would double it, so
-    // wait for that one instead. If it disposed the last observer (or moved it
-    // to another key), nobody is left to fetch for.
-    if (entry.generation !== generation) {
-      await cache.get(key)?.promise?.catch(() => {});
-      return;
-    }
-    if (entry.subscribers === 0) {
-      entry.controller = null;
-      return;
-    }
-
-    let promise: Promise<unknown>;
-    try {
-      promise = withRetry(() => fetcher({ signal, key }), retryOptions, undefined, signal);
-    } catch (err) {
-      // Synchronous throw from fetcher / withRetry — keep state consistent.
-      setIsFetching(false);
-      // Classify before normalizing, like the async path below: normalization
-      // discards `name`, and a cancellation that loses its name is
-      // indistinguishable from an application failure.
-      if (isAbortError(err)) return;
-      const errorObj = err instanceof Error ? err : new Error(String(err));
-      entry.error = errorObj;
-      runCallback("query onError", () => onError?.(errorObj));
-      runCallback("query onSettled", () => onSettled?.());
-      return;
-    }
+    // Reserved before any application code runs, the fetcher included: a
+    // refetch() made from there joins this request.
+    let settle!: (outcome: Outcome) => void;
+    let outcome: Outcome;
+    const operation = new Promise<unknown>((resolve) => {
+      settle = resolve;
+    });
     // A server render waits for this request before it serializes.
-    entry.promise = trackPending(promise, `query:${key}`, false) as Promise<T>;
-    // Every observer of the entry shows the request as running, not only the
-    // one that started it.
-    notifyListeners(entry.listeners, "query cache listener");
+    entry.promise = trackPending(operation, `query:${key}`, false);
 
     try {
-      const result = await promise;
+      setIsFetching(true);
+      // A reader of `fetching` ran just now. If it disposed the last observer
+      // (or moved it to another key), nobody is left to fetch for.
+      if (entry.generation === generation && entry.subscribers === 0) {
+        entry.promise = null;
+        entry.controller = null;
+        return;
+      }
+
+      const request =
+        entry.generation === generation
+          ? withRetry(() => fetcher({ signal, key }), retryOptions, undefined, signal)
+          : null;
+      // The reader, or the fetcher, may also have cleared the cache: the key's
+      // request is now another one, so wait for that one instead.
+      if (entry.generation !== generation || request === null) {
+        request?.catch(() => {});
+        await cache.get(key)?.promise?.catch(() => {});
+        return;
+      }
+      // Every observer of the entry shows the request as running, not only the
+      // one that started it.
+      notifyListeners(entry.listeners, "query cache listener");
+
+      const result = await request;
 
       // Only the owning generation may clear the entry's in-flight state —
       // clearing first would let a stale settle wipe a newer request's promise
@@ -739,6 +733,7 @@ export function query<T>(
       entry.explicit = false;
       entry.dataUpdatedAt = Date.now();
       entry.error = undefined;
+      outcome = "success";
 
       // Notify every observer of the entry, including this one. Each is
       // isolated: one observer's `select` throwing must not stop the rest of
@@ -765,6 +760,7 @@ export function query<T>(
       entry.controller = null;
 
       if (isAbortError(err)) {
+        outcome = "abort";
         // An abort is not an application error, but every observer still has
         // to leave the fetching state or it spins forever.
         notifyListeners(entry.listeners, "query cache listener");
@@ -775,6 +771,7 @@ export function query<T>(
 
       const errorObj = err instanceof Error ? err : new Error(String(err));
       entry.error = errorObj;
+      outcome = errorObj;
 
       // Cache-level notification first — waiters depend on it.
       notifyListeners(entry.listeners, "query cache listener");
@@ -797,6 +794,9 @@ export function query<T>(
       if (!disposed && currentKey === key && entry.generation === generation) {
         runCallback("query onSettled", () => onSettled?.());
       }
+      // Last, and on every path: the observers that joined resume after the
+      // commit.
+      settle(outcome);
     }
   }
 

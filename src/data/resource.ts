@@ -239,6 +239,8 @@ export function resource<T, S = void>(
     // unawaited from an effect, so an escaping exception here became an
     // unhandled rejection rather than a catchable error.
     runCallback("resource onStart", () => options.onStart?.());
+    if (disposed) return;
+    if (version !== fetchVersion) return replacement ?? undefined;
 
     try {
       const result = await withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
@@ -286,8 +288,10 @@ export function resource<T, S = void>(
   // a caller's effect that was the caller; from the source effect below it was
   // that effect, which then re-fetched on every signal the fetcher read.
   const run = (sourceValue: S): Promise<void> => {
+    const version = fetchVersion + 1;
     const pending = untracked(() => doFetch(sourceValue));
-    replacement = pending;
+    // Unless a newer fetch started, or this one was aborted, while it did.
+    if (version === fetchVersion) replacement = pending;
     return trackPending(pending, "resource", false);
   };
 

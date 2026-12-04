@@ -379,16 +379,17 @@ export function lazyChunk(
   fallback?: () => HTMLElement,
 ): () => HTMLElement {
   return () => {
-    // Check if already cached
+    // Already cached. Still a transaction: a component that throws has no root
+    // to dispose, so it gives back what it registered. So does the fallback.
     const cached = registry.get<() => HTMLElement>(id);
-    if (cached) return cached();
+    if (cached) return withDisposerRollback(cached);
 
     // Show fallback while loading
     const container = document.createElement("div");
     container.setAttribute("data-chunk", id);
 
     if (fallback) {
-      container.appendChild(fallback());
+      container.appendChild(withDisposerRollback(fallback));
     }
 
     // Terminal ownership, registered before the load starts (mirrors `lazy()`).

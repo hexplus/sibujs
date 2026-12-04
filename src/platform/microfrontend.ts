@@ -236,10 +236,9 @@ export function defineRemoteComponent<R extends Element = HTMLElement>(
   let cached: Component<void, R> | null = null;
 
   return function RemoteComponent(): R | HTMLElement {
-    // Fast path: module already loaded
-    if (cached) {
-      return cached();
-    }
+    // Fast path: module already loaded. Still a transaction: a component that
+    // throws has no root to dispose, so it gives back what it registered.
+    if (cached) return withDisposerRollback(cached);
 
     const container = div({
       class: "sibu-remote",

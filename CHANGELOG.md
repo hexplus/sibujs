@@ -29,6 +29,9 @@ This project follows [Semantic Versioning](https://semver.org/).
     `setup()` tears down a container that is still there.
   - `infiniteQuery()`: a signal the fetcher reads no longer restarts the query
     when it changes. Put it in the key.
+  - `query()`: a `refetch()` that the fetcher or a reader of `fetching` makes
+    joins the request that is starting. As with any request that is running, a
+    fetcher must not `await` its own `refetch()`.
   - `mutation()`, `optimistic()`, `optimisticList()` and `timeline()`: calling
     one of their functions inside an effect does not subscribe that effect.
 
@@ -39,7 +42,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `optimistic()`: when two overlapping updates both failed, the first one's
   unsaved value stayed on screen.
 - `withBoundary()`, `withErrorTracking()`, `defineRemoteComponent()` and
-  `lazyChunk()` left the bindings of a component that threw running. So did the
+  `lazyChunk()` left the bindings of a component that threw running, also when
+  it was already loaded, and those of a `lazyChunk()` fallback. So did the
   router's outlets and its `Suspense`, a hot update, and the testing helpers.
 - `lazyChunk()` failed to show its error message when a component threw
   `null` or `undefined`, and `defineRemoteComponent()` inserted a component
@@ -54,6 +58,15 @@ This project follows [Semantic Versioning](https://semver.org/).
   reader or an abort listener replaces while it starts is no longer sent. One
   that an abort listener starts keeps its state: `mutation().reset()` and a key
   change of a disabled `infiniteQuery()` cleared it.
+- A fetcher or loader that asked for its own data again while it started left
+  the older request in place of the newer one: `query()` and `resource()`
+  `refetch()` could end too early, `infiniteQuery()` sent one request too many,
+  and `lazyModule()` loaded twice.
+- `query()`: an observer that joined a request could get the old value in
+  `onSuccess`. An aborted request no longer calls its `onSuccess`, and one
+  dropped with the cache calls none of its callbacks, as for the observer that
+  started it.
+- Router: a load from before `clearCache()` could make a newer one start twice.
 - `lazyEffect()` and the MobX adapter could not stop an effect whose first run
   asked for it.
 - `lazyEffect()`, `intersection()` and `infiniteScroll()` used the first of

@@ -206,15 +206,12 @@ export function lazyModule<T>(loader: () => Promise<T>): LazyModule<T> {
       if (loadedFlag) return Promise.resolve(cached as T);
       if (inFlight) return inFlight;
 
-      // Invoke the loader synchronously, as before; a synchronous throw becomes
-      // a rejection of the shared attempt.
-      let started: Promise<T>;
-      try {
-        started = Promise.resolve(loader());
-      } catch (err) {
-        started = Promise.reject(err);
-      }
-      const attempt: Promise<T> = started.then(
+      // Published before the loader runs, so a get() made from inside it joins
+      // this load.
+      let start!: (loaded: T | Promise<T>) => void;
+      const attempt: Promise<T> = new Promise<T>((resolve) => {
+        start = resolve;
+      }).then(
         (value) => {
           cached = value;
           loadedFlag = true;
@@ -228,6 +225,13 @@ export function lazyModule<T>(loader: () => Promise<T>): LazyModule<T> {
         },
       );
       inFlight = attempt;
+      // Invoke the loader synchronously, as before; a synchronous throw becomes
+      // a rejection of the shared attempt.
+      try {
+        start(loader());
+      } catch (err) {
+        start(Promise.reject(err));
+      }
       return attempt;
     },
   };

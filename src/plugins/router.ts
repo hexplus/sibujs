@@ -1138,7 +1138,8 @@ class ComponentLoader {
       this.noteError(cacheKey);
       throw error;
     } finally {
-      this.loadingPromises.delete(cacheKey);
+      // Only its own: `clearCache()` may have made room for a newer load.
+      if (this.loadingPromises.get(cacheKey) === loadingPromise) this.loadingPromises.delete(cacheKey);
     }
   }
 
@@ -1235,7 +1236,6 @@ class ComponentLoader {
     this.assertNotHot(cacheKey);
 
     let pending = this.moduleLoads.get(cacheKey);
-    const owner = pending === undefined;
     if (pending === undefined) {
       pending = plan.load();
       this.moduleLoads.set(cacheKey, pending);
@@ -1248,7 +1248,8 @@ class ComponentLoader {
       this.noteError(cacheKey);
       throw error;
     } finally {
-      if (owner) this.moduleLoads.delete(cacheKey);
+      // Only this one: `clearCache()` may have made room for a newer load.
+      if (this.moduleLoads.get(cacheKey) === pending) this.moduleLoads.delete(cacheKey);
     }
 
     const factory = this.extractFactory(resolved, routePath);
