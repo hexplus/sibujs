@@ -179,6 +179,12 @@ interface Success {
   prev: unknown;
   shared: unknown;
   hasShared: boolean;
+  /**
+   * The view each observer with a custom `structuralSharing` built of `data`
+   * when it was committed, by observer: what its function returned then, from
+   * its own previous value, is what its `onSuccess` gets.
+   */
+  views: Map<unknown, unknown> | null;
 }
 
 /**
@@ -244,6 +250,8 @@ interface CacheEntry {
   hasShared: boolean;
   /** Some observer opted out of server rendering (`ssr: false`): never transferred. */
   noTransfer?: boolean;
+  /** The request result its observers are being notified of, if any. */
+  committing?: Success;
 }
 
 /**
@@ -525,6 +533,7 @@ export function query<T>(
   /** `viewOf` for a request's result, which the entry may no longer hold. */
   function viewOfResult(entry: CacheEntry, result: Success): T {
     if (result.data === undefined) return undefined as T;
+    if (result.views?.has(doFetch)) return result.views.get(doFetch) as T;
     if (Object.is(entry.data, result.data)) return viewOf(entry) as T;
     if (structuralSharing === false) return result.data as T;
     if (typeof structuralSharing === "function") {
@@ -764,19 +773,25 @@ export function query<T>(
       entry.explicit = false;
       entry.dataUpdatedAt = Date.now();
       entry.error = undefined;
-      const success: Success = { data: result, prev, shared: undefined, hasShared: false };
+      const success: Success = { data: result, prev, shared: undefined, hasShared: false, views: null };
       outcome = success;
 
       // Notify every observer of the entry, including this one. Each is
       // isolated: one observer's `select` throwing must not stop the rest of
       // the observers from receiving a result the request genuinely produced.
-      notifyListeners(entry.listeners, "query cache listener");
-      // The default observers built the shared view of the result just now:
-      // the same reference is what their callbacks get, whatever comes next.
-      if (entry.hasShared && Object.is(entry.sharedFrom, result)) {
-        success.shared = entry.shared;
-        success.hasShared = true;
-      }
+      // In one batch, so all of them see the result before any reader of
+      // theirs runs and perhaps writes the key.
+      batch(() => {
+        entry.committing = success;
+        notifyListeners(entry.listeners, "query cache listener");
+        entry.committing = undefined;
+        // The default observers built the shared view of the result just now:
+        // the same reference is what their callbacks get, whatever comes next.
+        if (entry.hasShared && Object.is(entry.sharedFrom, result)) {
+          success.shared = entry.shared;
+          success.hasShared = true;
+        }
+      });
 
       // ── Local commit ───────────────────────────────────────────────────
       // Only if this observer still cares about this key.
@@ -830,7 +845,9 @@ export function query<T>(
       // Isolated for the same reason as the dedup path above: this is a
       // `finally`, so an escaping exception would leave doFetch() rejected with
       // no awaiter.
-      if (!disposed && currentKey === key && entry.generation === generation) {
+      // A run that ended for its entry reports it even if a reader has since
+      // started the next request: it already called its onSuccess or onError.
+      if (!disposed && currentKey === key && outcome !== undefined) {
         runCallback("query onSettled", () => onSettled?.());
       }
       // Last, and on every path: the observers that joined resume after the
@@ -854,6 +871,11 @@ export function query<T>(
     // `select` runs in its own effect after this batch, so a throwing `select`
     // can no longer block this observer's error/fetching bookkeeping.
     const view = viewOf(entry);
+    // Kept for this observer's `onSuccess` (see `Success.views`).
+    const committing = entry.committing;
+    if (committing && typeof structuralSharing === "function" && Object.is(entry.data, committing.data)) {
+      (committing.views ??= new Map()).set(doFetch, view);
+    }
     batch(() => {
       commitBase(entry, view);
       setError(entry.error);

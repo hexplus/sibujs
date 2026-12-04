@@ -227,6 +227,64 @@ export function withDisposerRollback<T>(build: () => T): T {
   return result;
 }
 
+/** Thrown inside a transaction only to make it roll back. */
+const ROLL_BACK = {};
+
+/**
+ * {@link withDisposerRollback} for a build whose outcome is known only later,
+ * such as an async component: whether its promise resolves to something that
+ * can be mounted. What `build` registers, and what the subscribers it created
+ * register meanwhile, is kept until `end` is called: `end(false)` rolls it back,
+ * `end(true)` keeps it as a transaction that succeeded. A `build` that throws
+ * is rolled back at once and the error rethrown.
+ *
+ * The frame is not left open across the wait, so other work done meanwhile
+ * never joins it. Only the first call of `end` counts.
+ *
+ * @internal
+ */
+export function openDisposerTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
+  const enclosing = currentDisposerCapture();
+  const frame: DisposerCapture = { entries: [], closed: false };
+  const end = (ok: boolean): void => {
+    if (frame.closed) return;
+    frame.closed = true;
+    const captured = frame.entries.splice(0);
+    if (ok) {
+      const parent = resolveCapture(enclosing);
+      if (parent) {
+        for (const entry of captured) {
+          if (elementDisposers.get(entry[0])?.includes(entry[1])) parent.entries.push(entry);
+        }
+        frame.forwardTo = parent;
+      }
+      return;
+    }
+    // Rolled back by a transaction of its own, which runs only what is still
+    // registered, newest first, and drains what those teardowns register.
+    try {
+      withDisposerRollback(() => {
+        const rollback = currentDisposerCapture();
+        for (const entry of captured) rollback?.entries.push(entry);
+        throw ROLL_BACK;
+      });
+    } catch (err) {
+      if (err !== ROLL_BACK) throw err;
+    }
+  };
+  registrationCaptures.push(frame);
+  let result: T;
+  try {
+    result = build();
+  } catch (err) {
+    registrationCaptures.pop();
+    end(false);
+    throw err;
+  }
+  registrationCaptures.pop();
+  return [result, end];
+}
+
 /**
  * Drop a previously registered teardown for a node without running it.
  *

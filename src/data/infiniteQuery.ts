@@ -142,7 +142,9 @@ export function infiniteQuery<TData, TPageParam = number>(
     void (async () => {
       let next: Promise<void> | undefined;
       try {
-        previous?.abort();
+        // Untracked, as the fetcher is below: a signal an abort listener reads
+        // is not part of the key either.
+        untracked(() => previous?.abort());
         if (!stale()) {
           batch(() => {
             setIsFetching(true);
@@ -272,7 +274,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         setIsFetchingNext(false);
         setIsFetchingPrev(false);
       });
-      previous?.abort();
+      untracked(() => previous?.abort());
     }
   });
 

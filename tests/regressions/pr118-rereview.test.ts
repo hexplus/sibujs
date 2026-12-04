@@ -1,10 +1,17 @@
 // Follow-ups of the PR #118 re-review: what a joined query reports, router
 // loads from before clearCache(), a resource replaced by its own fetcher, and
-// the gaps a review of those fixes found next to them.
+// the gaps a review of those fixes found next to them, then the third round
+// (custom sharing views, async route rollback, a loader that clears the cache).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dispose } from "../../src/core/rendering/dispose";
+import {
+  dispose,
+  openDisposerTransaction,
+  registerDisposer,
+  withDisposerRollback,
+} from "../../src/core/rendering/dispose";
 import { div, span } from "../../src/core/rendering/html";
+import { asyncDerived } from "../../src/core/signals/asyncDerived";
 import { effect } from "../../src/core/signals/effect";
 import { signal } from "../../src/core/signals/signal";
 import { infiniteQuery } from "../../src/data/infiniteQuery";
@@ -12,7 +19,7 @@ import { __resetQueryCache, query, setQueryData } from "../../src/data/query";
 import { resource } from "../../src/data/resource";
 import { getSubscriberCount } from "../../src/devtools/introspect";
 import { clearWasmCache, wasm } from "../../src/platform/wasm";
-import { createRouter, destroyRouter, lazy as lazyRoute, navigate, Route } from "../../src/plugins/router";
+import { createRouter, destroyRouter, lazy as lazyRoute, navigate, Route, Suspense } from "../../src/plugins/router";
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -404,5 +411,360 @@ describe("router: a component that returns no Element", () => {
       host.remove();
       destroyRouter();
     }
+  });
+});
+
+describe("query(): a custom structuralSharing view reaches onSuccess", () => {
+  type Value = { n: number; client?: string };
+  const keepSameN = (calls: Value[]) => (prev: Value | undefined, next: Value) => {
+    calls.push(next);
+    return prev?.n === next.n ? prev : next;
+  };
+  const config = {
+    initialData: { n: 1, client: "preserved" } as Value,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: NO_RETRY,
+  };
+
+  it("for a joined observer, when the owner's onSuccess writes the key", async () => {
+    const response = deferred<Value>();
+    const seen: Value[] = [];
+    const calls: Value[] = [];
+    const owner = query<Value>("custom", () => response.promise, {
+      ...config,
+      onSuccess: () => setQueryData("custom", { n: 99 }),
+    });
+    const joined = query<Value>("custom", () => response.promise, {
+      ...config,
+      structuralSharing: keepSameN(calls),
+      onSuccess: (v) => seen.push(v),
+    });
+    const before = joined.data();
+    const a = owner.refetch();
+    const b = joined.refetch();
+    const raw = { n: 1 };
+    response.resolve(raw);
+    await Promise.all([a, b]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(before);
+    expect(seen[0]).toEqual({ n: 1, client: "preserved" });
+    expect(joined.data()).toEqual({ n: 99 });
+    // Reconciled once for the request's result, not again for the callback.
+    expect(calls.filter((v) => v === raw)).toHaveLength(1);
+    owner.dispose();
+    joined.dispose();
+  });
+
+  it("for the owner, when a reader writes the key as the request ends", async () => {
+    const response = deferred<Value>();
+    const seen: Value[] = [];
+    const calls: Value[] = [];
+    const owner = query<Value>("custom", () => response.promise, {
+      ...config,
+      structuralSharing: keepSameN(calls),
+      onSuccess: (v) => seen.push(v),
+    });
+    const before = owner.data();
+    let armed = false;
+    const stop = effect(() => {
+      const fetching = owner.fetching();
+      if (fetching) armed = true;
+      else if (armed) {
+        armed = false;
+        setQueryData("custom", { n: 99 });
+      }
+    });
+    const done = owner.refetch();
+    const raw = { n: 1 };
+    response.resolve(raw);
+    await done;
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toBe(before);
+    expect(owner.data()).toEqual({ n: 99 });
+    expect(calls.filter((v) => v === raw)).toHaveLength(1);
+    stop();
+    owner.dispose();
+  });
+});
+
+describe("router: an async component's bindings follow its result", () => {
+  const settleAll = async () => {
+    for (let i = 0; i < 8; i++) await tick();
+  };
+  let host: HTMLElement;
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    window.history.replaceState({}, "", "/");
+    host = document.createElement("div");
+    document.body.appendChild(host);
+  });
+  afterEach(() => {
+    dispose(host);
+    host.remove();
+    destroyRouter();
+  });
+
+  async function visit(component: () => Promise<unknown>) {
+    createRouter([
+      { path: "/", component: () => div("home") as HTMLElement },
+      { path: "/page", component: component as never },
+    ]);
+    host.appendChild(Route());
+    await settleAll();
+    await navigate("/page");
+    await settleAll();
+  }
+
+  const cases = [
+    ["rejects", "async failure", 0],
+    ["resolves to null", "must return Element", 0],
+    ["resolves to its element", "a", 1],
+  ] as const;
+  for (const [name, text, subscribers] of cases) {
+    it(`when it ${name}`, async () => {
+      const [value] = signal("a");
+      await visit(async () => {
+        const el = span(value);
+        await Promise.resolve();
+        if (name === "rejects") throw new Error("async failure");
+        return name === "resolves to null" ? null : el;
+      });
+      expect(host.textContent).toContain(text);
+      expect(getSubscriberCount(value)).toBe(subscribers);
+    });
+  }
+
+  it("leaves alone what other code bound while it waited", async () => {
+    const [value] = signal("a");
+    const release = deferred<void>();
+    let other: HTMLElement | undefined;
+    const visited = visit(async () => {
+      span(value);
+      await release.promise;
+      throw new Error("async failure");
+    });
+    await settleAll();
+    other = span(value) as HTMLElement;
+    release.resolve();
+    await visited;
+    await settleAll();
+    expect(host.textContent).toContain("async failure");
+    expect(getSubscriberCount(value)).toBe(1);
+    dispose(other);
+    other = undefined;
+    expect(getSubscriberCount(value)).toBe(0);
+  });
+
+  it("Suspense content that rejects", async () => {
+    const [value] = signal("a");
+    host.appendChild(
+      Suspense({
+        nodes: async () => {
+          span(value);
+          await Promise.resolve();
+          throw new Error("async failure");
+        },
+      }),
+    );
+    await settleAll();
+    expect(host.textContent).toContain("async failure");
+    expect(getSubscriberCount(value)).toBe(0);
+  });
+});
+
+describe("router: a lazy loader that clears the cache", () => {
+  it("cannot put its old load back for the preload it starts", async () => {
+    const OldPage = () => span("old") as HTMLElement;
+    const NewPage = () => span("new") as HTMLElement;
+    type Mod = { default: () => HTMLElement };
+    const requests: ReturnType<typeof deferred<Mod>>[] = [];
+    let replacement: Promise<void> | undefined;
+    let router!: ReturnType<typeof createRouter>;
+    const route = {
+      path: "/page",
+      component: lazyRoute(() => {
+        const request = deferred<Mod>();
+        requests.push(request);
+        if (requests.length === 1) {
+          router.clearCache();
+          replacement = router.preloadPlan(route as never, "/page");
+        }
+        return request.promise;
+      }),
+    };
+    router = createRouter([route as never], { mode: "memory" } as never);
+    const first = router.preloadPlan(route as never, "/page");
+    await tick();
+    expect(requests).toHaveLength(2);
+    requests[0].resolve({ default: OldPage });
+    requests[1].resolve({ default: NewPage });
+    await Promise.all([first, replacement]);
+    const plan = (await router.loadPlan(route as never, "/page")) as { kind: string; component?: unknown };
+    expect(plan.component).toBe(NewPage);
+    router.destroy();
+  });
+
+  it("joins its own load when it preloads without clearing", async () => {
+    type Mod = { default: () => HTMLElement };
+    const requests: ReturnType<typeof deferred<Mod>>[] = [];
+    let inner: Promise<void> | undefined;
+    let router!: ReturnType<typeof createRouter>;
+    const route = {
+      path: "/page",
+      component: lazyRoute(() => {
+        const request = deferred<Mod>();
+        requests.push(request);
+        if (requests.length === 1) inner = router.preloadPlan(route as never, "/page");
+        return request.promise;
+      }),
+    };
+    router = createRouter([route as never], { mode: "memory" } as never);
+    const first = router.preloadPlan(route as never, "/page");
+    await tick();
+    requests[0].resolve({ default: () => span("page") as HTMLElement });
+    await Promise.all([first, inner]);
+    expect(requests).toHaveLength(1);
+    router.destroy();
+  });
+});
+
+describe("abort listeners and settlement, from the third review pass", () => {
+  it("infiniteQuery(): a signal an abort listener reads is not part of the key", async () => {
+    const [key, setKey] = signal("a");
+    const [user, setUser] = signal("u1");
+    const responses: ReturnType<typeof deferred<number>>[] = [];
+    const q = infiniteQuery<number, number>(
+      key,
+      ({ signal }) => {
+        signal.addEventListener("abort", () => void user());
+        const response = deferred<number>();
+        responses.push(response);
+        return response.promise;
+      },
+      { initialPageParam: 0, getNextPageParam: () => undefined, retry: NO_RETRY },
+    );
+    setKey("b");
+    responses[1].resolve(1);
+    await tick();
+    expect(q.pages()).toEqual([1]);
+    setUser("u2");
+    await tick();
+    expect(responses).toHaveLength(2);
+    expect(q.pages()).toEqual([1]);
+    q.dispose();
+  });
+
+  it("query(): the owner settles a request a reader refetches after", async () => {
+    const responses: ReturnType<typeof deferred<number>>[] = [];
+    const events: string[] = [];
+    const q = query<number>(
+      "k",
+      () => {
+        const response = deferred<number>();
+        responses.push(response);
+        return response.promise;
+      },
+      {
+        ...options,
+        onSuccess: (v) => events.push(`success ${v}`),
+        onSettled: () => events.push("settled"),
+      },
+    );
+    let armed = false;
+    let again = true;
+    const stop = effect(() => {
+      if (q.fetching()) armed = true;
+      else if (armed && again) {
+        again = false;
+        void q.refetch();
+      }
+    });
+    const done = q.refetch();
+    responses[0].resolve(7);
+    await done;
+    expect(events).toEqual(["success 7", "settled"]);
+    expect(responses).toHaveLength(2);
+    responses[1].resolve(8);
+    await tick();
+    expect(events).toEqual(["success 7", "settled", "success 8", "settled"]);
+    stop();
+    q.dispose();
+  });
+
+  it("asyncDerived(): an abort listener that refreshes sends one request, not two", async () => {
+    const [source, setSource] = signal(0);
+    let calls = 0;
+    const state = asyncDerived(({ signal }) => {
+      source();
+      calls++;
+      if (calls === 1) signal.addEventListener("abort", () => state.refresh());
+      return new Promise<number>(() => {});
+    }, 0);
+    expect(calls).toBe(1);
+    setSource(1);
+    await tick();
+    expect(calls).toBe(2);
+    expect(state.loading()).toBe(true);
+    state.dispose?.();
+  });
+});
+
+describe("openDisposerTransaction()", () => {
+  it("rolls back at once when the build throws", () => {
+    const ran: string[] = [];
+    const node = document.createElement("div");
+    expect(() =>
+      openDisposerTransaction(() => {
+        registerDisposer(node, () => ran.push("a"));
+        throw new Error("build");
+      }),
+    ).toThrow("build");
+    expect(ran).toEqual(["a"]);
+    dispose(node);
+    expect(ran).toEqual(["a"]);
+  });
+
+  it("rolls back later, newest first, what is still registered, once", () => {
+    const ran: string[] = [];
+    const a = document.createElement("div");
+    const b = document.createElement("div");
+    const [value, end] = openDisposerTransaction(() => {
+      registerDisposer(a, () => ran.push("a"));
+      registerDisposer(b, () => ran.push("b"));
+      return 1;
+    });
+    expect(value).toBe(1);
+    dispose(a);
+    expect(ran).toEqual(["a"]);
+    end(false);
+    expect(ran).toEqual(["a", "b"]);
+    end(false);
+    end(true);
+    expect(ran).toEqual(["a", "b"]);
+  });
+
+  it("does not capture what is registered while it waits", () => {
+    const ran: string[] = [];
+    const [, end] = openDisposerTransaction(() => null);
+    const other = document.createElement("div");
+    registerDisposer(other, () => ran.push("other"));
+    end(false);
+    expect(ran).toEqual([]);
+    dispose(other);
+    expect(ran).toEqual(["other"]);
+  });
+
+  it("hands what it kept to the enclosing transaction, which can still roll it back", () => {
+    const ran: string[] = [];
+    const node = document.createElement("div");
+    expect(() =>
+      withDisposerRollback(() => {
+        const [, end] = openDisposerTransaction(() => registerDisposer(node, () => ran.push("kept")));
+        end(true);
+        throw new Error("outer");
+      }),
+    ).toThrow("outer");
+    expect(ran).toEqual(["kept"]);
   });
 });

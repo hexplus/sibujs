@@ -1,4 +1,5 @@
 import { batch } from "../../reactivity/batch";
+import { untracked } from "../../reactivity/track";
 import { trackPending } from "../ssr-context";
 import { effect } from "./effect";
 import { signal } from "./signal";
@@ -130,7 +131,7 @@ export function asyncDerived<T>(
   };
 
   const run = (): void => {
-    tick(); // track so `refresh()` re-runs
+    const ticked = tick(); // track so `refresh()` re-runs
     if (disposed) return;
 
     // Supersede the previous run before starting a new one. First by number, so
@@ -141,8 +142,11 @@ export function asyncDerived<T>(
     // either must not write state: that is what makes disposal final.
     const stale = (): boolean => disposed || currentRun !== runId;
 
-    abortInFlight();
-    if (stale()) return;
+    // Untracked: a signal an abort listener reads is not a dependency. One
+    // that calls `refresh()` queues a re-run of this effect, which starts the
+    // request this run would only have started to abort.
+    untracked(abortInFlight);
+    if (stale() || untracked(tick) !== ticked) return;
     const ac = typeof AbortController !== "undefined" ? new AbortController() : null;
     controller = ac;
 

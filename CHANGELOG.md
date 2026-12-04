@@ -66,12 +66,17 @@ This project follows [Semantic Versioning](https://semver.org/).
   and `lazyModule()` loaded twice. A `resource()` whose fetcher started
   another fetch now waits for that one.
 - `query()`: `onSuccess` could get the old value, or a value written to the
-  key after the request ended, instead of what the request returned. An
-  aborted request no longer calls its `onSuccess`, and one dropped with the
-  cache calls none of its callbacks, as for the observer that started it.
+  key after the request ended, instead of what the request returned. With a
+  custom `structuralSharing`, it gets what that function returned for the
+  request. An aborted request no longer calls its `onSuccess`, and one dropped
+  with the cache calls none of its callbacks, as for the observer that started
+  it.
+- `query()`: the observer that started a request did not call `onSettled` when
+  something reading its state started the next request as soon as it ended.
 - Router: a load from before `clearCache()` could make a newer one start
   twice, put its old component back in the cache, or make the newer load fail
-  with "failed recently".
+  with "failed recently". This includes a `lazy()` loader that calls
+  `clearCache()` itself.
 - `lazyEffect()` and the MobX adapter could not stop an effect whose first run
   asked for it.
 - `lazyEffect()`, `intersection()` and `infiniteScroll()` used the first of
@@ -87,7 +92,13 @@ This project follows [Semantic Versioning](https://semver.org/).
   fetch took over, so a `refetch()` from an abort listener sent a request that
   was then aborted.
 - Router: a component that returned something other than an element left its
-  bindings running, as one that threw did.
+  bindings running, as one that threw did. So did an async component, or async
+  `Suspense` content, that rejected or resolved to something other than an
+  element: what it bound before its first `await` is now released.
+- `infiniteQuery()` and `asyncDerived()`: a signal read by an abort listener of
+  the previous request became a dependency, so its change started over. An
+  `asyncDerived()` abort listener that calls `refresh()` no longer sends a
+  request that is aborted at once.
 - `createTestHarness().teardown()` left bindings running.
 - `waitForSignal()` left a timer that threw later when its predicate threw.
 - `createWebpackConfig()` produced a configuration that webpack refuses.

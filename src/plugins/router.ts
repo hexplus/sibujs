@@ -1,6 +1,6 @@
 import { devWarn, isDev } from "../core/dev";
 import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
-import { dispose, registerDisposer, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, openDisposerTransaction, registerDisposer, withDisposerRollback } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange } from "../core/rendering/range";
@@ -1244,8 +1244,19 @@ class ComponentLoader {
     const epoch = this.epoch;
     let pending = this.moduleLoads.get(cacheKey);
     if (pending === undefined) {
-      pending = plan.load();
+      // Reserved before the loader runs: one that calls `clearCache()` and asks
+      // for the route again gets a load of the new epoch, not this one put back
+      // after the clear. A preload it starts without clearing joins this one.
+      let begin!: (load: unknown) => void;
+      pending = new Promise<unknown>((resolve) => {
+        begin = resolve;
+      });
       this.moduleLoads.set(cacheKey, pending);
+      try {
+        begin(plan.load());
+      } catch (error) {
+        begin(Promise.reject(error));
+      }
     }
 
     let resolved: unknown;
@@ -1309,24 +1320,31 @@ class ComponentLoader {
     // both are entered around this synchronous call only.
     const owner = scope?.owner;
     //
-    // And as a transaction: a component that throws gives back what it
-    // registered, because the error view takes its place.
-    // A synchronous result that is no instance fails inside it too.
-    const invoke = () =>
-      withDisposerRollback(() => {
-        const made = scope ? runWithOwnerScope(scope, component) : component();
-        if (!this.isThenable(made) && !this.isElement(made) && !(depth === 0 && this.isFactoryLike(made))) {
-          this.notAnElement(routePath, made);
-        }
-        return made;
-      });
+    // And as a transaction, which stays undecided until the result is known: a
+    // component that throws, rejects or produces no instance gives back what it
+    // registered, because the error view takes its place. For an async one,
+    // that is what it registered before its first `await`.
+    let end: ((ok: boolean) => void) | undefined;
+    const invoke = () => {
+      const [made, finish] = openDisposerTransaction(() => (scope ? runWithOwnerScope(scope, component) : component()));
+      end = finish;
+      return made;
+    };
     const build = owner ? () => owner.run(invoke) : invoke;
-    const result = scope?.adopt ? inScope(scope.adopt, build) : build();
 
-    // Runtime thenable detection on the *real* invocation — never a second,
-    // speculative call made only to classify. (RC-003)
-    const value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+    let value: unknown;
+    try {
+      const result = scope?.adopt ? inScope(scope.adopt, build) : build();
+      // Runtime thenable detection on the *real* invocation — never a second,
+      // speculative call made only to classify. (RC-003)
+      value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+    } catch (error) {
+      end?.(false);
+      throw error;
+    }
 
+    // A module in place of an instance mounts nothing of this call either.
+    end?.(this.isElement(value));
     if (this.isElement(value)) return value;
 
     if (depth === 0 && this.isFactoryLike(value)) {
@@ -4876,14 +4894,17 @@ export function Suspense(props: {
     if (tornDown || isLoading) return;
     isLoading = true;
     const myGeneration = ++generation;
+    let end: ((ok: boolean) => void) | undefined;
 
     try {
       const owner = contentOwner;
       // Ended before the render: the boundary is gone (see the guard above).
       if (owner === null) return;
-      // A transaction: content that throws gives back what it registered,
-      // because the error view takes its place.
-      const result = owner.run(() => withDisposerRollback(props.nodes));
+      // A transaction, undecided until the content is known: content that
+      // throws, rejects or is no node gives back what it registered, because
+      // the error view takes its place.
+      const [result, finish] = owner.run(() => openDisposerTransaction(props.nodes));
+      end = finish;
       let element: HTMLElement;
       // Thenable by SHAPE, not `instanceof Promise`.
       //
@@ -4908,8 +4929,10 @@ export function Suspense(props: {
       } else {
         element = result as HTMLElement;
       }
+      end(typeof (element as { nodeType?: unknown } | null)?.nodeType === "number");
       settle(myGeneration, true, element);
     } catch (error) {
+      end?.(false);
       console.error("[Suspense] Nodes error:", error);
       // A failed `nodes()` is final: the content's lifecycle ends now — not
       // when the error view is shown, which waits for a paused branch to
