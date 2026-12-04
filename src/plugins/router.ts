@@ -1320,40 +1320,45 @@ class ComponentLoader {
     // both are entered around this synchronous call only.
     const owner = scope?.owner;
     //
-    // And as a transaction, which stays undecided until the result is known: a
-    // component that throws, rejects or produces no instance gives back what it
-    // registered, because the error view takes its place. For an async one,
-    // that is what it registered before its first `await`.
+    // And as a transaction, which stays undecided until the instance is known:
+    // a component that throws, rejects or produces no instance gives back what
+    // it registered, because the error view takes its place. For an async one,
+    // that is what it registered before its first `await`. So does one whose
+    // instance is abandoned first (see `ownedTransaction`).
     let end: ((ok: boolean) => void) | undefined;
     const invoke = () => {
-      const [made, finish] = openDisposerTransaction(() => (scope ? runWithOwnerScope(scope, component) : component()));
+      const [made, finish] = ownedTransaction(() => (scope ? runWithOwnerScope(scope, component) : component()));
       end = finish;
       return made;
     };
     const build = owner ? () => owner.run(invoke) : invoke;
 
-    let value: unknown;
+    let ok = false;
     try {
       const result = scope?.adopt ? inScope(scope.adopt, build) : build();
       // Runtime thenable detection on the *real* invocation — never a second,
       // speculative call made only to classify. (RC-003)
-      value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
-    } catch (error) {
-      end?.(false);
-      throw error;
+      const value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+      if (this.isElement(value)) {
+        ok = true;
+        return value;
+      }
+
+      // A module in place of an instance. What this call registered may be
+      // what the export mounts (a view it built and hands over), so the
+      // instance the export produces decides for both.
+      if (depth === 0 && this.isFactoryLike(value)) {
+        const factory = this.extractFactory(value, routePath);
+        if (epoch === this.epoch) this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
+        const instance = await this.instantiateFactory(factory, route, routePath, scope, depth + 1);
+        ok = true;
+        return instance;
+      }
+
+      return this.notAnElement(routePath, value);
+    } finally {
+      end?.(ok);
     }
-
-    // A module in place of an instance mounts nothing of this call either.
-    end?.(this.isElement(value));
-    if (this.isElement(value)) return value;
-
-    if (depth === 0 && this.isFactoryLike(value)) {
-      const factory = this.extractFactory(value, routePath);
-      if (epoch === this.epoch) this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
-      return this.instantiateFactory(factory, route, routePath, scope, depth + 1);
-    }
-
-    this.notAnElement(routePath, value);
   }
 
   private notAnElement(routePath: string, value: unknown): never {
@@ -2897,9 +2902,35 @@ interface PauseGate {
   closed(): boolean;
   /** Call `fn` on `close()`, unless the returned function was called first. */
   onClose(fn: () => void): () => void;
+  /**
+   * Call `fn` when the outlet's current pass is superseded (`next()`) or the
+   * gate closes, unless the returned function was called first.
+   */
+  onNext(fn: () => void): () => void;
+  /** A new pass started: what waits on the previous one is abandoned. */
+  next(): void;
 }
 
 const NOOP = (): void => {};
+
+/**
+ * `openDisposerTransaction` that also ends as failed when the structural owner
+ * it is opened under ends first: content still pending when its outlet or
+ * boundary is torn down, or its route left, gives back what it registered at
+ * once, not when (or if) it settles.
+ */
+function ownedTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
+  const owner = captureFrozen();
+  const [made, end] = openDisposerTransaction(build);
+  const unwatch = owner.onEnd(() => end(false));
+  return [
+    made,
+    (ok) => {
+      unwatch();
+      end(ok);
+    },
+  ];
+}
 
 // The placeholder route a router holds until its initial location resolves.
 // An outlet rendering nothing for it has not reached an outcome yet: the
@@ -2982,6 +3013,12 @@ const cancellations = new WeakSet<object>();
 function pauseGate(frozen: HeldCheck): PauseGate {
   let closed = false;
   const pending = new Set<() => void>();
+  const passes = new Set<() => void>();
+  const next = () => {
+    const abandoned = [...passes];
+    passes.clear();
+    for (const fn of abandoned) fn();
+  };
   return {
     held: () => closed || frozen(),
     until: () => {
@@ -3010,6 +3047,7 @@ function pauseGate(frozen: HeldCheck): PauseGate {
     close: () => {
       closed = true;
       for (const cancel of [...pending]) cancel();
+      next();
     },
     run: frozen.run,
     frozen,
@@ -3020,6 +3058,13 @@ function pauseGate(frozen: HeldCheck): PauseGate {
         pending.delete(fn);
       };
     },
+    onNext: (fn) => {
+      passes.add(fn);
+      return () => {
+        passes.delete(fn);
+      };
+    },
+    next,
   };
 }
 
@@ -3199,6 +3244,10 @@ async function instantiateScoped(
   if (builds === undefined) building.set(router, (builds = { count: 0, adopting: 0, waiting: new Set() }));
   builds.count++;
   if (adopt) builds.adopting++;
+  // Abandoned with the pass it is for: a newer pass or the outlet's teardown
+  // ends the lifecycle of an instance still being built, and with it what the
+  // instance registered so far, without waiting for it to settle.
+  const abandon = gate?.onNext(() => owner.stop());
   let node: Element;
   try {
     node = await router.instantiateComponent(plan, routeDef, routePath, scope);
@@ -3213,6 +3262,7 @@ async function instantiateScoped(
     owner.stop();
     throw error;
   } finally {
+    abandon?.();
     builds.count--;
     if (adopt) builds.adopting--;
     for (const wait of [...builds.waiting]) {
@@ -3751,6 +3801,8 @@ export function Route(): Node {
     // Claim the latest navigation slot. Any update still in flight for an
     // earlier slot becomes stale and must not mutate the DOM when it resolves.
     const seq = ++navSeq;
+    // A pass still building the previous instance is abandoned now.
+    gate.next();
     // The route as this outlet's owner sees it: the router's route for a
     // top-level outlet, the enclosing instance's route for a nested one.
     const route = scopedRoute(_routerRef.current);
@@ -4206,6 +4258,8 @@ export function KeepAliveRoute(options?: {
     // Claim the latest update slot. Any update still in flight for an earlier
     // slot is now superseded and must not cache, mount, or move anything.
     const seq = ++updateSeq;
+    // A pass still building the previous instance is abandoned now.
+    gate.next();
     const router = _routerRef.current;
 
     const route = scopedRoute(router);
@@ -4907,7 +4961,9 @@ export function Suspense(props: {
       // A transaction, undecided until the content is known: content that
       // throws, rejects or is no node gives back what it registered, because
       // the error view takes its place.
-      const [result, finish] = owner.run(() => openDisposerTransaction(props.nodes));
+      // Ended with the content's lifecycle too: a boundary torn down while the
+      // content is pending releases what it registered at once.
+      const [result, finish] = owner.run(() => ownedTransaction(props.nodes));
       end = finish;
       let element: HTMLElement;
       // Thenable by SHAPE, not `instanceof Promise`.
@@ -5264,6 +5320,8 @@ export function Outlet(): Node {
     built.cancel();
     empty.cancel();
     const seq = ++navSeq;
+    // A pass still building the previous instance is abandoned now.
+    gate.next();
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
     // Outlet never sees the next route, so it leaves its child alone until

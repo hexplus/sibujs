@@ -264,14 +264,26 @@ export function rollBackDisposers(kept: [Node, () => void][]): void {
  * The frame is not left open across the wait, so other work done meanwhile
  * never joins it. Only the first call of `end` counts.
  *
+ * Opened inside another transaction, it stays part of it while undecided: a
+ * rollback of the enclosing one ends this one as failed there and then, before
+ * it settles, and a later `end(true)` keeps nothing. One that the enclosing
+ * transaction committed first is not affected.
+ *
  * @internal
  */
 export function openDisposerTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
   const enclosing = currentDisposerCapture();
   const frame: DisposerCapture = { entries: [], closed: false };
+  // The enclosing transaction's handle on this one: a registration of its own,
+  // on a key nothing else holds, whose rollback ends this one as failed. Handed
+  // up with the rest if the enclosing one succeeds first; dropped by `end`.
+  const link = {} as Node;
+  const cancel = (): void => end(false);
+  if (enclosing) registerDisposer(link, cancel);
   const end = (ok: boolean): void => {
     if (frame.closed) return;
     frame.closed = true;
+    unregisterDisposer(link, cancel);
     const captured = frame.entries.splice(0);
     if (ok) {
       const parent = resolveCapture(enclosing);

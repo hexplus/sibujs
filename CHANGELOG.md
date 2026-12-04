@@ -95,9 +95,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   bindings running, as one that threw did. So did an async component, or async
   `Suspense` content, that rejected or resolved to something other than an
   element: what it bound before its first `await` is now released. So did a
-  `Suspense` fallback that returned something other than an element.
+  `Suspense` fallback that returned something other than an element. An async
+  component still pending when its route was left, or when the render around
+  it failed (inside `withBoundary()`, say), and async `Suspense` content still
+  pending when its boundary was torn down, kept what they had bound until they
+  settled, or for good if they never did. It is released at once.
 - `ErrorBoundary()`: async children that rejected left running what they
-  bound before their first `await`.
+  bound before their first `await`, and so did async children still pending
+  when the boundary was disposed, until they settled.
 - `infiniteQuery()` and `asyncDerived()`: a signal read by an abort listener of
   the previous request became a dependency, so its change started over. An
   `asyncDerived()` abort listener that calls `refresh()` no longer sends a

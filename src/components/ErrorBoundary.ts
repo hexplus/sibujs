@@ -323,10 +323,13 @@ export function ErrorBoundary(
 
           // An async completion may not mutate a boundary that has already been
           // disposed: the container is detached by then, so anything committed
-          // into it is unreachable by any future dispose-walk and leaks.
+          // into it is unreachable by any future dispose-walk and leaks. What
+          // the children bound before their first `await` is released then too,
+          // without waiting for them to settle.
           let asyncDisposed = false;
           registerDisposer(asyncContainer, () => {
             asyncDisposed = true;
+            rollBackDisposers(kept);
           });
 
           (result as unknown as Promise<Element>)
