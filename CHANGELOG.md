@@ -6,6 +6,25 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- No API or behavior changes.
+
+### Performance
+
+Measured against 5.0.2 on the same machine, in alternating runs.
+
+- Writes inside `batch()` cost about what they did before 5.0.2, or less. 5.0.2
+  made them two to three times slower when it began to invalidate what depends
+  on each write at once, and that behavior is kept.
+- Creating a `derived` is about 1.6 times as fast. Since 5.0.0 the engine
+  allocated the state of most deriveds in its long-lived heap, which is slower
+  to allocate in and to collect.
+- Creating an `effect` or a binding is a little faster. Each one created outside
+  a render transaction looked up an index that does not exist in an empty array.
+
 ## [5.0.2] - 2026-12-03
 
 ### Upgrade notes

@@ -373,6 +373,52 @@ section("6. Batch Updates");
   cleanup();
 }
 
+// Many writes that alternate between two sources with one walk each: however
+// wide the graph behind them is, a write that reaches the same subscribers as
+// the one before must not walk it again.
+{
+  const N_FAN = 1_000;
+  const N_PAIRS = 100;
+  for (const [label, shared] of [
+    ["direct effects", false],
+    ["one derived", true],
+  ]) {
+    const [getA, setA] = signal(0);
+    const [getB, setB] = signal(0);
+    const total = derived(() => getA() + getB());
+    let runs = 0;
+    const stops = [];
+    for (let i = 0; i < N_FAN; i++) {
+      stops.push(
+        effect(() => {
+          if (shared) total();
+          else getA() + getB();
+          runs++;
+        }),
+      );
+    }
+    let v = 0;
+    runs = 0;
+    const ITERATIONS = 50;
+    const WARMUP = 10;
+    results.push(
+      runBench(`${fmt(N_PAIRS)} alternating batched pairs, ${label}`, () => {
+        batch(() => {
+          for (let i = 0; i < N_PAIRS; i++) {
+            v++;
+            setA(v);
+            setB(v);
+          }
+        });
+      }, { iterations: ITERATIONS, warmup: WARMUP })
+    );
+    printResult(results.at(-1));
+    expectEqual(`effect runs, ${label}`, runs, N_FAN * (ITERATIONS + WARMUP));
+    for (const stop of stops) stop();
+    total.dispose();
+  }
+}
+
 // ─── 7. DOM element creation ─────────────────────────────────────────────────
 
 section("7. DOM Element Creation (tagFactory)");

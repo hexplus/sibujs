@@ -87,6 +87,9 @@ type SignalWithList = ReactiveSignal & {
   // "have I already recorded this signal for the current sub?" detection
   // without walking the subscriber's dep list.
   __activeNode?: SubNode | null;
+  // The graph epoch at its last walk inside a batch (see
+  // `queueBatchedNotification`).
+  _b?: number;
   // Monotonic version, bumped ONLY when the source's value actually changed.
   // `signal()` bumps it on a non-equal write; `derived()` bumps it only when a
   // recompute produced a value its comparator considers different. Absent on
@@ -253,8 +256,8 @@ let suspendSavedSub: Subscriber | null = null;
 
 // Notification queue for cascading propagation with deduplication.
 let notifyDepth = 0;
-const pendingQueue: Subscriber[] = [];
-const pendingSet = new Set<Subscriber>();
+let pendingQueue: Subscriber[] = [];
+let pendingSet = new Set<Subscriber>();
 
 // Reusable worklist for iterative propagateDirty.
 const propagateStack: ReactiveSignal[] = [];
@@ -1026,9 +1029,9 @@ function hasFrozenOwner(sub: SubWithList): boolean {
 
 // ---------- Epoch counter for retrack-based pruning -----------------------
 
-// Besides stamping runs, the counter moves whenever an edge is added or a run
-// ends, so "unchanged since" means no subscriber has re-run or subscribed (see
-// `queueBatchedNotification`).
+// Besides stamping runs, the counter moves whenever an edge is added, a run ends
+// or a batch ends, so "unchanged since" means the same batch and no subscriber
+// re-run or subscribed (see `queueBatchedNotification`).
 let subscriberEpochCounter = 0;
 
 // ---------- retrack -------------------------------------------------------
@@ -1788,36 +1791,61 @@ export function queueSignalNotification(signal: ReactiveSignal): void {
 // batch is open (a resumed branch calls `settleHeld`), and it must not run them
 // early or clear them.
 // ---------------------------------------------------------------------------
-const batchedSubs = new Set<Subscriber>();
-// The graph epoch at each signal's last walk. Writing the same signal again
-// while nothing has re-run or subscribed reaches exactly the same subscribers,
-// so the walk is skipped: N writes of one signal stay one walk.
-const batchedAt = new Map<ReactiveSignal, number>();
+let heldQueue: Subscriber[] = [];
+let heldSet = new Set<Subscriber>();
 
-/** Invalidate what `signal` reaches, and hold its effects for {@link drainBatchedNotifications}. */
+/** Exchange the held subscribers with the pending ones. */
+function swapHeld(): void {
+  const queue = pendingQueue;
+  const set = pendingSet;
+  pendingQueue = heldQueue;
+  pendingSet = heldSet;
+  heldQueue = queue;
+  heldSet = set;
+}
+
+/**
+ * Invalidate what `signal` reaches, and hold its effects for {@link drainBatchedNotifications}.
+ *
+ * Writing the same signal again while nothing has re-run or subscribed reaches
+ * exactly the same subscribers, so the walk is skipped: N writes of one signal
+ * stay one walk, in whatever order the signals of a batch are written. This
+ * holds for one subscriber too: a computed can have any number behind it.
+ */
 export function queueBatchedNotification(signal: ReactiveSignal): void {
-  if (batchedAt.get(signal) === subscriberEpochCounter) return;
-  batchedAt.set(signal, subscriberEpochCounter);
-  // Walk with the normal machinery, then take back what it queued.
-  const from = pendingQueue.length;
-  queueSignalNotification(signal);
-  for (let i = from; i < pendingQueue.length; i++) {
-    pendingSet.delete(pendingQueue[i]);
-    batchedSubs.add(pendingQueue[i]);
+  const sig = signal as SignalWithList;
+  if (sig._b === subscriberEpochCounter) return;
+  sig._b = subscriberEpochCounter;
+  swapHeld();
+  try {
+    queueSignalNotification(sig);
+  } finally {
+    swapHeld();
   }
-  pendingQueue.length = from;
 }
 
 /** The outermost batch ended: queue the held effects and drain. */
 export function drainBatchedNotifications(): void {
-  batchedAt.clear();
-  for (const sub of batchedSubs) {
-    // No edges left: it was disposed during the batch.
-    if ((sub as SubWithList).depsHead == null || pendingSet.has(sub)) continue;
-    pendingSet.add(sub);
-    pendingQueue.push(sub);
+  // No walk of this batch counts for a later one.
+  subscriberEpochCounter++;
+  const queue = heldQueue;
+  const set = heldSet;
+  // Nothing pending, as usual: the held pair becomes the pending one.
+  if (pendingQueue.length === 0) swapHeld();
+  const merge = set !== pendingSet;
+  for (const sub of queue) {
+    // No edges left: it was disposed during the batch. The drain passes over a
+    // slot whose subscriber is not in the set.
+    if ((sub as SubWithList).depsHead == null) set.delete(sub);
+    else if (merge && !pendingSet.has(sub)) {
+      pendingSet.add(sub);
+      pendingQueue.push(sub);
+    }
   }
-  batchedSubs.clear();
+  if (merge) {
+    queue.length = 0;
+    set.clear();
+  }
   drainNotificationQueue();
 }
 

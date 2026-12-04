@@ -105,7 +105,10 @@ const registrationCaptures = state.captures;
 
 /** The capture a subscriber created right now belongs to. @internal */
 export function currentDisposerCapture(): DisposerCapture | null {
-  return resolveCapture(registrationCaptures[registrationCaptures.length - 1]);
+  // Asked for every subscriber created, and usually nothing is open. Reading
+  // index -1 of the empty array would be many times slower than this test.
+  const open = registrationCaptures.length;
+  return open === 0 ? null : resolveCapture(registrationCaptures[open - 1]);
 }
 
 /**
@@ -144,7 +147,7 @@ export function registerDisposer(node: Node, teardown: () => void): void {
   }
   disposers.push(teardown);
   if (DEV) bindings.count++;
-  const capture = resolveCapture(registrationCaptures[registrationCaptures.length - 1]);
+  const capture = currentDisposerCapture();
   if (capture) capture.entries.push([node, teardown]);
 }
 
@@ -205,7 +208,7 @@ export function withDisposerRollback<T>(build: () => T): T {
   }
   frame.closed = true;
   registrationCaptures.pop();
-  const parent = resolveCapture(registrationCaptures[registrationCaptures.length - 1]);
+  const parent = currentDisposerCapture();
   if (parent) {
     // Hand up only registrations that are still live; ones a dispose() already
     // ran are not the enclosing transaction's to roll back.
