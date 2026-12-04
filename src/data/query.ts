@@ -168,10 +168,24 @@ export interface QueryResult<T> {
 }
 
 /**
+ * A request's result, kept apart from the entry: an `onSuccess` may write
+ * another value to the key before the observers that joined it resume.
+ * `shared` is the default-shared view of `data`, built from `prev` (the entry's
+ * shared view before the commit) only if a default observer asks for it after
+ * the key was written: a key nobody shares never pays for it.
+ */
+interface Success {
+  data: unknown;
+  prev: unknown;
+  shared: unknown;
+  hasShared: boolean;
+}
+
+/**
  * How a request ended, for the observers that joined it. `undefined`: it did
  * not end for its entry, which was abandoned or had nobody left to fetch for.
  */
-type Outcome = "success" | "abort" | Error | undefined;
+type Outcome = Success | "abort" | Error | undefined;
 
 interface CacheEntry {
   data: unknown;
@@ -508,6 +522,21 @@ export function query<T>(
     return value;
   }
 
+  /** `viewOf` for a request's result, which the entry may no longer hold. */
+  function viewOfResult(entry: CacheEntry, result: Success): T {
+    if (result.data === undefined) return undefined as T;
+    if (Object.is(entry.data, result.data)) return viewOf(entry) as T;
+    if (structuralSharing === false) return result.data as T;
+    if (typeof structuralSharing === "function") {
+      return shareSafely(structuralSharing, undefined, result.data as T, false);
+    }
+    if (!result.hasShared) {
+      result.shared = shareSafely<unknown>(true, result.prev, result.data, false);
+      result.hasShared = true;
+    }
+    return result.shared as T;
+  }
+
   /**
    * The only writer of this observer's data. A value equal to what is already
    * held is the same reference (see `viewOf`), so the signal write is a no-op
@@ -658,11 +687,11 @@ export function query<T>(
       if (outcome === undefined) return;
       if (outcome instanceof Error) {
         runCallback("query onError", () => onError?.(outcome));
-      } else if (outcome === "success") {
-        // The value this observer holds (before `select`), not the raw one:
-        // with sharing on, an identical refetch reports the SAME reference
-        // `data` kept.
-        const settledData = viewOf(entry) as T;
+      } else if (outcome !== "abort") {
+        // What the request returned, as this observer sees it (before
+        // `select`): with sharing on, an identical refetch reports the SAME
+        // reference `data` kept.
+        const settledData = viewOfResult(entry, outcome);
         runCallback("query onSuccess", () => onSuccess?.(settledData));
       }
       runCallback("query onSettled", () => onSettled?.());
@@ -719,6 +748,8 @@ export function query<T>(
       if (entry.generation !== generation) return;
       entry.promise = null;
       entry.controller = null;
+      // What `sharedView` would reconcile against: kept, not computed.
+      const prev = entry.hasShared ? entry.shared : undefined;
 
       // ── Cache commit ───────────────────────────────────────────────────
       // Owned by the entry GENERATION, not by this observer. The instance that
@@ -733,12 +764,19 @@ export function query<T>(
       entry.explicit = false;
       entry.dataUpdatedAt = Date.now();
       entry.error = undefined;
-      outcome = "success";
+      const success: Success = { data: result, prev, shared: undefined, hasShared: false };
+      outcome = success;
 
       // Notify every observer of the entry, including this one. Each is
       // isolated: one observer's `select` throwing must not stop the rest of
       // the observers from receiving a result the request genuinely produced.
       notifyListeners(entry.listeners, "query cache listener");
+      // The default observers built the shared view of the result just now:
+      // the same reference is what their callbacks get, whatever comes next.
+      if (entry.hasShared && Object.is(entry.sharedFrom, result)) {
+        success.shared = entry.shared;
+        success.hasShared = true;
+      }
 
       // ── Local commit ───────────────────────────────────────────────────
       // Only if this observer still cares about this key.
@@ -752,7 +790,8 @@ export function query<T>(
       // every single fetch. Only an observer somehow not registered on the
       // entry still needs the commit done for it.
       if (!entry.listeners.has(onCacheUpdate)) onCacheUpdate();
-      const committedResult = viewOf(entry) as T;
+      // What the request returned, even if a reader wrote the key since.
+      const committedResult = viewOfResult(entry, success);
       runCallback("query onSuccess", () => onSuccess?.(committedResult));
     } catch (err) {
       if (entry.generation !== generation) return;

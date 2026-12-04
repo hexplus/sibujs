@@ -243,7 +243,13 @@ export function resource<T, S = void>(
     if (version !== fetchVersion) return replacement ?? undefined;
 
     try {
-      const result = await withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
+      const request = withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
+      // So may the fetcher, before it returns: then this request is abandoned.
+      if (disposed || version !== fetchVersion) {
+        request.catch(() => {});
+        return disposed ? undefined : (replacement ?? undefined);
+      }
+      const result = await request;
 
       // Guard against stale responses
       if (version !== fetchVersion || disposed) return;

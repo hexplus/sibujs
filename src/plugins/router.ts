@@ -1086,6 +1086,9 @@ class ComponentLoader {
   // Keying by route-definition identity makes the cache effective again.
   private routeKeys = new WeakMap<RouteDef, string>();
   private keyCounter = 0;
+  // Advanced by `clearCache()`. A load that started before keeps its result
+  // for its own caller, but writes no cache or error state of the new epoch.
+  private epoch = 0;
 
   constructor(cacheSize = 50, retryDelay = 1000) {
     this.planCache = new LRUCache(cacheSize);
@@ -1126,16 +1129,19 @@ class ComponentLoader {
 
     this.assertNotHot(cacheKey);
 
+    const epoch = this.epoch;
     const loadingPromise = this.doLoadPlan(comp, routePath);
     this.loadingPromises.set(cacheKey, loadingPromise);
 
     try {
       const plan = await loadingPromise;
-      this.planCache.set(cacheKey, plan);
-      this.errorCache.delete(cacheKey); // Clear error on success
+      if (epoch === this.epoch) {
+        this.planCache.set(cacheKey, plan);
+        this.errorCache.delete(cacheKey); // Clear error on success
+      }
       return plan;
     } catch (error) {
-      this.noteError(cacheKey);
+      if (epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
       // Only its own: `clearCache()` may have made room for a newer load.
@@ -1235,6 +1241,7 @@ class ComponentLoader {
 
     this.assertNotHot(cacheKey);
 
+    const epoch = this.epoch;
     let pending = this.moduleLoads.get(cacheKey);
     if (pending === undefined) {
       pending = plan.load();
@@ -1245,7 +1252,7 @@ class ComponentLoader {
     try {
       resolved = await pending;
     } catch (error) {
-      this.noteError(cacheKey);
+      if (epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
       // Only this one: `clearCache()` may have made room for a newer load.
@@ -1253,7 +1260,7 @@ class ComponentLoader {
     }
 
     const factory = this.extractFactory(resolved, routePath);
-    this.planCache.set(cacheKey, { kind: "factory", component: factory });
+    if (epoch === this.epoch) this.planCache.set(cacheKey, { kind: "factory", component: factory });
     return factory;
   }
 
@@ -1287,6 +1294,7 @@ class ComponentLoader {
     // re-read after every wait, and the factory is invoked synchronously after
     // the last check — paused, ended, superseded and current are all decided
     // in the same turn as the call.
+    const epoch = this.epoch;
     const gate = scope?.gate;
     if (gate) {
       while (gate.held()) if (!(await gate.until())) throw gate.cancellation();
@@ -1303,7 +1311,15 @@ class ComponentLoader {
     //
     // And as a transaction: a component that throws gives back what it
     // registered, because the error view takes its place.
-    const invoke = () => withDisposerRollback(() => (scope ? runWithOwnerScope(scope, component) : component()));
+    // A synchronous result that is no instance fails inside it too.
+    const invoke = () =>
+      withDisposerRollback(() => {
+        const made = scope ? runWithOwnerScope(scope, component) : component();
+        if (!this.isThenable(made) && !this.isElement(made) && !(depth === 0 && this.isFactoryLike(made))) {
+          this.notAnElement(routePath, made);
+        }
+        return made;
+      });
     const build = owner ? () => owner.run(invoke) : invoke;
     const result = scope?.adopt ? inScope(scope.adopt, build) : build();
 
@@ -1315,10 +1331,14 @@ class ComponentLoader {
 
     if (depth === 0 && this.isFactoryLike(value)) {
       const factory = this.extractFactory(value, routePath);
-      this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
+      if (epoch === this.epoch) this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
       return this.instantiateFactory(factory, route, routePath, scope, depth + 1);
     }
 
+    this.notAnElement(routePath, value);
+  }
+
+  private notAnElement(routePath: string, value: unknown): never {
     throw new Error(`Component for route "${routePath}" must return Element, got ${typeof value}`);
   }
 
@@ -1425,6 +1445,7 @@ class ComponentLoader {
   }
 
   clearCache(): void {
+    this.epoch++;
     this.planCache.clear();
     this.errorCache.clear();
     this.loadingPromises.clear();

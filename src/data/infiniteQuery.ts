@@ -242,7 +242,8 @@ export function infiniteQuery<TData, TPageParam = number>(
     currentKey = nextKey;
     hasKey = true;
     if (isEnabled()) {
-      abortController?.abort();
+      // Not aborted here: `fetchPage` takes over first, then aborts the
+      // previous request, whose abort listeners may start or join a fetch.
       batch(() => {
         setPages([]);
         setNextPageParam(() => initialPageParam);

@@ -30,8 +30,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   - `infiniteQuery()`: a signal the fetcher reads no longer restarts the query
     when it changes. Put it in the key.
   - `query()`: a `refetch()` that the fetcher or a reader of `fetching` makes
-    joins the request that is starting. As with any request that is running, a
-    fetcher must not `await` its own `refetch()`.
+    joins the request that is starting. So do a `fetchNextPage()` or
+    `fetchPreviousPage()` that an `infiniteQuery()` fetcher makes, and a `get()`
+    that a `lazyModule()` loader makes. As with any request that is running, a
+    fetcher or loader must not `await` its own request: it never ends.
   - `mutation()`, `optimistic()`, `optimisticList()` and `timeline()`: calling
     one of their functions inside an effect does not subscribe that effect.
 
@@ -61,12 +63,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 - A fetcher or loader that asked for its own data again while it started left
   the older request in place of the newer one: `query()` and `resource()`
   `refetch()` could end too early, `infiniteQuery()` sent one request too many,
-  and `lazyModule()` loaded twice.
-- `query()`: an observer that joined a request could get the old value in
-  `onSuccess`. An aborted request no longer calls its `onSuccess`, and one
-  dropped with the cache calls none of its callbacks, as for the observer that
-  started it.
-- Router: a load from before `clearCache()` could make a newer one start twice.
+  and `lazyModule()` loaded twice. A `resource()` whose fetcher started
+  another fetch now waits for that one.
+- `query()`: `onSuccess` could get the old value, or a value written to the
+  key after the request ended, instead of what the request returned. An
+  aborted request no longer calls its `onSuccess`, and one dropped with the
+  cache calls none of its callbacks, as for the observer that started it.
+- Router: a load from before `clearCache()` could make a newer one start
+  twice, put its old component back in the cache, or make the newer load fail
+  with "failed recently".
 - `lazyEffect()` and the MobX adapter could not stop an effect whose first run
   asked for it.
 - `lazyEffect()`, `intersection()` and `infiniteScroll()` used the first of
@@ -76,7 +81,13 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `persisted()` did not store a value written in response to another tab.
 - `workerFn()`: a `run()` started while a worker error was published never
   settled. It is refused.
-- `wasm()`: a `reload()` made while a load was starting loaded the module twice.
+- `wasm()`: a `reload()` made while a load was starting loaded the module
+  twice, and the load it replaced ended before the module was loaded.
+- `infiniteQuery()`: a key change aborted the running page before the new
+  fetch took over, so a `refetch()` from an abort listener sent a request that
+  was then aborted.
+- Router: a component that returned something other than an element left its
+  bindings running, as one that threw did.
 - `createTestHarness().teardown()` left bindings running.
 - `waitForSignal()` left a timer that threw later when its predicate threw.
 - `createWebpackConfig()` produced a configuration that webpack refuses.
