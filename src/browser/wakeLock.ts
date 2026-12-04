@@ -128,6 +128,8 @@ export function wakeLock(): {
     if (disposed) return;
     desire = true;
     syncReleasedState();
+    // That can publish `active`, and a reader may have disposed or released.
+    if (!desire) return;
 
     // Already holding a live lock — idempotent.
     if (current && !current.released) {
@@ -268,11 +270,11 @@ export function wakeLock(): {
 
     const held = current;
     current = null;
-    // The final publication, made while still permitted. `disposed` is set
-    // immediately afterwards so nothing — including a request still in flight —
-    // can publish again.
-    setActive(false);
+    // Set before the final publication, so a reader woken by it cannot ask for
+    // a lock that nothing would release. After it nothing publishes again, a
+    // request still in flight included.
     disposed = true;
+    setActive(false);
 
     if (held && !held.released) {
       held.release().catch((err) => {

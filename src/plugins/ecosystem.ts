@@ -7,6 +7,8 @@
  * Provides adapters for common testing frameworks, bundlers, and CI/CD pipelines.
  */
 
+import { dispose, withDisposerRollback } from "../core/rendering/dispose";
+
 // ─── Testing Framework Adapters ─────────────────────────────────────────────
 
 /**
@@ -16,25 +18,30 @@
 export function createTestHarness() {
   let container: HTMLElement;
 
+  // Detaching is not enough: bindings live on in a detached tree, so each test
+  // would leave its subscriptions behind.
+  function teardown(): void {
+    if (!container) return;
+    dispose(container);
+    container.remove();
+  }
+
   return {
-    /** Set up a clean DOM container before each test */
+    /** Set up a clean DOM container before each test, replacing an earlier one */
     setup(): HTMLElement {
+      teardown();
       container = document.createElement("div");
       container.setAttribute("data-sibu-test", "true");
       document.body.appendChild(container);
       return container;
     },
 
-    /** Tear down the DOM container after each test */
-    teardown(): void {
-      if (container?.parentNode) {
-        container.parentNode.removeChild(container);
-      }
-    },
+    /** Dispose what the test rendered and remove the DOM container */
+    teardown,
 
     /** Render a component into the test container */
     render(component: (() => HTMLElement) | HTMLElement): HTMLElement {
-      const el = typeof component === "function" ? component() : component;
+      const el = typeof component === "function" ? withDisposerRollback(component) : component;
       container.appendChild(el);
       return el;
     },
@@ -77,12 +84,34 @@ export function createTestHarness() {
 
 // ─── Bundler Integration ────────────────────────────────────────────────────
 
+/** The package's ESM entry points under `dist/`, as in `exports` of package.json. */
+const PACKAGE_ENTRIES: Record<string, string> = {
+  sibujs: "index",
+  "sibujs/data": "data",
+  "sibujs/browser": "browser",
+  "sibujs/patterns": "patterns",
+  "sibujs/motion": "motion",
+  "sibujs/widgets": "widgets",
+  "sibujs/ssr": "ssr",
+  "sibujs/ssr/dom": "ssr-dom",
+  "sibujs/devtools": "devtools",
+  "sibujs/performance": "performance",
+  "sibujs/ecosystem": "ecosystem",
+  "sibujs/plugins": "plugins",
+  "sibujs/build": "build",
+  "sibujs/testing": "testing",
+  "sibujs/extras": "extras",
+};
+
 /**
  * Metadata for bundler plugins to consume.
- * Provides information about SibuJS module structure for tree-shaking optimization.
+ *
+ * @deprecated Use `generateImportMap()` from `sibujs/build` for an import map.
+ * The published package has only the entry points in its `exports`; the names in
+ * `modules` are features grouped by topic, not modules that can be imported.
  */
 export const bundlerMetadata = {
-  name: "sibu" as const,
+  name: "sibujs" as const,
   sideEffects: false as const,
   modules: {
     core: ["html", "mount", "each", "slots", "fragment", "catch", "portal", "directives"],
@@ -93,16 +122,15 @@ export const bundlerMetadata = {
     advanced: ["globalStore", "machine", "optimistic", "timeTravel", "scheduler", "plugin"],
   } as Record<string, string[]>,
 
-  /** Generate import map for module resolution */
-  generateImportMap(base: string = "/node_modules/sibu/"): Record<string, string> {
+  /**
+   * The import map entries of the package's entry points.
+   *
+   * @param base URL the package is served from.
+   */
+  generateImportMap(base: string = "/node_modules/sibujs/"): Record<string, string> {
+    const root = base.endsWith("/") ? base : `${base}/`;
     const map: Record<string, string> = {};
-    for (const [category, modules] of Object.entries(this.modules)) {
-      for (const mod of modules) {
-        // Hooks live in src/core/, everything else lives under its own category directory
-        const dir = category === "hooks" ? "core" : category;
-        map[`sibu/${mod}`] = `${base}src/${dir}/${mod}.js`;
-      }
-    }
+    for (const [specifier, file] of Object.entries(PACKAGE_ENTRIES)) map[specifier] = `${root}dist/${file}.js`;
     return map;
   },
 };

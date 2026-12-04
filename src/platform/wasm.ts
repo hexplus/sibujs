@@ -145,6 +145,16 @@ export function wasm<T extends object = Record<string, unknown>>(
    * It simply loses the right to publish reactive state.
    */
   let runId = 0;
+  // The newest run, which a run replaced while it started waits for.
+  let latest: Promise<void> = Promise.resolve();
+
+  function start(): Promise<void> {
+    const run = runId + 1;
+    const pending = load();
+    // Unless a newer run started while this one did.
+    if (run === runId) latest = pending;
+    return pending;
+  }
 
   async function load() {
     const myRun = ++runId;
@@ -152,6 +162,9 @@ export function wasm<T extends object = Record<string, unknown>>(
     setLoading(true);
     setError(null);
     setInstance(null);
+    // A reader that called reload() started a newer run, and this one would
+    // only load the same module again: it ends with that run.
+    if (myRun !== runId) return latest;
 
     try {
       // Forward the WHOLE config — including `allowedOrigins` /
@@ -173,14 +186,14 @@ export function wasm<T extends object = Record<string, unknown>>(
   }
 
   // Start loading immediately
-  load();
+  start();
 
   return {
     instance,
     loading,
     error,
     ready: () => instance() !== null,
-    reload: load,
+    reload: start,
   };
 }
 

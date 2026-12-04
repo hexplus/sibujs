@@ -2,7 +2,7 @@
 // TESTING UTILITIES
 // ============================================================================
 
-import { replaceChildrenSafely } from "../core/rendering/dispose";
+import { replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { globalSingleton } from "../utils/globalSingleton";
 import { queryByAttribute } from "./queries";
 
@@ -46,7 +46,8 @@ export function render(component: () => HTMLElement): {
   document.body.appendChild(container);
   _renderedContainers.add(container);
 
-  const element = component();
+  // A transaction: a component that throws leaves no bindings to later tests.
+  const element = withDisposerRollback(component);
   container.appendChild(element);
 
   function getByText(text: string): HTMLElement | null {

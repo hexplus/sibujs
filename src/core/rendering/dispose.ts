@@ -162,11 +162,13 @@ export function registerDisposer(node: Node, teardown: () => void): void {
  * though the half-built nodes were never returned to the caller.
  *
  * On success the registrations stay, and an enclosing transaction inherits
- * them, so an outer failure rolls back nested successful work too.
+ * them, so an outer failure rolls back nested successful work too. They are
+ * also added to `kept`, if given, for an owner that learns only later that the
+ * build failed (see {@link rollBackDisposers}).
  *
  * @internal
  */
-export function withDisposerRollback<T>(build: () => T): T {
+export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void][]): T {
   const frame: DisposerCapture = { entries: [], closed: false };
   const captured = frame.entries;
   registrationCaptures.push(frame);
@@ -223,8 +225,89 @@ export function withDisposerRollback<T>(build: () => T): T {
   // alive: the live ones now belong to the parent (or to nobody), and the
   // disposed ones are gone. Registrations made later resolve through
   // `forwardTo`, never into this array.
+  if (kept) for (const entry of captured) kept.push(entry);
   captured.length = 0;
   return result;
+}
+
+/** Thrown inside a transaction only to make it roll back. */
+const ROLL_BACK = {};
+
+/**
+ * Roll back registrations kept from a transaction that succeeded (see the
+ * `kept` of {@link withDisposerRollback}), as if it had thrown: what is still
+ * registered runs and is unregistered, newest first, and what those teardowns
+ * register is drained too. `kept` is emptied.
+ *
+ * @internal
+ */
+export function rollBackDisposers(kept: [Node, () => void][]): void {
+  try {
+    withDisposerRollback(() => {
+      const frame = currentDisposerCapture();
+      for (const entry of kept.splice(0)) frame?.entries.push(entry);
+      throw ROLL_BACK;
+    });
+  } catch (err) {
+    if (err !== ROLL_BACK) throw err;
+  }
+}
+
+/**
+ * {@link withDisposerRollback} for a build whose outcome is known only later,
+ * such as an async component: whether its promise resolves to something that
+ * can be mounted. What `build` registers, and what the subscribers it created
+ * register meanwhile, is kept until `end` is called: `end(false)` rolls it back,
+ * `end(true)` keeps it as a transaction that succeeded. A `build` that throws
+ * is rolled back at once and the error rethrown.
+ *
+ * The frame is not left open across the wait, so other work done meanwhile
+ * never joins it. Only the first call of `end` counts.
+ *
+ * Opened inside another transaction, it stays part of it while undecided: a
+ * rollback of the enclosing one ends this one as failed there and then, before
+ * it settles, and a later `end(true)` keeps nothing. One that the enclosing
+ * transaction committed first is not affected.
+ *
+ * @internal
+ */
+export function openDisposerTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
+  const enclosing = currentDisposerCapture();
+  const frame: DisposerCapture = { entries: [], closed: false };
+  // The enclosing transaction's handle on this one: a registration of its own,
+  // on a key nothing else holds, whose rollback ends this one as failed. Handed
+  // up with the rest if the enclosing one succeeds first; dropped by `end`.
+  const link = {} as Node;
+  const cancel = (): void => end(false);
+  if (enclosing) registerDisposer(link, cancel);
+  const end = (ok: boolean): void => {
+    if (frame.closed) return;
+    frame.closed = true;
+    unregisterDisposer(link, cancel);
+    const captured = frame.entries.splice(0);
+    if (ok) {
+      const parent = resolveCapture(enclosing);
+      if (parent) {
+        for (const entry of captured) {
+          if (elementDisposers.get(entry[0])?.includes(entry[1])) parent.entries.push(entry);
+        }
+        frame.forwardTo = parent;
+      }
+      return;
+    }
+    rollBackDisposers(captured);
+  };
+  registrationCaptures.push(frame);
+  let result: T;
+  try {
+    result = build();
+  } catch (err) {
+    registrationCaptures.pop();
+    end(false);
+    throw err;
+  }
+  registrationCaptures.pop();
+  return [result, end];
 }
 
 /**

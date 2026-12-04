@@ -102,7 +102,8 @@ export function infiniteScroll(options: {
 
     createdObserver = new IntersectionObserver(
       (entries) => {
-        const entry = entries[0];
+        // Entries queue up in order; only the last one tells where it is now.
+        const entry = entries[entries.length - 1];
         if (!entry?.isIntersecting) return;
 
         // Snapshot the FULL attachment identity before any caller code runs, so

@@ -18,9 +18,12 @@ export function idle(timeout: number = 60000): { idle: () => boolean; dispose: (
   }
 
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let disposed = false;
 
   function resetTimer() {
     setIdle(false);
+    // A reader of `idle` ran just now and may have disposed this.
+    if (disposed) return;
     if (timer !== null) clearTimeout(timer);
     timer = setTimeout(() => {
       setIdle(true);
@@ -35,6 +38,7 @@ export function idle(timeout: number = 60000): { idle: () => boolean; dispose: (
   resetTimer();
 
   function dispose() {
+    disposed = true;
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;

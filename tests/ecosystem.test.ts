@@ -81,7 +81,7 @@ describe("createTestHarness", () => {
 
 describe("bundlerMetadata", () => {
   it("has the correct name", () => {
-    expect(bundlerMetadata.name).toBe("sibu");
+    expect(bundlerMetadata.name).toBe("sibujs");
   });
 
   it("has sideEffects set to false", () => {
@@ -107,30 +107,16 @@ describe("bundlerMetadata", () => {
     expect(bundlerMetadata.modules.plugins).toContain("i18n");
   });
 
-  it("generateImportMap returns a proper map with default base", () => {
+  it("generateImportMap maps the package's entry points", () => {
     const map = bundlerMetadata.generateImportMap();
-    // Hooks should map to core directory
-    expect(map["sibu/signal"]).toBe("/node_modules/sibu/src/core/signal.js");
-    expect(map["sibu/effect"]).toBe("/node_modules/sibu/src/core/effect.js");
-    // Core modules map to core directory
-    expect(map["sibu/html"]).toBe("/node_modules/sibu/src/core/html.js");
-    // Plugins map to plugins directory
-    expect(map["sibu/router"]).toBe("/node_modules/sibu/src/plugins/router.js");
+    expect(map.sibujs).toBe("/node_modules/sibujs/dist/index.js");
+    expect(map["sibujs/plugins"]).toBe("/node_modules/sibujs/dist/plugins.js");
+    expect(map["sibujs/ssr/dom"]).toBe("/node_modules/sibujs/dist/ssr-dom.js");
   });
 
   it("generateImportMap uses a custom base path", () => {
-    const map = bundlerMetadata.generateImportMap("/lib/sibu/");
-    expect(map["sibu/html"]).toBe("/lib/sibu/src/core/html.js");
-    expect(map["sibu/router"]).toBe("/lib/sibu/src/plugins/router.js");
-  });
-
-  it("generateImportMap includes an entry for every module", () => {
-    const map = bundlerMetadata.generateImportMap();
-    let totalModules = 0;
-    for (const modules of Object.values(bundlerMetadata.modules)) {
-      totalModules += modules.length;
-    }
-    expect(Object.keys(map)).toHaveLength(totalModules);
+    const map = bundlerMetadata.generateImportMap("/lib/sibujs/");
+    expect(map["sibujs/plugins"]).toBe("/lib/sibujs/dist/plugins.js");
   });
 });
 

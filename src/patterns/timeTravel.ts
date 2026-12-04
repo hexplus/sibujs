@@ -1,6 +1,7 @@
 import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
+import { untracked } from "../reactivity/track";
 
 // ============================================================================
 // TIME-TRAVEL DEBUGGING
@@ -47,14 +48,16 @@ export function timeline<T>(initial: T, maxHistory = 100): TimeTravelReturn<T> {
   const canUndo = derived(() => index() > 0);
   const canRedo = derived(() => index() < history().length - 1);
 
+  // The functions that write read the position untracked: an effect that calls
+  // one of them must not run again each time the timeline moves.
   function set(next: T | ((prev: T) => T)): void {
-    const current = value();
-    const newValue = typeof next === "function" ? (next as (prev: T) => T)(current) : next;
+    const current = untracked(value);
+    const newValue = typeof next === "function" ? untracked(() => (next as (prev: T) => T)(current)) : next;
 
     if (Object.is(newValue, current)) return;
 
-    const hist = history();
-    const idx = index();
+    const hist = untracked(history);
+    const idx = untracked(index);
 
     // Discard any redo history
     const newHistory = hist.slice(0, idx + 1);
@@ -76,14 +79,14 @@ export function timeline<T>(initial: T, maxHistory = 100): TimeTravelReturn<T> {
   }
 
   function undo(): void {
-    if (canUndo()) {
-      setIndex(index() - 1);
+    if (untracked(canUndo)) {
+      setIndex((i) => i - 1);
     }
   }
 
   function redo(): void {
-    if (canRedo()) {
-      setIndex(index() + 1);
+    if (untracked(canRedo)) {
+      setIndex((i) => i + 1);
     }
   }
 
@@ -95,7 +98,7 @@ export function timeline<T>(initial: T, maxHistory = 100): TimeTravelReturn<T> {
   }
 
   function jumpTo(targetIndex: number): void {
-    const hist = history();
+    const hist = untracked(history);
     // An integer, not just in range: `0.5` used to be stored as the index, so
     // `history()[index()]` was undefined and undo/set worked from a position
     // that does not exist.

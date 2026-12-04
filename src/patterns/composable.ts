@@ -60,8 +60,9 @@ export function withBoundary(
     wrapper.setAttribute("data-sibu-boundary", name);
 
     try {
-      const el = component(props);
-      wrapper.appendChild(el);
+      // A transaction: a component that throws gives back what it registered.
+      // The fallback replaces it, so nothing could dispose it later.
+      withDisposerRollback(() => wrapper.appendChild(component(props)));
     } catch (error) {
       const errorEl = document.createElement("div");
       errorEl.setAttribute("data-sibu-boundary-error", name);

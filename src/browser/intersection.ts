@@ -34,7 +34,8 @@ export function intersection(options?: IntersectionObserverInit): IntersectionRe
 
     observer = new IntersectionObserver((entries) => {
       if (observation !== generation) return;
-      const entry = entries[0];
+      // Entries queue up in order; only the last one tells where it is now.
+      const entry = entries[entries.length - 1];
       if (entry) {
         setIsIntersecting(entry.isIntersecting);
         setRatio(entry.intersectionRatio);

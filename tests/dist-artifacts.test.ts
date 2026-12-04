@@ -545,6 +545,16 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // 13,810 B to 13,847 B (+37 B), "signal, each, li, ul, mount" 15,584 B to
     // 15,632 B (+48 B). "signal only" grew within its limit (+25 B).
     //
+    // Raw cap 102,239 B to 102,414 B and gzip cap 37,445 B to 37,506 B:
+    // `ErrorBoundary` releases what async children bound before their first
+    // `await` when they reject, as it already did for children that throw.
+    // `withDisposerRollback()` keeps a successful build's registrations for an
+    // owner that learns later that it failed, and `rollBackDisposers()` runs
+    // them through the same rollback. Measured: raw 102,101 B to 102,276 B,
+    // gzip 37,126 B to 37,187 B (+175 B raw, +61 B gzip). The bundled apps grew
+    // within their limits: "signal, div, mount" +8 B, "signal, each, li, ul,
+    // mount" +9 B.
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.

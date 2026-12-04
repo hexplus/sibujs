@@ -1,6 +1,6 @@
 import { devWarn, isDev } from "../core/dev";
 import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
-import { dispose, registerDisposer } from "../core/rendering/dispose";
+import { dispose, openDisposerTransaction, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange } from "../core/rendering/range";
@@ -1086,6 +1086,9 @@ class ComponentLoader {
   // Keying by route-definition identity makes the cache effective again.
   private routeKeys = new WeakMap<RouteDef, string>();
   private keyCounter = 0;
+  // Advanced by `clearCache()`. A load that started before keeps its result
+  // for its own caller, but writes no cache or error state of the new epoch.
+  private epoch = 0;
 
   constructor(cacheSize = 50, retryDelay = 1000) {
     this.planCache = new LRUCache(cacheSize);
@@ -1126,19 +1129,23 @@ class ComponentLoader {
 
     this.assertNotHot(cacheKey);
 
+    const epoch = this.epoch;
     const loadingPromise = this.doLoadPlan(comp, routePath);
     this.loadingPromises.set(cacheKey, loadingPromise);
 
     try {
       const plan = await loadingPromise;
-      this.planCache.set(cacheKey, plan);
-      this.errorCache.delete(cacheKey); // Clear error on success
+      if (epoch === this.epoch) {
+        this.planCache.set(cacheKey, plan);
+        this.errorCache.delete(cacheKey); // Clear error on success
+      }
       return plan;
     } catch (error) {
-      this.noteError(cacheKey);
+      if (epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
-      this.loadingPromises.delete(cacheKey);
+      // Only its own: `clearCache()` may have made room for a newer load.
+      if (this.loadingPromises.get(cacheKey) === loadingPromise) this.loadingPromises.delete(cacheKey);
     }
   }
 
@@ -1234,25 +1241,37 @@ class ComponentLoader {
 
     this.assertNotHot(cacheKey);
 
+    const epoch = this.epoch;
     let pending = this.moduleLoads.get(cacheKey);
-    const owner = pending === undefined;
     if (pending === undefined) {
-      pending = plan.load();
+      // Reserved before the loader runs: one that calls `clearCache()` and asks
+      // for the route again gets a load of the new epoch, not this one put back
+      // after the clear. A preload it starts without clearing joins this one.
+      let begin!: (load: unknown) => void;
+      pending = new Promise<unknown>((resolve) => {
+        begin = resolve;
+      });
       this.moduleLoads.set(cacheKey, pending);
+      try {
+        begin(plan.load());
+      } catch (error) {
+        begin(Promise.reject(error));
+      }
     }
 
     let resolved: unknown;
     try {
       resolved = await pending;
     } catch (error) {
-      this.noteError(cacheKey);
+      if (epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
-      if (owner) this.moduleLoads.delete(cacheKey);
+      // Only this one: `clearCache()` may have made room for a newer load.
+      if (this.moduleLoads.get(cacheKey) === pending) this.moduleLoads.delete(cacheKey);
     }
 
     const factory = this.extractFactory(resolved, routePath);
-    this.planCache.set(cacheKey, { kind: "factory", component: factory });
+    if (epoch === this.epoch) this.planCache.set(cacheKey, { kind: "factory", component: factory });
     return factory;
   }
 
@@ -1286,6 +1305,7 @@ class ComponentLoader {
     // re-read after every wait, and the factory is invoked synchronously after
     // the last check — paused, ended, superseded and current are all decided
     // in the same turn as the call.
+    const epoch = this.epoch;
     const gate = scope?.gate;
     if (gate) {
       while (gate.held()) if (!(await gate.until())) throw gate.cancellation();
@@ -1299,22 +1319,49 @@ class ComponentLoader {
     // the instance is replaced. Nothing stays installed across an `await`:
     // both are entered around this synchronous call only.
     const owner = scope?.owner;
-    const invoke = () => (scope ? runWithOwnerScope(scope, component) : component());
+    //
+    // And as a transaction, which stays undecided until the instance is known:
+    // a component that throws, rejects or produces no instance gives back what
+    // it registered, because the error view takes its place. For an async one,
+    // that is what it registered before its first `await`. So does one whose
+    // instance is abandoned first (see `ownedTransaction`).
+    let end: ((ok: boolean) => void) | undefined;
+    const invoke = () => {
+      const [made, finish] = ownedTransaction(() => (scope ? runWithOwnerScope(scope, component) : component()));
+      end = finish;
+      return made;
+    };
     const build = owner ? () => owner.run(invoke) : invoke;
-    const result = scope?.adopt ? inScope(scope.adopt, build) : build();
 
-    // Runtime thenable detection on the *real* invocation — never a second,
-    // speculative call made only to classify. (RC-003)
-    const value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+    let ok = false;
+    try {
+      const result = scope?.adopt ? inScope(scope.adopt, build) : build();
+      // Runtime thenable detection on the *real* invocation — never a second,
+      // speculative call made only to classify. (RC-003)
+      const value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+      if (this.isElement(value)) {
+        ok = true;
+        return value;
+      }
 
-    if (this.isElement(value)) return value;
+      // A module in place of an instance. What this call registered may be
+      // what the export mounts (a view it built and hands over), so the
+      // instance the export produces decides for both.
+      if (depth === 0 && this.isFactoryLike(value)) {
+        const factory = this.extractFactory(value, routePath);
+        if (epoch === this.epoch) this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
+        const instance = await this.instantiateFactory(factory, route, routePath, scope, depth + 1);
+        ok = true;
+        return instance;
+      }
 
-    if (depth === 0 && this.isFactoryLike(value)) {
-      const factory = this.extractFactory(value, routePath);
-      this.planCache.set(this.keyFor(route), { kind: "factory", component: factory });
-      return this.instantiateFactory(factory, route, routePath, scope, depth + 1);
+      return this.notAnElement(routePath, value);
+    } finally {
+      end?.(ok);
     }
+  }
 
+  private notAnElement(routePath: string, value: unknown): never {
     throw new Error(`Component for route "${routePath}" must return Element, got ${typeof value}`);
   }
 
@@ -1421,6 +1468,7 @@ class ComponentLoader {
   }
 
   clearCache(): void {
+    this.epoch++;
     this.planCache.clear();
     this.errorCache.clear();
     this.loadingPromises.clear();
@@ -2854,9 +2902,37 @@ interface PauseGate {
   closed(): boolean;
   /** Call `fn` on `close()`, unless the returned function was called first. */
   onClose(fn: () => void): () => void;
+  /**
+   * Call `fn` when the outlet's current pass is superseded (`next()`) or the
+   * gate closes, unless the returned function was called first.
+   */
+  onNext(fn: () => void): () => void;
+  /** A new pass started: what waits on the previous one is abandoned. */
+  next(): void;
 }
 
 const NOOP = (): void => {};
+
+/**
+ * `openDisposerTransaction` that also ends as failed when the structural owner
+ * it is opened under ends first: content still pending when its outlet or
+ * boundary is torn down, or its route left, gives back what it registered at
+ * once, not when (or if) it settles.
+ */
+function ownedTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
+  const owner = captureFrozen();
+  const [made, end] = openDisposerTransaction(build);
+  // Untracked: the owner may end inside a tracked run, and the rollback runs
+  // teardowns, whose reads are no dependency of that run.
+  const unwatch = owner.onEnd(() => untracked(() => end(false)));
+  return [
+    made,
+    (ok) => {
+      unwatch();
+      end(ok);
+    },
+  ];
+}
 
 // The placeholder route a router holds until its initial location resolves.
 // An outlet rendering nothing for it has not reached an outcome yet: the
@@ -2939,6 +3015,17 @@ const cancellations = new WeakSet<object>();
 function pauseGate(frozen: HeldCheck): PauseGate {
   let closed = false;
   const pending = new Set<() => void>();
+  const passes = new Set<() => void>();
+  // Untracked: what it runs is teardown (the abandoned instance's lifecycle
+  // and what it registered), and the outlet's update calls it. A signal a
+  // teardown reads is no dependency of the update; tracked, its change re-ran
+  // the update and restarted the page that took over.
+  const next = () =>
+    untracked(() => {
+      const abandoned = [...passes];
+      passes.clear();
+      for (const fn of abandoned) fn();
+    });
   return {
     held: () => closed || frozen(),
     until: () => {
@@ -2967,6 +3054,7 @@ function pauseGate(frozen: HeldCheck): PauseGate {
     close: () => {
       closed = true;
       for (const cancel of [...pending]) cancel();
+      next();
     },
     run: frozen.run,
     frozen,
@@ -2977,6 +3065,13 @@ function pauseGate(frozen: HeldCheck): PauseGate {
         pending.delete(fn);
       };
     },
+    onNext: (fn) => {
+      passes.add(fn);
+      return () => {
+        passes.delete(fn);
+      };
+    },
+    next,
   };
 }
 
@@ -3156,6 +3251,10 @@ async function instantiateScoped(
   if (builds === undefined) building.set(router, (builds = { count: 0, adopting: 0, waiting: new Set() }));
   builds.count++;
   if (adopt) builds.adopting++;
+  // Abandoned with the pass it is for: a newer pass or the outlet's teardown
+  // ends the lifecycle of an instance still being built, and with it what the
+  // instance registered so far, without waiting for it to settle.
+  const abandon = gate?.onNext(() => owner.stop());
   let node: Element;
   try {
     node = await router.instantiateComponent(plan, routeDef, routePath, scope);
@@ -3170,6 +3269,7 @@ async function instantiateScoped(
     owner.stop();
     throw error;
   } finally {
+    abandon?.();
     builds.count--;
     if (adopt) builds.adopting--;
     for (const wait of [...builds.waiting]) {
@@ -3702,12 +3802,18 @@ export function Route(): Node {
   const update = async () => {
     // Tracked, so an outlet built before `createRouter()` renders once it runs.
     routerRevision();
-    if (routeTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (routeTorn || !router) return;
     empty.cancel();
 
     // Claim the latest navigation slot. Any update still in flight for an
     // earlier slot becomes stale and must not mutate the DOM when it resolves.
     const seq = ++navSeq;
+    // A pass still building the previous instance is abandoned now. Its
+    // teardown is application code: it may tear this outlet down, start a
+    // newer pass or destroy the router, and then this pass is over.
+    gate.next();
+    if (routeTorn || seq !== navSeq || _routerRef.current !== router) return;
     // The route as this outlet's owner sees it: the router's route for a
     // top-level outlet, the enclosing instance's route for a nested one.
     const route = scopedRoute(_routerRef.current);
@@ -4156,14 +4262,18 @@ export function KeepAliveRoute(options?: {
 
   const update = async () => {
     routerRevision();
-    if (kaTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (kaTorn || !router) return;
     built.cancel();
     empty.cancel();
 
     // Claim the latest update slot. Any update still in flight for an earlier
     // slot is now superseded and must not cache, mount, or move anything.
     const seq = ++updateSeq;
-    const router = _routerRef.current;
+    // A pass still building the previous instance is abandoned now, by
+    // application code that may end this pass (see `Route`).
+    gate.next();
+    if (kaTorn || seq !== updateSeq || _routerRef.current !== router) return;
 
     const route = scopedRoute(router);
     const match = router["matcher"].match(route.path);
@@ -4813,11 +4923,14 @@ export function Suspense(props: {
     if (!anchor.parentNode) return;
 
     let fallback: HTMLElement | (() => HTMLElement) | undefined;
+    let end: ((ok: boolean) => void) | undefined;
     try {
       const factory = props.fallback;
       if (typeof factory === "function") {
         const owner = (fallbackOwner = frozen.run(() => structuralBinding(NOOP)));
-        fallback = owner.run(factory);
+        // A transaction, like the content below: a fallback that throws, or is
+        // no element, gives back what it registered.
+        [fallback, end] = owner.run(() => openDisposerTransaction(factory));
       } else fallback = factory;
     } catch (error) {
       console.error("[Suspense] Fallback error:", error);
@@ -4830,7 +4943,9 @@ export function Suspense(props: {
     // the fallback was then dropped in silence while the promise stayed
     // pending — a boundary showing nothing at all. `nodeType === 1` is what
     // "is an element" actually means, in any realm.
-    if (!fallback || (fallback as unknown as Node).nodeType !== 1) {
+    const isElement = !!fallback && (fallback as unknown as Node).nodeType === 1;
+    end?.(isElement);
+    if (!isElement) {
       endFallback();
       return;
     }
@@ -4850,12 +4965,19 @@ export function Suspense(props: {
     if (tornDown || isLoading) return;
     isLoading = true;
     const myGeneration = ++generation;
+    let end: ((ok: boolean) => void) | undefined;
 
     try {
       const owner = contentOwner;
       // Ended before the render: the boundary is gone (see the guard above).
       if (owner === null) return;
-      const result = owner.run(props.nodes);
+      // A transaction, undecided until the content is known: content that
+      // throws, rejects or is no node gives back what it registered, because
+      // the error view takes its place.
+      // Ended with the content's lifecycle too: a boundary torn down while the
+      // content is pending releases what it registered at once.
+      const [result, finish] = owner.run(() => ownedTransaction(props.nodes));
+      end = finish;
       let element: HTMLElement;
       // Thenable by SHAPE, not `instanceof Promise`.
       //
@@ -4880,8 +5002,10 @@ export function Suspense(props: {
       } else {
         element = result as HTMLElement;
       }
+      end(typeof (element as { nodeType?: unknown } | null)?.nodeType === "number");
       settle(myGeneration, true, element);
     } catch (error) {
+      end?.(false);
       console.error("[Suspense] Nodes error:", error);
       // A failed `nodes()` is final: the content's lifecycle ends now — not
       // when the error view is shown, which waits for a paused branch to
@@ -5205,10 +5329,15 @@ export function Outlet(): Node {
 
   const update = async () => {
     routerRevision();
-    if (outletTorn || !_routerRef.current) return;
+    const router = _routerRef.current;
+    if (outletTorn || !router) return;
     built.cancel();
     empty.cancel();
     const seq = ++navSeq;
+    // A pass still building the previous instance is abandoned now, by
+    // application code that may end this pass (see `Route`).
+    gate.next();
+    if (outletTorn || seq !== navSeq || _routerRef.current !== router) return;
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
     // Outlet never sees the next route, so it leaves its child alone until

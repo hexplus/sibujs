@@ -1,5 +1,6 @@
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
+import { untracked } from "../reactivity/track";
 
 // ============================================================================
 // OPTIMISTIC UPDATES
@@ -18,18 +19,14 @@ import { batch } from "../reactivity/batch";
  * `() => api.like().catch((err) => { showError(err); throw err; })`; rethrow
  * so the value still reverts.
  *
- * CONCURRENCY MODEL — last writer wins, deliberately.
+ * CONCURRENCY MODEL: the last writer wins, and a failure reverts only itself.
  *
- * A scalar has exactly one logical row, so "which operation owns the value" and
- * "which operation started last" are the same question. Each operation is tagged
- * with a version counter and only settles the value if no newer operation has
- * started since. That is a coherent model here precisely because there is
- * nothing to be disjoint with.
- *
- * `optimisticList` deliberately does NOT share this design: an array has many
- * independent rows, so a global version counter cannot tell "a newer operation
- * changed the row I am about to revert" from "a newer operation changed a
- * completely different row". See the note above `optimisticList`.
+ * `value()` shows the optimistic value of the newest operation still running,
+ * or the confirmed value when none started after it. The confirmed value is the
+ * result of the newest operation that succeeded, or the initial value. A failed
+ * operation only withdraws its own optimistic value, so what becomes visible is
+ * an older operation that is still running, or the confirmed value. A result
+ * that arrives late never replaces the result of a newer operation.
  *
  * @example
  * ```ts
@@ -48,33 +45,44 @@ export function optimistic<T>(initialValue: T): {
 } {
   const [value, setValue] = signal<T>(initialValue);
   const [pending, setPending] = signal(false);
-  let inflightCount = 0;
-  let version = 0;
+
+  // What a failure falls back to. It used to be the value on screen when the
+  // operation started, which is another operation's optimistic value when two
+  // overlap: with both failing, the first one's unsaved value stayed forever.
+  let confirmed = initialValue;
+  let confirmedOrder = 0;
+  let lastOrder = 0;
+  /** Operations still running, oldest first. */
+  const claims: Array<{ order: number; value: T }> = [];
+
+  // One batch, so no subscriber sees the value without its `pending`.
+  function publish(): void {
+    const newest = claims[claims.length - 1];
+    const shown = newest !== undefined && newest.order > confirmedOrder ? newest.value : confirmed;
+    batch(() => {
+      // Wrapped: a function value is stored, not run.
+      setValue(() => shown);
+      setPending(claims.length > 0);
+    });
+  }
 
   async function update(optimisticValue: T, asyncAction: () => Promise<T>): Promise<void> {
-    const myVersion = ++version;
-    const previousValue = value();
-    // Wrapped, here and below: a function value is stored, not run.
-    setValue(() => optimisticValue);
-    inflightCount++;
-    setPending(true);
-
+    const claim = { order: ++lastOrder, value: optimisticValue };
+    claims.push(claim);
     try {
-      const result = await asyncAction();
-      if (version === myVersion) {
-        setValue(() => result);
+      publish();
+      // Untracked: calling `update()` from an effect must not subscribe it to
+      // what the action reads.
+      const result = await untracked(asyncAction);
+      if (claim.order > confirmedOrder) {
+        confirmed = result;
+        confirmedOrder = claim.order;
       }
     } catch {
-      if (version === myVersion) {
-        setValue(() => previousValue);
-      }
-    } finally {
-      inflightCount--;
-      if (inflightCount <= 0) {
-        inflightCount = 0;
-        setPending(false);
-      }
+      // Withdrawn below, with nothing confirmed.
     }
+    claims.splice(claims.indexOf(claim), 1);
+    publish();
   }
 
   return { value, pending, update };
@@ -607,7 +615,7 @@ export function optimisticList<T>(initialValue: T[]): {
     let result: T | undefined;
     let failed = false;
     try {
-      result = await asyncAction();
+      result = await untracked(asyncAction);
     } catch {
       failed = true;
     }
@@ -647,9 +655,13 @@ export function optimisticList<T>(initialValue: T[]): {
     // sees the list as of this operation's invocation, so an operation it starts
     // itself cannot change what it matches.
     const matchedIds: number[] = [];
-    for (const id of order) {
-      if (predicate(valueBelow(records.get(id) as Row<T>, opId))) matchedIds.push(id);
-    }
+    // Untracked, like the action: calling this from an effect must not subscribe
+    // it to what the predicate reads.
+    untracked(() => {
+      for (const id of order) {
+        if (predicate(valueBelow(records.get(id) as Row<T>, opId))) matchedIds.push(id);
+      }
+    });
 
     commit(() => {
       retain(matchedIds);
@@ -668,7 +680,7 @@ export function optimisticList<T>(initialValue: T[]): {
 
     let failed = false;
     try {
-      await asyncAction();
+      await untracked(asyncAction);
     } catch {
       failed = true;
     }
@@ -709,12 +721,15 @@ export function optimisticList<T>(initialValue: T[]): {
     // this operation's optimistic value — and therefore its eventual fallback —
     // from a value a newer operation invented.
     const prepared: Array<{ row: Row<T>; nextValue: T }> = [];
-    for (const id of order) {
-      const row = records.get(id) as Row<T>;
-      const seen = valueBelow(row, opId);
-      if (!predicate(seen)) continue;
-      prepared.push({ row, nextValue: { ...seen, ...patch } as T });
-    }
+    // Untracked, as in `remove`.
+    untracked(() => {
+      for (const id of order) {
+        const row = records.get(id) as Row<T>;
+        const seen = valueBelow(row, opId);
+        if (!predicate(seen)) continue;
+        prepared.push({ row, nextValue: { ...seen, ...patch } as T });
+      }
+    });
     const preparedIds = prepared.map((p) => p.row.id);
 
     // COMMIT + PUBLISH. Each claim goes in at this operation's ordered position,
@@ -736,7 +751,7 @@ export function optimisticList<T>(initialValue: T[]): {
     let result: T | undefined;
     let failed = false;
     try {
-      result = await asyncAction();
+      result = await untracked(asyncAction);
     } catch {
       failed = true;
     }

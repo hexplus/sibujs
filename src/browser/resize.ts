@@ -24,6 +24,7 @@ export function resize(target: ElementTarget): {
   const [width, setWidth] = signal(0);
   const [height, setHeight] = signal(0);
   let observer: ResizeObserver | null = null;
+  let disposed = false;
 
   if (typeof window === "undefined" || typeof ResizeObserver === "undefined") {
     return { width, height, dispose: () => {} };
@@ -32,6 +33,8 @@ export function resize(target: ElementTarget): {
   const getter = resolveTarget(target);
   const cleanup = effect(() => {
     const el = getter();
+    // The target getter itself may have disposed this.
+    if (disposed) return;
     if (observer) {
       observer.disconnect();
       observer = null;
@@ -62,6 +65,7 @@ export function resize(target: ElementTarget): {
   });
 
   function dispose() {
+    disposed = true;
     cleanup();
     if (observer) {
       observer.disconnect();

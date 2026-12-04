@@ -2,6 +2,7 @@ import { derived } from "../core/signals/derived";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
+import { untracked } from "../reactivity/track";
 import { isAbortError } from "./abort";
 import { runCallback } from "./callbacks";
 import type { RetryOptions } from "./retry";
@@ -116,28 +117,57 @@ export function infiniteQuery<TData, TPageParam = number>(
   let runId = 0;
   // Tracks the in-flight fetch so the public fetchNextPage/fetchPreviousPage
   // can dedup instead of aborting a running fetch and silently dropping a page.
+  // Reserved by the fetch that takes over, before any application code runs.
   let inFlight: Promise<void> | null = null;
+
+  /** The request a replaced one gave way to. A disposed query has none. */
+  const running = (): Promise<void> => (disposed ? null : inFlight) ?? Promise.resolve();
 
   function fetchPage(pageParam: TPageParam, direction: "next" | "prev" | "initial"): Promise<void> {
     if (disposed) return Promise.resolve();
 
-    abortController?.abort();
+    // Take over first, then abort the previous request: its abort listeners run
+    // at once, and may dispose this, join this fetch or start a newer one.
+    const previous = abortController;
     abortController = new AbortController();
     const signal = abortController.signal;
     const myRun = ++runId;
-
-    batch(() => {
-      setIsFetching(true);
-      if (direction === "next") setIsFetchingNext(true);
-      if (direction === "prev") setIsFetchingPrev(true);
-      setError(undefined);
+    const stale = (): boolean => disposed || myRun !== runId;
+    let settle!: (next?: Promise<void>) => void;
+    const operation = new Promise<void>((resolve) => {
+      settle = resolve;
     });
+    inFlight = operation;
 
-    const promise = (async () => {
+    void (async () => {
+      let next: Promise<void> | undefined;
       try {
-        const page = await withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal);
+        // Untracked, as the fetcher is below: a signal an abort listener reads
+        // is not part of the key either.
+        untracked(() => previous?.abort());
+        if (!stale()) {
+          batch(() => {
+            setIsFetching(true);
+            if (direction === "next") setIsFetchingNext(true);
+            if (direction === "prev") setIsFetchingPrev(true);
+            setError(undefined);
+          });
+        }
+        // The readers of what was just published may do the same, and so may the
+        // fetcher. Untracked: a signal the fetcher reads before its first `await`
+        // is not part of the key. Tracked, its change dropped every page and
+        // started over.
+        const request = stale()
+          ? null
+          : untracked(() => withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal));
+        if (stale() || request === null) {
+          request?.catch(() => {});
+          next = running();
+          return;
+        }
+        const page = await request;
 
-        if (disposed || myRun !== runId) return;
+        if (stale()) return;
 
         const currentPages = pages();
         let newPages: TData[] = direction === "prev" ? [page, ...currentPages] : [...currentPages, page];
@@ -170,7 +200,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         runCallback("infiniteQuery onSuccess", () => onSuccess?.(newPages));
       } catch (err) {
         // A stale run owns nothing — a newer run's flags are not its to touch.
-        if (disposed || myRun !== runId) return;
+        if (stale()) return;
 
         if (isAbortError(err)) {
           // The CURRENT run was aborted. An abort is not an application error,
@@ -191,18 +221,16 @@ export function infiniteQuery<TData, TPageParam = number>(
           setIsFetchingNext(false);
           setIsFetchingPrev(false);
         });
-        // Isolated: an escaping exception here would reject `promise`, which is
-        // both returned to an unawaiting effect and `void promise.finally(...)`-ed
-        // — two unhandled rejections from one throwing callback.
+        // Isolated: nothing awaits this function, so an escaping exception would
+        // be an unhandled rejection.
         runCallback("infiniteQuery onError", () => onError?.(errorObj));
+      } finally {
+        // Only its own slot: a newer fetch may have taken it.
+        if (inFlight === operation) inFlight = null;
+        settle(next);
       }
     })();
-
-    inFlight = promise;
-    void promise.finally(() => {
-      if (inFlight === promise) inFlight = null;
-    });
-    return promise;
+    return operation;
   }
 
   // The key the pages belong to, for telling a key change from an `enabled`
@@ -216,7 +244,8 @@ export function infiniteQuery<TData, TPageParam = number>(
     currentKey = nextKey;
     hasKey = true;
     if (isEnabled()) {
-      abortController?.abort();
+      // Not aborted here: `fetchPage` takes over first, then aborts the
+      // previous request, whose abort listeners may start or join a fetch.
       batch(() => {
         setPages([]);
         setNextPageParam(() => initialPageParam);
@@ -230,8 +259,10 @@ export function infiniteQuery<TData, TPageParam = number>(
       // fetch still running for that key is abandoned (aborted, and its run
       // invalidated in case the fetcher ignores the signal), so it cannot
       // append its page or keep the fetching flags raised.
+      // Aborted last: an abort listener may start a new fetch, whose state must
+      // not be cleared.
+      const previous = abortController;
       runId++;
-      abortController?.abort();
       abortController = null;
       inFlight = null;
       batch(() => {
@@ -243,6 +274,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         setIsFetchingNext(false);
         setIsFetchingPrev(false);
       });
+      untracked(() => previous?.abort());
     }
   });
 

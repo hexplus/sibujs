@@ -29,9 +29,11 @@ export function permissions(name: string): {
     .then((status) => {
       if (disposed) return;
 
-      permissionStatus = status;
       setState(status.state as PermissionState);
+      // A reader of `state` ran just now and may have disposed this.
+      if (disposed) return;
 
+      permissionStatus = status;
       onChange = () => {
         setState(status.state as PermissionState);
       };

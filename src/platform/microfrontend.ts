@@ -1,5 +1,5 @@
 import { reportError } from "../core/errors";
-import { registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { div, span } from "../core/rendering/html";
 import type { Component } from "../core/rendering/types";
 import { signal } from "../core/signals/signal";
@@ -236,10 +236,9 @@ export function defineRemoteComponent<R extends Element = HTMLElement>(
   let cached: Component<void, R> | null = null;
 
   return function RemoteComponent(): R | HTMLElement {
-    // Fast path: module already loaded
-    if (cached) {
-      return cached();
-    }
+    // Fast path: module already loaded. Still a transaction: a component that
+    // throws has no root to dispose, so it gives back what it registered.
+    if (cached) return withDisposerRollback(cached);
 
     const container = div({
       class: "sibu-remote",
@@ -267,9 +266,17 @@ export function defineRemoteComponent<R extends Element = HTMLElement>(
           // The MODULE is shared, immutable, and expensive to fetch, so caching
           // it after disposal is correct and deliberate — the next instance
           // renders instantly. Only the INSTANTIATION is owner-scoped.
-          cached = mod.default;
+          const create = mod.default;
+          cached = create;
           if (disposed) return;
-          replaceChildrenSafely(container, cached());
+          // A transaction: a component that throws gives back what it
+          // registered, because the error message takes its place.
+          withDisposerRollback(() => {
+            const node = create();
+            // Building the component may itself have torn the container down.
+            if (disposed) dispose(node);
+            else replaceChildrenSafely(container, node);
+          });
         }),
       )
       .catch((err) => {

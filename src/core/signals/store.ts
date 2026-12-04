@@ -61,33 +61,30 @@ export function store<T extends object>(
     [K in keyof T]: [() => T[K], (next: () => T[K]) => void];
   };
 
+  // Every state key is an own enumerable accessor that reads its signal, so a
+  // plain read, `Object.keys`, `in`, spread and `JSON.stringify` see the same
+  // object, and each value read is tracked. Reads of anything else (symbols,
+  // inherited members such as `toString`) behave as on a plain object.
+  const target = {} as T;
+
   // Initialize signals
   (Object.keys(initialState) as Array<keyof T>).forEach((key) => {
     const [getter, setter] = signal(initialState[key]);
     defineOwn(signals, key as string, [getter, setter]);
+    Object.defineProperty(target, key, { get: getter, enumerable: true, configurable: true });
   });
 
-  // Proxy to expose reactive getters
-  const store = new Proxy({} as T, {
-    get(target, prop) {
-      // Only string keys that are *own* signal entries are reactive. Using
-      // `in` (prototype walk) instead crashed on `store.constructor` /
-      // `store.toString` (read by serializers, devtools, string coercion):
-      // `signals["constructor"]` resolved to `Object`, then `Object[0]()` threw.
-      if (typeof prop === "string" && Object.hasOwn(signals, prop)) {
-        const getter = signals[prop as keyof T][0];
-        return getter();
-      }
-      // Everything else (symbols, inherited members like Symbol.toPrimitive /
-      // toString / constructor) falls through to the plain target so the proxy
-      // behaves like a normal object instead of returning undefined.
-      return Reflect.get(target, prop);
-    },
-    set() {
-      throw new Error(
-        "[SibuJS store] Direct mutation is not allowed. Use actions.setState() to update store properties.",
-      );
-    },
+  // The proxy only refuses writes: there are no values on the target to change.
+  const refuse = (): never => {
+    throw new Error(
+      "[SibuJS store] Direct mutation is not allowed. Use actions.setState() to update store properties.",
+    );
+  };
+  const store = new Proxy(target, {
+    set: refuse,
+    defineProperty: refuse,
+    deleteProperty: refuse,
+    preventExtensions: refuse,
   });
 
   // Read every key through its signal accessor, so the running computation

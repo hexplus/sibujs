@@ -208,29 +208,48 @@ export function resource<T, S = void>(
   let disposed = false;
   let effectCleanup: (() => void) | null = null;
   let fetchVersion = 0;
+  // A fetch that started while another one was starting, and so replaced it.
+  let replacement: Promise<void> | null = null;
 
   async function doFetch(sourceValue: S): Promise<void> {
     if (disposed) return;
 
-    // Abort previous request
-    abortController?.abort();
+    // Take over first, then abort the previous request: its abort listeners run
+    // at once, and may dispose this, abort it or start a newer request.
+    const previous = abortController;
     abortController = new AbortController();
     const version = ++fetchVersion;
     const signal = abortController.signal;
     const prev = currentData;
+    replacement = null;
+    previous?.abort();
+    if (disposed) return;
+    // `refetch()` then waits for the fetch that took its place.
+    if (version !== fetchVersion) return replacement ?? undefined;
 
     batch(() => {
       setLoading(true);
       setError(undefined);
     });
+    // So may the readers of `loading` and `error`.
+    if (disposed) return;
+    if (version !== fetchVersion) return replacement ?? undefined;
     // Isolated, and deliberately outside the try: an onStart that throws must
     // not cancel the fetch it was only meant to announce. `doFetch` is invoked
     // unawaited from an effect, so an escaping exception here became an
     // unhandled rejection rather than a catchable error.
     runCallback("resource onStart", () => options.onStart?.());
+    if (disposed) return;
+    if (version !== fetchVersion) return replacement ?? undefined;
 
     try {
-      const result = await withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
+      const request = withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
+      // So may the fetcher, before it returns: then this request is abandoned.
+      if (disposed || version !== fetchVersion) {
+        request.catch(() => {});
+        return disposed ? undefined : (replacement ?? undefined);
+      }
+      const result = await request;
 
       // Guard against stale responses
       if (version !== fetchVersion || disposed) return;
@@ -274,12 +293,13 @@ export function resource<T, S = void>(
   // `onStart`) must not subscribe whoever triggered it. From `refetch()` inside
   // a caller's effect that was the caller; from the source effect below it was
   // that effect, which then re-fetched on every signal the fetcher read.
-  const run = (sourceValue: S) =>
-    trackPending(
-      untracked(() => doFetch(sourceValue)),
-      "resource",
-      false,
-    );
+  const run = (sourceValue: S): Promise<void> => {
+    const version = fetchVersion + 1;
+    const pending = untracked(() => doFetch(sourceValue));
+    // Unless a newer fetch started, or this one was aborted, while it did.
+    if (version === fetchVersion) replacement = pending;
+    return trackPending(pending, "resource", false);
+  };
 
   if (source) {
     // Auto-refetch when source changes. Runs on the server too (`server`), so
@@ -324,6 +344,7 @@ export function resource<T, S = void>(
       // Invalidate first, so a fetcher that ignores the signal cannot commit
       // later and a refetch started by an abort listener stays current.
       abortController = null;
+      replacement = null;
       fetchVersion++;
       setLoading(false);
       controller.abort();
