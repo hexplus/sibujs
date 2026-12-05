@@ -1,4 +1,3 @@
-import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
@@ -65,6 +64,14 @@ export interface MutationResult<TData, TVariables> {
   mutateAsync: (variables: TVariables) => Promise<TData>;
   /** Reset state to idle */
   reset: () => void;
+  /**
+   * Abort the signal of an in-flight run and stop its pending retries, for an
+   * owner that goes away (`registerDisposer(el, m.dispose)`). A `mutationFn`
+   * that honors the signal settles as a cancellation, so the state goes back
+   * to its last settled value. The mutation holds no subscriptions, so it can
+   * still be used afterwards.
+   */
+  dispose: () => void;
 }
 
 export function mutation<TData, TVariables = void, TContext = unknown>(
@@ -76,8 +83,10 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
   const [error, setError] = signal<Error | undefined>(undefined);
   const [status, setStatus] = signal<"idle" | "loading" | "success" | "error">("idle");
 
-  const isSuccess = derived(() => status() === "success");
-  const isIdle = derived(() => status() === "idle");
+  // Plain getters, not deriveds: a derived stays subscribed until disposed,
+  // and the mutation has no owner that would dispose it.
+  const isSuccess = (): boolean => status() === "success";
+  const isIdle = (): boolean => status() === "idle";
 
   let runId = 0;
   let abortController: AbortController | null = null;
@@ -301,5 +310,12 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
     },
     mutateAsync: run,
     reset,
+    dispose: () => {
+      const current = abortController;
+      abortController = null;
+      // The run still owns the state, so its cancellation restores the
+      // baseline rather than leaving `loading` stuck.
+      current?.abort();
+    },
   };
 }

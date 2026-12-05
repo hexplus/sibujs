@@ -194,10 +194,7 @@ function App(): HTMLElement {
               ]),
           },
           () =>
-            Suspense({
-              nodes: () => Outlet(),
-              fallback: () => div("loading", "Loading..."),
-            }),
+            Suspense({ fallback: () => div("loading", "Loading...") }, () => Outlet()),
         ),
       ]),
     ]),

@@ -57,13 +57,18 @@ export function perfTracker(label: string): {
 
   function endMeasure(): number {
     const elapsed = globalThis.performance.now() - startTime;
-    const marks = perfMarks.get(label);
-    if (marks) {
-      marks.push(elapsed);
-      // Bound the sample buffer so a hot, frequently-measured component does
-      // not grow this array without limit (and keep getAverageTime O(window)).
-      if (marks.length > MAX_PERF_SAMPLES) marks.shift();
+    // Looked up (and re-created) on every measure: clearPerformanceData()
+    // drops the label's samples array, and a tracker made before that must
+    // keep recording afterwards.
+    let marks = perfMarks.get(label);
+    if (!marks) {
+      marks = [];
+      perfMarks.set(label, marks);
     }
+    marks.push(elapsed);
+    // Bound the sample buffer so a hot, frequently-measured component does
+    // not grow this array without limit (and keep getAverageTime O(window)).
+    if (marks.length > MAX_PERF_SAMPLES) marks.shift();
     if (debugEnabled) {
       debugLog("Perf", `${label}: ${elapsed.toFixed(2)}ms`);
     }
@@ -125,7 +130,8 @@ export function getPerformanceReport(): Record<
 }
 
 /**
- * Clear all performance data.
+ * Clear all performance data. Trackers created before the call keep working:
+ * their next measurement starts a fresh sample list.
  */
 export function clearPerformanceData(): void {
   perfMarks.clear();

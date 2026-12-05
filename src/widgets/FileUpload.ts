@@ -190,7 +190,7 @@ export function fileUpload(options?: FileUploadOptions): {
       const prevDzTabindex = els.dropZone.hasAttribute("tabindex") ? els.dropZone.getAttribute("tabindex") : null;
       const prevDzDragOver = els.dropZone.getAttribute("data-drag-over");
       els.dropZone.setAttribute("role", "button");
-      els.dropZone.setAttribute("aria-label", "File drop zone — click or press Enter to browse");
+      els.dropZone.setAttribute("aria-label", "File drop zone: click or press Enter to browse");
       if (els.dropZone.tabIndex < 0) els.dropZone.tabIndex = 0;
       restore.push(() => {
         if (prevDzRole === null) els.dropZone!.removeAttribute("role");

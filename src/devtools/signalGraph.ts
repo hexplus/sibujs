@@ -1,5 +1,3 @@
-import { isDev } from "../core/dev";
-
 // ============================================================================
 // SIGNAL GRAPH SNAPSHOT + REACTIVE PROFILER
 // ============================================================================
@@ -17,8 +15,8 @@ import { isDev } from "../core/dev";
 //      every effect start/end into an in-memory flamegraph compatible
 //      with the Chrome tracing JSON format. Call `stop()` to get a
 //      JSON blob you can drop into `chrome://tracing` or the Perfetto
-//      UI. Zero cost in production — the whole module short-circuits
-//      to no-ops when `isDev()` returns false.
+//      UI. Without devtools (no hook installed by `initDevTools()`) both
+//      are no-ops, so an app that never enables devtools pays nothing.
 //
 // No DOM, no dependencies, pure data. The devtools overlay can pick
 // these up via the same `__SIBU_DEVTOOLS_GLOBAL_HOOK__` bus that the
@@ -37,8 +35,11 @@ interface GlobalWithHook {
   __SIBU_DEVTOOLS_GLOBAL_HOOK__?: DevHook;
 }
 
+// The hook exists only once `initDevTools()` has run, which is itself the
+// opt-in: devtools default to off in production and stay off unless the app
+// enables them explicitly. Gating on the build mode as well made both tools
+// silently inert in a production app that had enabled devtools on purpose.
 function getHook(): DevHook | null {
-  if (!isDev()) return null;
   const g = globalThis as unknown as GlobalWithHook;
   return g.__SIBU_DEVTOOLS_GLOBAL_HOOK__ ?? null;
 }
@@ -185,8 +186,8 @@ export interface TraceProfilerHandle {
  * JSON into `chrome://tracing` or `ui.perfetto.dev` to see the
  * flamegraph.
  *
- * In production this is a no-op; the handle still returns an empty
- * list so callers do not have to branch on `isDev()` themselves.
+ * Without devtools enabled (no hook) this is a no-op; the handle still
+ * returns an empty list so callers do not have to branch themselves.
  *
  * Named `createTraceProfiler` to avoid colliding with the per-component
  * render profiler in `componentProfiler.ts`, which tracks render counts
