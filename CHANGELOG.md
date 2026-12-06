@@ -6,6 +6,58 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- `Suspense` takes its content as the second argument:
+  `Suspense({ fallback }, () => content)`. This works for both the core
+  `Suspense` and the router's. The `nodes` prop still works and is used when
+  there is no second argument.
+- `mutation()` returns `dispose()`, for a component that goes away
+  (`registerDisposer(el, m.dispose)`). It cancels the run in flight: its signal
+  is aborted, its retries stop, an `onMutate` still running is not followed by
+  `mutationFn`, and whatever the run settles with afterwards is discarded. The
+  state goes back to its last settled value, no callback runs, and
+  `mutateAsync` rejects with an AbortError, even when the mutation was used
+  again before the cancelled run settled. The mutation can be used again
+  afterwards.
+
+### Fixed
+
+- `routerPlugin()`: `onError` is called when a navigation fails with an
+  unexpected error (failure reason `"error"`). It was declared but never
+  called. A guard's refusal, a superseded navigation and a duplicate do not
+  call it.
+- `routerPlugin()`: `onReady` runs once the router's initial navigation has
+  settled, at once if it already has. Before, it ran only if `isReady` was
+  already true, so a plugin registered right after `createRouter()` never got
+  it, and one registered while the initial guards were still running got it
+  before the route was committed. When the app navigates before the router's
+  own initial navigation starts, that navigation is the initial one. When the
+  initial navigation is superseded, including by a navigation a guard starts,
+  the one that superseded it is followed until it commits or fails. `onReady`
+  waits for that outcome, as do `routerReady()` and the pre-renderer. It is not called for a router
+  destroyed or replaced before its initial navigation settled. A plugin registered before
+  any router exists gets a development warning.
+- `routerPlugin()`: `onReady`, `onError` and `onNavigate` are all called on the
+  plugin object, so a method can read `this`.
+- `mutation()` no longer creates two deriveds that nothing disposes, so it no
+  longer adds entries that stay in the DevTools inventory. `isSuccess` and
+  `isIdle` are plain getters, as reactive as before.
+- `clearPerformanceData()` no longer stops the trackers made before it:
+  `perfTracker()` starts a fresh sample list on its next measurement.
+- `captureSignalGraph()` and `createTraceProfiler()` work in a production
+  build whose app enabled DevTools with `initDevTools({ enabled: true })`. They
+  were gated on the build mode as well as on DevTools being installed, so they
+  returned nothing there. Without DevTools they are still no-ops.
+- `fileUpload()`: the drop zone's `aria-label` reads "File drop zone: click or
+  press Enter to browse".
+- `HydrateOptions.onMismatch` is documented as receiving the first mismatch,
+  which is what `hydrate()` passes.
+- `SSGOptions.outDir` is marked deprecated: `generateStaticSite()` never writes
+  files and ignores it.
+
 ## [5.0.3] - 2026-12-04
 
 ### Upgrade notes

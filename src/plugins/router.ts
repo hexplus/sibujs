@@ -1,4 +1,4 @@
-import { devWarn, isDev } from "../core/dev";
+import { devAssert, devWarn, devWarnLazy, isDev } from "../core/dev";
 import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
 import { dispose, openDisposerTransaction, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
@@ -1496,6 +1496,10 @@ export class SibuRouter {
   // Event listeners cleanup
   private cleanup: Array<() => void> = [];
 
+  // Told about every navigation that failed with an unexpected error (see
+  // `routerPlugin`'s `onError`).
+  private readonly errorHooks = new Set<(error: Error, to: RouteContext) => void>();
+
   // Set by destroy(). Lets a navigation still in flight report
   // "router-destroyed" rather than the generic "superseded".
   private destroyed = false;
@@ -1554,6 +1558,16 @@ export class SibuRouter {
   // Settles once the initial location has been resolved (committed or failed).
   private readonly readyPromise: Promise<void>;
   private resolveReady!: () => void;
+  // True once the initial navigation has settled. Unlike `isReady` (set before
+  // the guards run) it means the outcome is in; destroy() resolves
+  // `readyPromise` too, but never sets this.
+  private initialSettled = false;
+  // The latest navigation still in flight, so the initial outcome can follow
+  // the navigation that superseded the one that started the router.
+  private pendingNavigation: Promise<NavigationResult> | null = null;
+  // Counts `navigate()` calls, so one that returns after a newer call started
+  // inside it (from a guard) does not record itself over that newer one.
+  private navigationSeq = 0;
   // `readyPromise` plus the matched components loaded; created on the first
   // `routerReady()` call only, so an app that never asks pays nothing and its
   // outlets load exactly as before.
@@ -1623,20 +1637,48 @@ export class SibuRouter {
     // navigation before this fires, that navigation owns the initial route —
     // don't clobber it by re-navigating to the current location.
     queueMicrotask(() => {
-      let initial: Promise<unknown> = Promise.resolve();
-      if (!this.navigator.isNavigating) {
-        // Initial resolution: establishes the bootstrap route, so it must not
-        // advance the generation and invalidate the bootstrap it is serving.
-        initial = this.handleLocationChange(true, true).then((result) => {
-          this.initialOutcome.result = (result as NavigationResult | undefined) ?? null;
-        });
-      }
+      // Initial resolution: establishes the bootstrap route, so it must not
+      // advance the generation and invalidate the bootstrap it is serving. An
+      // app navigation already in flight owns the initial route instead. When
+      // either is superseded, the initial outcome is that of its successor.
+      const initial = this.followNavigation(
+        this.navigator.isNavigating
+          ? this.pendingNavigation
+          : this.handleLocationChange(true, true).then((result) => {
+              this.initialOutcome.result = (result as NavigationResult | undefined) ?? null;
+              return this.initialOutcome.result;
+            }),
+      );
       this.isReadySetter(true);
       // A pre-renderer serializes only once the initial route has committed (the
       // outlets register their own component loads); in a browser this
       // registration is a no-op.
-      prerenderWait(initial.then(this.resolveReady, this.resolveReady), "router:navigation");
+      const settle = (): void => {
+        if (!this.destroyed) this.initialSettled = true;
+        this.resolveReady();
+      };
+      prerenderWait(initial.then(settle, settle), "router:navigation");
     });
+  }
+
+  /**
+   * Settles once `owner` committed or failed. A supersession is not an outcome:
+   * the navigation that superseded it is followed instead, and so on. One
+   * started after the outcome is in is never waited for.
+   */
+  private async followNavigation(owner: Promise<NavigationResult | null> | null): Promise<void> {
+    while (owner) {
+      const result = await owner;
+      if (
+        this.destroyed ||
+        !result ||
+        result.success ||
+        result.reason !== "superseded" ||
+        owner === this.pendingNavigation
+      )
+        return;
+      owner = this.pendingNavigation;
+    }
   }
 
   /** Load the component of every record the current route matched, without instantiating any. */
@@ -1866,9 +1908,36 @@ export class SibuRouter {
 
   // Public API
   async navigate(to: NavigationTarget, options: NavigateOptions = {}): Promise<NavigationResult> {
-    const result = await this.attemptNavigation(to, options);
+    const seq = ++this.navigationSeq;
+    const pending = this.attemptNavigation(to, options);
+    // A guard may have started a newer navigation already: that one is the latest.
+    if (seq === this.navigationSeq) this.pendingNavigation = pending;
+    const result = await pending;
+    if (this.pendingNavigation === pending) this.pendingNavigation = null;
     this.settleBootstrap();
+    // Only a genuine fault: a guard's refusal, a supersession or a duplicate is
+    // an expected outcome, not an error.
+    if (!result.success && result.reason === "error" && result.failure.error && this.errorHooks.size > 0) {
+      for (const hook of [...this.errorHooks]) {
+        try {
+          hook(result.failure.error, result.failure.to);
+        } catch (error) {
+          console.error("[Router] onError hook error:", error);
+        }
+      }
+    }
     return result;
+  }
+
+  /**
+   * @internal Run `hook` for every navigation that fails with an unexpected
+   * error (failure reason `"error"`). Used by `routerPlugin`'s `onError`.
+   */
+  onNavigationError(hook: (error: Error, to: RouteContext) => void): () => void {
+    this.errorHooks.add(hook);
+    return () => {
+      this.errorHooks.delete(hook);
+    };
   }
 
   private async attemptNavigation(to: NavigationTarget, options: NavigateOptions): Promise<NavigationResult> {
@@ -2462,6 +2531,15 @@ export class SibuRouter {
 
   get isReady(): boolean {
     return this.isReadyGetter();
+  }
+
+  /**
+   * @internal True once the initial navigation has settled (committed or
+   * failed) on a router that is still live. `isReady` turns true before the
+   * initial guards run, so it cannot tell that the outcome is in.
+   */
+  get initialNavigationSettled(): boolean {
+    return this.initialSettled && !this.destroyed;
   }
 
   /** @internal Navigation generation — see `navEpoch`. Not a public API. */
@@ -4820,23 +4898,38 @@ export function RouterLink(
  * before the boundary discovered it lost ownership — the stale result is
  * disposed rather than merely dropped. (SUS-002)
  *
- * The boundary is **single-shot**: `props.nodes()` is invoked exactly once, so
+ * The content is the second argument: `Suspense({ fallback }, () => content)`.
+ *
+ * The boundary is **single-shot**: the content factory is invoked exactly once, so
  * only one async generation is reachable in practice. The generation token is
  * kept anyway because teardown must be able to invalidate the in-flight one, and
  * because ownership is the correct primitive to express that with.
  */
-export function Suspense(props: {
-  /** Shown while `nodes` is pending. An element, or a function returning one. */
+export interface RouterSuspenseProps {
+  /** Shown while the content is pending. An element, or a function returning one. */
   fallback?: (() => HTMLElement) | HTMLElement;
   /**
-   * The content. May be an element, or any thenable resolving to one —
-   * `PromiseLike`, not `Promise`, because a promise from another realm or a
-   * custom thenable is awaited just the same. The previous type admitted only
-   * `Promise`, so the very values the runtime was fixed to handle still had to
-   * be cast at the call site.
+   * The content, when it is not passed as `Suspense`'s second argument. May be
+   * an element, or any thenable resolving to one: `PromiseLike`, not
+   * `Promise`, because a promise from another realm or a custom thenable is
+   * awaited just the same.
    */
   nodes: () => HTMLElement | PromiseLike<HTMLElement>;
-}): Node {
+}
+
+export function Suspense(
+  props: Omit<RouterSuspenseProps, "nodes">,
+  content: () => HTMLElement | PromiseLike<HTMLElement>,
+): Node;
+export function Suspense(props: RouterSuspenseProps): Node;
+export function Suspense(
+  input: Omit<RouterSuspenseProps, "nodes"> & { nodes?: RouterSuspenseProps["nodes"] },
+  content?: RouterSuspenseProps["nodes"],
+): Node {
+  // The content factory is the second argument; the `nodes` prop is the
+  // older spelling, used when no second argument is given.
+  const props = { fallback: input.fallback, nodes: (content ?? input.nodes) as RouterSuspenseProps["nodes"] };
+  devAssert(typeof props.nodes === "function", "Suspense: pass the content factory as the second argument.");
   const anchor = document.createComment("suspense-boundary");
   let currentNode: Node | null = null;
   let fallbackNode: Node | null = null;
@@ -5578,8 +5671,19 @@ export function routerState(): {
 
 export interface RouterPlugin {
   name: string;
+  /** After every committed navigation (an `afterEach` hook). */
   onNavigate?: (to: RouteContext, from: RouteContext) => void;
+  /**
+   * When a navigation fails with an unexpected error (failure reason
+   * `"error"`). A guard's refusal, a superseded navigation and a duplicate are
+   * expected outcomes and do not call it.
+   */
   onError?: (error: Error, to: RouteContext) => void;
+  /**
+   * Once the router's initial navigation has settled (committed or failed):
+   * at once if it already has. Not called for a router destroyed or replaced
+   * before then, nor after the plugin was removed.
+   */
   onReady?: () => void;
 }
 
@@ -5587,27 +5691,52 @@ const routerPlugins: RouterPlugin[] = [];
 
 /**
  * Register a router plugin (analytics, breadcrumbs, permissions, etc.).
+ *
+ * Call it after `createRouter()`: the hooks attach to the router that exists
+ * when the plugin is registered.
+ *
+ * @returns A function that unregisters the plugin and detaches its hooks.
  */
 export function routerPlugin(plugin: RouterPlugin): () => void {
   routerPlugins.push(plugin);
+  const router = _routerRef.current;
+  let active = true;
 
-  // If router is ready, call onReady
-  if (_routerRef.current?.isReady && plugin.onReady) {
-    plugin.onReady();
+  if (!router) {
+    devWarnLazy(() => `routerPlugin("${plugin.name}"): no router exists yet. Call createRouter() first.`);
   }
 
-  // Register afterEach to notify plugins
-  let removeGuard: (() => void) | null = null;
-  if (_routerRef.current && plugin.onNavigate) {
-    removeGuard = _routerRef.current.afterEach((to, from) => {
-      plugin.onNavigate?.(to, from);
-    });
+  if (router && plugin.onReady) {
+    const notifyReady = (): void => {
+      // Revalidated when the wait ends: destroy() releases `whenNavigated()`
+      // as well, and a destroyed or replaced router is not announced.
+      if (!active || !router.initialNavigationSettled) return;
+      try {
+        // Called on the plugin, so a method can read `this`.
+        plugin.onReady?.();
+      } catch (error) {
+        console.error("[Router] onReady hook error:", error);
+      }
+    };
+    // `isReady` turns true before the initial guards run, so it is not the
+    // signal: wait for the initial navigation's outcome unless it is in.
+    if (router.initialNavigationSettled) notifyReady();
+    else void router.whenNavigated().then(notifyReady);
   }
+
+  // The hooks call the plugin's methods on the plugin, as `onNavigate` always
+  // did, so a method can read `this`.
+  const removeAfterEach =
+    router && plugin.onNavigate ? router.afterEach((to, from) => plugin.onNavigate?.(to, from)) : null;
+  const removeOnError =
+    router && plugin.onError ? router.onNavigationError((error, to) => plugin.onError?.(error, to)) : null;
 
   return () => {
+    active = false;
     const idx = routerPlugins.indexOf(plugin);
     if (idx !== -1) routerPlugins.splice(idx, 1);
-    removeGuard?.();
+    removeAfterEach?.();
+    removeOnError?.();
   };
 }
 

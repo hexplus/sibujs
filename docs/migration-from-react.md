@@ -1274,17 +1274,14 @@ import { lazy, Suspense, div } from "sibujs";
 const Dashboard = lazy(() => import("./Dashboard"));
 
 function App() {
-  return Suspense({
-    nodes: () => Dashboard(),
-    fallback: () => div("Loading..."),
-  });
+  return Suspense({ fallback: () => div("Loading...") }, () => Dashboard());
 }
 ```
 
 **Key differences:**
 - `lazy(importFn)` works the same way — takes a dynamic `import()` that returns `{ default: Component }`.
-- `Suspense({ nodes, fallback })` is a function call, not JSX.
-- Both `nodes` and `fallback` are functions that return elements.
+- `Suspense({ fallback }, content)` is a function call, not JSX.
+- Both `fallback` and the content are functions that return elements.
 - `lazy()` can also be used standalone without `Suspense` — it shows a default "Loading..." text.
 
 ---
@@ -1371,7 +1368,7 @@ Use this checklist when converting a React component to SibuJS:
 ### Code Splitting
 
 - [ ] `lazy(() => import("..."))` works the same way
-- [ ] Replace `<Suspense fallback={...}>` with `Suspense({ nodes: () => ..., fallback: () => ... })`
+- [ ] Replace `<Suspense fallback={...}>` with `Suspense({ fallback: () => ... }, () => ...)`
 
 ### Mental Model
 
