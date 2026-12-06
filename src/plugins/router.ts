@@ -1558,6 +1558,10 @@ export class SibuRouter {
   // Settles once the initial location has been resolved (committed or failed).
   private readonly readyPromise: Promise<void>;
   private resolveReady!: () => void;
+  // True once the initial navigation has settled. Unlike `isReady` (set before
+  // the guards run) it means the outcome is in; destroy() resolves
+  // `readyPromise` too, but never sets this.
+  private initialSettled = false;
   // `readyPromise` plus the matched components loaded; created on the first
   // `routerReady()` call only, so an app that never asks pays nothing and its
   // outlets load exactly as before.
@@ -1639,7 +1643,11 @@ export class SibuRouter {
       // A pre-renderer serializes only once the initial route has committed (the
       // outlets register their own component loads); in a browser this
       // registration is a no-op.
-      prerenderWait(initial.then(this.resolveReady, this.resolveReady), "router:navigation");
+      const settle = (): void => {
+        if (!this.destroyed) this.initialSettled = true;
+        this.resolveReady();
+      };
+      prerenderWait(initial.then(settle, settle), "router:navigation");
     });
   }
 
@@ -2488,6 +2496,15 @@ export class SibuRouter {
 
   get isReady(): boolean {
     return this.isReadyGetter();
+  }
+
+  /**
+   * @internal True once the initial navigation has settled (committed or
+   * failed) on a router that is still live. `isReady` turns true before the
+   * initial guards run, so it cannot tell that the outcome is in.
+   */
+  get initialNavigationSettled(): boolean {
+    return this.initialSettled && !this.destroyed;
   }
 
   /** @internal Navigation generation — see `navEpoch`. Not a public API. */
@@ -5628,8 +5645,9 @@ export interface RouterPlugin {
    */
   onError?: (error: Error, to: RouteContext) => void;
   /**
-   * Once the router is ready: at once if it already is, otherwise when its
-   * initial navigation has settled.
+   * Once the router's initial navigation has settled (committed or failed):
+   * at once if it already has. Not called for a router destroyed or replaced
+   * before then, nor after the plugin was removed.
    */
   onReady?: () => void;
 }
@@ -5654,24 +5672,29 @@ export function routerPlugin(plugin: RouterPlugin): () => void {
   }
 
   if (router && plugin.onReady) {
-    const onReady = plugin.onReady;
     const notifyReady = (): void => {
-      if (!active) return;
+      // Revalidated when the wait ends: destroy() releases `whenNavigated()`
+      // as well, and a destroyed or replaced router is not announced.
+      if (!active || !router.initialNavigationSettled) return;
       try {
-        onReady();
+        // Called on the plugin, so a method can read `this`.
+        plugin.onReady?.();
       } catch (error) {
         console.error("[Router] onReady hook error:", error);
       }
     };
-    // A router created in this same task becomes ready only after its initial
-    // navigation, which runs in a microtask: wait for that instead of skipping.
-    if (router.isReady) notifyReady();
+    // `isReady` turns true before the initial guards run, so it is not the
+    // signal: wait for the initial navigation's outcome unless it is in.
+    if (router.initialNavigationSettled) notifyReady();
     else void router.whenNavigated().then(notifyReady);
   }
 
+  // The hooks call the plugin's methods on the plugin, as `onNavigate` always
+  // did, so a method can read `this`.
   const removeAfterEach =
     router && plugin.onNavigate ? router.afterEach((to, from) => plugin.onNavigate?.(to, from)) : null;
-  const removeOnError = router && plugin.onError ? router.onNavigationError(plugin.onError) : null;
+  const removeOnError =
+    router && plugin.onError ? router.onNavigationError((error, to) => plugin.onError?.(error, to)) : null;
 
   return () => {
     active = false;

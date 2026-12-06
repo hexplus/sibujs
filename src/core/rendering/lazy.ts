@@ -430,12 +430,11 @@ export interface SuspenseProps {
 export function Suspense(props: Omit<SuspenseProps, "nodes">, content: () => Element): HTMLDivElement;
 export function Suspense(props: SuspenseProps): HTMLDivElement;
 export function Suspense(
-  props: Omit<SuspenseProps, "nodes"> & { nodes?: () => Element },
-  content?: () => Element,
+  { fallback, nodes }: Omit<SuspenseProps, "nodes"> & { nodes?: () => Element },
+  // The legacy `nodes` prop is the default, so the second argument wins.
+  content = nodes,
 ): HTMLDivElement {
-  const { fallback } = props;
-  const nodes = (content ?? props.nodes) as () => Element;
-  devAssert(typeof nodes === "function", "Suspense: pass the content factory as the second argument.");
+  devAssert(typeof content === "function", "Suspense: pass the content factory as the second argument.");
   const container = div({ class: "sibu-suspense" });
   const scope = captureScope();
   // The lifecycle the boundary renders in, and its owner scope: the content
@@ -571,7 +570,7 @@ export function Suspense(
     contentOwner = own;
     let el: Element;
     try {
-      const build = () => withDisposerRollback(() => own.run(() => inScope(scope, nodes)));
+      const build = () => withDisposerRollback(() => own.run(() => inScope(scope, content as () => Element)));
       el = boundary ? boundary.enter(build) : build();
     } catch (err) {
       endContent();

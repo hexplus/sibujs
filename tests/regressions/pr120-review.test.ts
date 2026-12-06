@@ -1,0 +1,290 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { effect } from "../../src/core/signals/effect";
+import { mutation } from "../../src/data/mutation";
+import { createRouter, destroyRouter, navigate, routerPlugin } from "../../src/plugins/router";
+
+// Review of PR #120 (adc8d35): router plugin hooks and mutation().dispose().
+
+const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const page = (label: string) => () => {
+  const el = document.createElement("div");
+  el.textContent = label;
+  return el;
+};
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+const originalError = console.error;
+
+describe("routerPlugin: method receiver (F01)", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+    console.error = vi.fn();
+  });
+  afterEach(() => {
+    console.error = originalError;
+    try {
+      destroyRouter();
+    } catch {}
+  });
+
+  it("calls onReady and onError as methods of the plugin", async () => {
+    const router = createRouter([
+      { path: "/", component: page("Home") },
+      { path: "/broken", component: page("Broken") },
+    ]);
+    await router.whenNavigated();
+    router.beforeEach((to, _from, next) => {
+      if (to.path === "/broken") throw new Error("boom");
+      next();
+    });
+    const events: string[] = [];
+    const plugin = {
+      name: "analytics",
+      onReady(this: { name: string }) {
+        events.push(`ready:${this.name}`);
+      },
+      onError(this: { name: string }) {
+        events.push(`error:${this.name}`);
+      },
+      onNavigate(this: { name: string }) {
+        events.push(`nav:${this.name}`);
+      },
+    };
+    const off = routerPlugin(plugin);
+    await navigate("/broken");
+    expect(events).toEqual(["ready:analytics", "error:analytics"]);
+    expect(console.error).not.toHaveBeenCalled();
+
+    off();
+    await navigate("/broken");
+    expect(events).toEqual(["ready:analytics", "error:analytics"]);
+  });
+});
+
+describe("routerPlugin: onReady waits for the initial navigation (F02)", () => {
+  afterEach(() => {
+    try {
+      destroyRouter();
+    } catch {}
+  });
+
+  it("does not run while the initial guards are pending, and sees the committed route", async () => {
+    const gate = deferred<void>();
+    let guardEntered = false;
+    const router = createRouter(
+      [
+        { path: "/", component: page("Home") },
+        { path: "/target", component: page("Target") },
+      ],
+      { mode: "memory", url: "/target" },
+    );
+    router.beforeEach(async (_to, _from, next) => {
+      guardEntered = true;
+      await gate.promise;
+      next();
+    });
+    await tick();
+    expect(guardEntered).toBe(true);
+    expect(router.isReady).toBe(true);
+
+    const seen: string[] = [];
+    routerPlugin({ name: "late", onReady: () => seen.push(router.currentRoute.path) });
+    await tick();
+    expect(seen).toEqual([]);
+
+    gate.resolve();
+    await tick(10);
+    expect(seen).toEqual(["/target"]);
+  });
+
+  it("does not announce a router destroyed during its initial guards", async () => {
+    const gate = deferred<void>();
+    const router = createRouter([{ path: "/", component: page("Home") }], { mode: "memory" });
+    router.beforeEach(async (_to, _from, next) => {
+      await gate.promise;
+      next();
+    });
+    const onReady = vi.fn();
+    routerPlugin({ name: "pending", onReady });
+    await tick();
+    destroyRouter();
+    await tick(10);
+    gate.resolve();
+    await tick(10);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it("does not announce a router replaced before its initial navigation settled", async () => {
+    const gate = deferred<void>();
+    const first = createRouter([{ path: "/", component: page("Home") }], { mode: "memory" });
+    first.beforeEach(async (_to, _from, next) => {
+      await gate.promise;
+      next();
+    });
+    const onReady = vi.fn();
+    routerPlugin({ name: "replaced", onReady });
+    await tick();
+    createRouter([{ path: "/", component: page("Home") }], { mode: "memory" });
+    gate.resolve();
+    await tick(10);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it("still runs once for a plugin registered in the same task as createRouter()", async () => {
+    createRouter([{ path: "/", component: page("Home") }], { mode: "memory" });
+    const onReady = vi.fn();
+    routerPlugin({ name: "early", onReady });
+    await tick(10);
+    expect(onReady).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("mutation().dispose() cancels the whole run (F03)", () => {
+  it("does not start onMutate when disposed while loading is published", async () => {
+    let starts = 0;
+    let calls = 0;
+    const m = mutation(
+      async () => {
+        calls++;
+        return 1;
+      },
+      {
+        onMutate: () => {
+          starts++;
+        },
+      },
+    );
+    const stop = effect(() => {
+      if (m.loading()) m.dispose();
+    });
+    const result = await m.mutateAsync(undefined).catch((error: unknown) => error);
+    stop();
+    expect(starts).toBe(0);
+    expect(calls).toBe(0);
+    expect((result as Error).name).toBe("AbortError");
+    expect(m.isIdle()).toBe(true);
+  });
+
+  it("treats a late onMutate rejection after dispose() as a cancellation", async () => {
+    const preflight = deferred<void>();
+    const reported: string[] = [];
+    let calls = 0;
+    const m = mutation(
+      async () => {
+        calls++;
+        return 1;
+      },
+      {
+        onMutate: () => preflight.promise,
+        onError: (error) => reported.push(error.message),
+      },
+    );
+    const pending = m.mutateAsync(undefined).catch((error: unknown) => error);
+    m.dispose();
+    preflight.reject(new Error("validation finished late"));
+    const result = await pending;
+    expect(calls).toBe(0);
+    expect((result as Error).name).toBe("AbortError");
+    expect(m.isIdle()).toBe(true);
+    expect(m.error()).toBeUndefined();
+    expect(reported).toEqual([]);
+  });
+
+  it("does not run mutationFn when onMutate resolves after dispose()", async () => {
+    const preflight = deferred<void>();
+    let calls = 0;
+    const m = mutation(
+      async () => {
+        calls++;
+        return 1;
+      },
+      { onMutate: () => preflight.promise },
+    );
+    const pending = m.mutateAsync(undefined).catch((error: unknown) => error);
+    m.dispose();
+    preflight.resolve();
+    expect(((await pending) as Error).name).toBe("AbortError");
+    expect(calls).toBe(0);
+  });
+
+  it("discards a result that a signal-ignoring mutationFn delivers after dispose()", async () => {
+    const work = deferred<number>();
+    const onSuccess = vi.fn();
+    const m = mutation(() => work.promise, { onSuccess });
+    const pending = m.mutateAsync(undefined).catch((error: unknown) => error);
+    await tick();
+    m.dispose();
+    work.resolve(7);
+    expect(((await pending) as Error).name).toBe("AbortError");
+    expect(m.data()).toBeUndefined();
+    expect(m.isIdle()).toBe(true);
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("restores a previous success and a previous error", async () => {
+    let fail = false;
+    const m = mutation(async (n: number) => {
+      if (fail) throw new Error("bad");
+      return n;
+    });
+    await m.mutateAsync(1);
+    const gate = deferred<void>();
+    const slow = mutation(async (n: number) => n, { onMutate: () => gate.promise });
+
+    // previous success
+    const p1 = m.mutateAsync(2);
+    m.dispose();
+    await p1.catch(() => {});
+    expect(m.isSuccess()).toBe(true);
+
+    // previous error
+    fail = true;
+    await m.mutateAsync(3).catch(() => {});
+    expect(m.error()?.message).toBe("bad");
+    fail = false;
+    const p2 = m.mutateAsync(4);
+    m.dispose();
+    await p2.catch(() => {});
+    expect(m.error()?.message).toBe("bad");
+    expect(m.loading()).toBe(false);
+
+    // idle baseline, reused afterwards
+    const p3 = slow.mutateAsync(5).catch((error: unknown) => error);
+    slow.dispose();
+    gate.resolve();
+    expect(((await p3) as Error).name).toBe("AbortError");
+    expect(slow.isIdle()).toBe(true);
+    const gate2 = deferred<void>();
+    const reused = mutation(async (n: number) => n * 2, { onMutate: () => gate2.promise });
+    const p4 = reused.mutateAsync(6);
+    gate2.resolve();
+    expect(await p4).toBe(12);
+    expect(reused.isSuccess()).toBe(true);
+  });
+
+  it("does not let a disposed run overwrite a newer one", async () => {
+    const first = deferred<number>();
+    const second = deferred<number>();
+    let n = 0;
+    const m = mutation(() => (n++ === 0 ? first.promise : second.promise));
+    const p1 = m.mutateAsync(undefined).catch((error: unknown) => error);
+    await tick();
+    m.dispose();
+    const p2 = m.mutateAsync(undefined);
+    first.reject(new Error("late failure of the disposed run"));
+    await p1;
+    expect(m.loading()).toBe(true);
+    expect(m.error()).toBeUndefined();
+    second.resolve(2);
+    expect(await p2).toBe(2);
+    expect(m.isSuccess()).toBe(true);
+  });
+});
