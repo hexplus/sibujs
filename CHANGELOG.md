@@ -19,7 +19,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   is aborted, its retries stop, an `onMutate` still running is not followed by
   `mutationFn`, and whatever the run settles with afterwards is discarded. The
   state goes back to its last settled value, no callback runs, and
-  `mutateAsync` rejects with an AbortError. The mutation can be used again
+  `mutateAsync` rejects with an AbortError, even when the mutation was used
+  again before the cancelled run settled. The mutation can be used again
   afterwards.
 
 ### Fixed
@@ -32,8 +33,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   settled, at once if it already has. Before, it ran only if `isReady` was
   already true, so a plugin registered right after `createRouter()` never got
   it, and one registered while the initial guards were still running got it
-  before the route was committed. It is not called for a router destroyed or
-  replaced before its initial navigation settled. A plugin registered before
+  before the route was committed. When the app navigates before the router's
+  own initial navigation starts, that navigation (or one superseding it) is the
+  initial one, and `onReady` waits for it, as do `routerReady()` and the
+  pre-renderer. It is not called for a router
+  destroyed or replaced before its initial navigation settled. A plugin registered before
   any router exists gets a development warning.
 - `routerPlugin()`: `onReady`, `onError` and `onNavigate` are all called on the
   plugin object, so a method can read `this`.

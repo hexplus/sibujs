@@ -1562,6 +1562,9 @@ export class SibuRouter {
   // the guards run) it means the outcome is in; destroy() resolves
   // `readyPromise` too, but never sets this.
   private initialSettled = false;
+  // The latest navigation still in flight, so an app navigation started before
+  // the initial microtask can own the initial outcome.
+  private pendingNavigation: Promise<NavigationResult> | null = null;
   // `readyPromise` plus the matched components loaded; created on the first
   // `routerReady()` call only, so an app that never asks pays nothing and its
   // outlets load exactly as before.
@@ -1631,14 +1634,15 @@ export class SibuRouter {
     // navigation before this fires, that navigation owns the initial route —
     // don't clobber it by re-navigating to the current location.
     queueMicrotask(() => {
-      let initial: Promise<unknown> = Promise.resolve();
-      if (!this.navigator.isNavigating) {
-        // Initial resolution: establishes the bootstrap route, so it must not
-        // advance the generation and invalidate the bootstrap it is serving.
-        initial = this.handleLocationChange(true, true).then((result) => {
-          this.initialOutcome.result = (result as NavigationResult | undefined) ?? null;
-        });
-      }
+      // Initial resolution: establishes the bootstrap route, so it must not
+      // advance the generation and invalidate the bootstrap it is serving. An
+      // app navigation already in flight owns the initial route instead, and
+      // its outcome (or that of a navigation superseding it) is the initial one.
+      const initial: Promise<unknown> = this.navigator.isNavigating
+        ? this.followNavigation(this.pendingNavigation)
+        : this.handleLocationChange(true, true).then((result) => {
+            this.initialOutcome.result = (result as NavigationResult | undefined) ?? null;
+          });
       this.isReadySetter(true);
       // A pre-renderer serializes only once the initial route has committed (the
       // outlets register their own component loads); in a browser this
@@ -1649,6 +1653,16 @@ export class SibuRouter {
       };
       prerenderWait(initial.then(settle, settle), "router:navigation");
     });
+  }
+
+  /** Settles once `owner`, or the navigation that superseded it, committed or failed. */
+  private async followNavigation(owner: Promise<NavigationResult> | null): Promise<void> {
+    while (owner) {
+      const result = await owner;
+      if (this.destroyed || result.success || result.reason !== "superseded" || owner === this.pendingNavigation)
+        return;
+      owner = this.pendingNavigation;
+    }
   }
 
   /** Load the component of every record the current route matched, without instantiating any. */
@@ -1878,7 +1892,10 @@ export class SibuRouter {
 
   // Public API
   async navigate(to: NavigationTarget, options: NavigateOptions = {}): Promise<NavigationResult> {
-    const result = await this.attemptNavigation(to, options);
+    const pending = this.attemptNavigation(to, options);
+    this.pendingNavigation = pending;
+    const result = await pending;
+    if (this.pendingNavigation === pending) this.pendingNavigation = null;
     this.settleBootstrap();
     // Only a genuine fault: a guard's refusal, a supersession or a duplicate is
     // an expected outcome, not an error.

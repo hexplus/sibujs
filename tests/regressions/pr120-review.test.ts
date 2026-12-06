@@ -3,7 +3,7 @@ import { effect } from "../../src/core/signals/effect";
 import { mutation } from "../../src/data/mutation";
 import { createRouter, destroyRouter, navigate, routerPlugin } from "../../src/plugins/router";
 
-// Review of PR #120 (adc8d35): router plugin hooks and mutation().dispose().
+// Reviews of PR #120 (adc8d35, b34b2e2): router plugin hooks and mutation().dispose().
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const page = (label: string) => () => {
@@ -286,5 +286,173 @@ describe("mutation().dispose() cancels the whole run (F03)", () => {
     second.resolve(2);
     expect(await p2).toBe(2);
     expect(m.isSuccess()).toBe(true);
+  });
+});
+
+describe("onReady follows an app navigation that owns the bootstrap (RR02)", () => {
+  afterEach(() => {
+    try {
+      destroyRouter();
+    } catch {}
+  });
+
+  function guarded() {
+    const gate = deferred<boolean>();
+    const entered = deferred<void>();
+    const router = createRouter(
+      [
+        { path: "/", component: page("Home") },
+        { path: "/target", component: page("Target") },
+        { path: "/other", component: page("Other") },
+      ],
+      { mode: "memory", url: "/" },
+    );
+    router.beforeEach(async (to, _from, next) => {
+      if (to.path === "/target") {
+        entered.resolve();
+        next(await gate.promise);
+        return;
+      }
+      next();
+    });
+    return { router, gate, entered };
+  }
+
+  it("waits for a navigation started in the creation task, and sees its route", async () => {
+    const { router, gate, entered } = guarded();
+    const navigation = router.navigate("/target");
+    const seen: string[] = [];
+    let settled = false;
+    void router.whenNavigated().then(() => (settled = true));
+    routerPlugin({ name: "bootstrap", onReady: () => seen.push(router.currentRoute.path) });
+    await entered.promise;
+    await tick(10);
+    expect(seen).toEqual([]);
+    expect(settled).toBe(false);
+
+    gate.resolve(true);
+    expect((await navigation).success).toBe(true);
+    await tick();
+    expect(seen).toEqual(["/target"]);
+    expect(settled).toBe(true);
+  });
+
+  it("runs once when that navigation is refused", async () => {
+    const { router, gate, entered } = guarded();
+    const navigation = router.navigate("/target");
+    const seen: string[] = [];
+    routerPlugin({ name: "refused", onReady: () => seen.push(router.currentRoute.path) });
+    await entered.promise;
+    await tick(10);
+    expect(seen).toEqual([]);
+    gate.resolve(false);
+    expect((await navigation).success).toBe(false);
+    await tick();
+    expect(seen).toEqual(["/"]);
+  });
+
+  it("follows a navigation that supersedes the bootstrap owner", async () => {
+    const { router, entered } = guarded();
+    const first = router.navigate("/target");
+    const seen: string[] = [];
+    routerPlugin({ name: "superseded", onReady: () => seen.push(router.currentRoute.path) });
+    await entered.promise;
+    const second = router.navigate("/other");
+    expect((await first).success).toBe(false);
+    expect((await second).success).toBe(true);
+    await tick();
+    expect(seen).toEqual(["/other"]);
+  });
+
+  it("does not wait for a navigation started after the bootstrap settled", async () => {
+    const { router, gate, entered } = guarded();
+    await router.navigate("/other");
+    const seen: string[] = [];
+    routerPlugin({ name: "settled", onReady: () => seen.push(router.currentRoute.path) });
+    const later = router.navigate("/target");
+    await entered.promise;
+    await tick();
+    expect(seen).toEqual(["/other"]);
+    gate.resolve(true);
+    await later;
+    expect(seen).toEqual(["/other"]);
+  });
+
+  it("does not announce a router destroyed while that navigation is pending", async () => {
+    const { router, entered, gate } = guarded();
+    void router.navigate("/target");
+    const onReady = vi.fn();
+    routerPlugin({ name: "destroyed", onReady });
+    await entered.promise;
+    destroyRouter();
+    gate.resolve(true);
+    await tick(10);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+});
+
+describe("a disposed run stays cancelled when the mutation is reused (RR01)", () => {
+  function reusable() {
+    const firstWork = deferred<number>();
+    const secondWork = deferred<number>();
+    let calls = 0;
+    const m = mutation(() => (++calls === 1 ? firstWork.promise : secondWork.promise));
+    const outcome = (p: Promise<number>) =>
+      p.then(
+        (value) => ({ success: true, value }),
+        (error: Error) => ({ success: false, name: error.name }),
+      );
+    return { m, firstWork, secondWork, outcome };
+  }
+
+  it("rejects the disposed run that resolves after the newer one", async () => {
+    const { m, firstWork, secondWork, outcome } = reusable();
+    const first = outcome(m.mutateAsync(undefined));
+    m.dispose();
+    const second = outcome(m.mutateAsync(undefined));
+    secondWork.resolve(2);
+    expect(await second).toEqual({ success: true, value: 2 });
+    firstWork.resolve(1);
+    expect(await first).toEqual({ success: false, name: "AbortError" });
+    expect(m.data()).toBe(2);
+    expect(m.isSuccess()).toBe(true);
+  });
+
+  it("rejects the disposed run that resolves while the newer one runs", async () => {
+    const { m, firstWork, secondWork, outcome } = reusable();
+    const first = outcome(m.mutateAsync(undefined));
+    m.dispose();
+    const second = outcome(m.mutateAsync(undefined));
+    firstWork.resolve(1);
+    expect(await first).toEqual({ success: false, name: "AbortError" });
+    expect(m.loading()).toBe(true);
+    expect(m.data()).toBeUndefined();
+    secondWork.resolve(2);
+    expect(await second).toEqual({ success: true, value: 2 });
+    expect(m.data()).toBe(2);
+  });
+
+  it("rejects the disposed run that fails after the newer one", async () => {
+    const { m, firstWork, secondWork, outcome } = reusable();
+    const first = outcome(m.mutateAsync(undefined));
+    m.dispose();
+    const second = outcome(m.mutateAsync(undefined));
+    secondWork.resolve(2);
+    await second;
+    firstWork.reject(new Error("late failure"));
+    expect(await first).toEqual({ success: false, name: "AbortError" });
+    expect(m.data()).toBe(2);
+    expect(m.error()).toBeUndefined();
+  });
+
+  it("keeps resolving a superseded run that was not disposed", async () => {
+    const { m, firstWork, secondWork, outcome } = reusable();
+    const first = outcome(m.mutateAsync(undefined));
+    const second = outcome(m.mutateAsync(undefined));
+    firstWork.resolve(1);
+    expect(await first).toEqual({ success: true, value: 1 });
+    secondWork.resolve(2);
+    expect(await second).toEqual({ success: true, value: 2 });
+    expect(m.data()).toBe(2);
   });
 });
