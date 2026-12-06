@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effect } from "../../src/core/signals/effect";
 import { mutation } from "../../src/data/mutation";
-import { createRouter, destroyRouter, navigate, routerPlugin } from "../../src/plugins/router";
+import { createRouter, destroyRouter, navigate, routerPlugin, routerReady } from "../../src/plugins/router";
 
-// Reviews of PR #120 (adc8d35, b34b2e2): router plugin hooks and mutation().dispose().
+// Reviews of PR #120 (adc8d35, b34b2e2, 1a4ecd9): router plugin hooks and mutation().dispose().
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const page = (label: string) => () => {
@@ -454,5 +454,134 @@ describe("a disposed run stays cancelled when the mutation is reused (RR01)", ()
     secondWork.resolve(2);
     expect(await second).toEqual({ success: true, value: 2 });
     expect(m.data()).toBe(2);
+  });
+});
+
+describe("the initial outcome follows every startup supersession (V01, V02)", () => {
+  const HOST_KEY = Symbol.for("sibujs.prerender.v1");
+  const globals = globalThis as { [HOST_KEY]?: unknown };
+  afterEach(() => {
+    delete globals[HOST_KEY];
+    try {
+      destroyRouter();
+    } catch {}
+  });
+
+  const routes = ["/", "/first", "/next"].map((path) => ({ path, component: page(path) }));
+  function settledFlag(promise: PromiseLike<unknown>) {
+    const flag = { settled: false };
+    void Promise.resolve(promise).then(
+      () => (flag.settled = true),
+      () => (flag.settled = true),
+    );
+    return flag;
+  }
+
+  it("follows a held navigation that supersedes the automatic one", async () => {
+    const waits: PromiseLike<unknown>[] = [];
+    globals[HOST_KEY] = { route: "/first", wait: (p: PromiseLike<unknown>) => waits.push(p) };
+    const firstGate = deferred<void>();
+    const nextGate = deferred<void>();
+    const firstEntered = deferred<void>();
+    const nextEntered = deferred<void>();
+    const router = createRouter(routes, { mode: "memory", url: "/first" });
+    router.beforeEach(async (to, _from, next) => {
+      if (to.path === "/first") {
+        firstEntered.resolve();
+        await firstGate.promise;
+      }
+      if (to.path === "/next") {
+        nextEntered.resolve();
+        await nextGate.promise;
+      }
+      next();
+    });
+    const seen: string[] = [];
+    routerPlugin({ name: "startup", onReady: () => seen.push(router.currentRoute.path) });
+    const navigated = settledFlag(router.whenNavigated());
+    const ready = settledFlag(routerReady());
+
+    await firstEntered.promise;
+    const replacement = router.navigate("/next");
+    await nextEntered.promise;
+    await tick(10);
+    expect(waits.length).toBeGreaterThan(0);
+    const prerender = waits.map(settledFlag);
+    await tick();
+    expect(seen).toEqual([]);
+    expect(navigated.settled).toBe(false);
+    expect(ready.settled).toBe(false);
+    expect(prerender.some((flag) => !flag.settled)).toBe(true);
+
+    nextGate.resolve();
+    expect((await replacement).success).toBe(true);
+    await tick(10);
+    expect(seen).toEqual(["/next"]);
+    expect(navigated.settled).toBe(true);
+    expect(ready.settled).toBe(true);
+    expect(prerender.every((flag) => flag.settled)).toBe(true);
+    firstGate.resolve();
+  });
+
+  it("settles when the automatic navigation is refused with no successor", async () => {
+    const router = createRouter(routes, { mode: "memory", url: "/first" });
+    router.beforeEach((to, _from, next) => next(to.path !== "/first"));
+    const seen: string[] = [];
+    routerPlugin({ name: "refused", onReady: () => seen.push(router.currentRoute.path) });
+    await router.whenNavigated();
+    await tick();
+    expect(seen).toEqual(["/"]);
+  });
+
+  function reentrant(successor: "allow" | "refuse" | "fail") {
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    const router = createRouter(routes, { mode: "memory" });
+    let replacement: Promise<{ success: boolean }> | undefined;
+    router.beforeEach(async (to, _from, next) => {
+      if (to.path === "/first") {
+        replacement = router.navigate("/next");
+      }
+      if (to.path === "/next") {
+        entered.resolve();
+        await gate.promise;
+        next(successor === "fail" ? new Error("successor failed") : successor === "allow");
+        return;
+      }
+      next();
+    });
+    return { router, gate, entered, replacement: () => replacement };
+  }
+
+  it("follows a navigation a guard starts synchronously during startup", async () => {
+    const { router, gate, entered, replacement } = reentrant("allow");
+    const first = router.navigate("/first");
+    const seen: string[] = [];
+    routerPlugin({ name: "reentrant", onReady: () => seen.push(router.currentRoute.path) });
+    await entered.promise;
+    await tick(10);
+    expect(seen).toEqual([]);
+    gate.resolve();
+    await first;
+    expect((await replacement())?.success).toBe(true);
+    await tick();
+    expect(seen).toEqual(["/next"]);
+  });
+
+  it.each(["refuse", "fail"] as const)("settles when that synchronous successor fails (%s)", async (mode) => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { router, gate, entered, replacement } = reentrant(mode);
+    const first = router.navigate("/first");
+    const seen: string[] = [];
+    routerPlugin({ name: "reentrant-failure", onReady: () => seen.push(router.currentRoute.path) });
+    await entered.promise;
+    await tick(10);
+    expect(seen).toEqual([]);
+    gate.resolve();
+    await first;
+    expect((await replacement())?.success).toBe(false);
+    await tick();
+    expect(seen).toEqual(["/"]);
+    errors.mockRestore();
   });
 });

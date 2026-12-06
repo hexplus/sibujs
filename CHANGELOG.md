@@ -34,9 +34,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   already true, so a plugin registered right after `createRouter()` never got
   it, and one registered while the initial guards were still running got it
   before the route was committed. When the app navigates before the router's
-  own initial navigation starts, that navigation (or one superseding it) is the
-  initial one, and `onReady` waits for it, as do `routerReady()` and the
-  pre-renderer. It is not called for a router
+  own initial navigation starts, that navigation is the initial one. When the
+  initial navigation is superseded, including by a navigation a guard starts,
+  the one that superseded it is followed until it commits or fails. `onReady`
+  waits for that outcome, as do `routerReady()` and the pre-renderer. It is not called for a router
   destroyed or replaced before its initial navigation settled. A plugin registered before
   any router exists gets a development warning.
 - `routerPlugin()`: `onReady`, `onError` and `onNavigate` are all called on the
