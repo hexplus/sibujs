@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { effect } from "../../src/core/signals/effect";
 import { mutation } from "../../src/data/mutation";
-import { createRouter, destroyRouter, navigate, routerPlugin, routerReady } from "../../src/plugins/router";
+import { renderRoute } from "../../src/platform/renderRoute";
+import {
+  createRouter,
+  destroyRouter,
+  navigate,
+  type RouteDef,
+  routerPlugin,
+  routerReady,
+} from "../../src/plugins/router";
 
-// Reviews of PR #120 (adc8d35, b34b2e2, 1a4ecd9): router plugin hooks and mutation().dispose().
+// Reviews of PR #120 (adc8d35, b34b2e2, 1a4ecd9, 89b1044): router plugin hooks and mutation().dispose().
 
 const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
 const page = (label: string) => () => {
@@ -583,5 +591,117 @@ describe("the initial outcome follows every startup supersession (V01, V02)", ()
     await tick();
     expect(seen).toEqual(["/"]);
     errors.mockRestore();
+  });
+});
+
+describe("a server render answers with the navigation that finished the start (S01)", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  // A `beforeEnter` that starts a navigation to `target` and lets its own one continue.
+  const startThen = (target: string) => () => {
+    void navigate(target);
+    return true;
+  };
+  // `/first` hands the start over to `target` from its `beforeEnter`.
+  function handOver(target: string, extra: RouteDef[]): RouteDef[] {
+    return [
+      { path: "/first", component: page("First"), beforeEnter: startThen(target) },
+      { path: "/landing", component: page("Landing"), render: "client" },
+      ...extra,
+    ];
+  }
+
+  it("answers 200 with the route of a successor that commits", async () => {
+    const result = await renderRoute(
+      handOver("/next", [{ path: "/next", component: page("Next"), render: "client" }]),
+      "/first",
+    );
+    expect(result.status).toBe(200);
+    expect(result.failure).toBeNull();
+    expect(result.route?.path).toBe("/next");
+  });
+
+  it("renders the successor's component", async () => {
+    const result = await renderRoute(handOver("/next", [{ path: "/next", component: page("Next page") }]), "/first");
+    expect(result.status).toBe(200);
+    expect(result.html).toContain("Next page");
+    expect(result.html).not.toContain("First");
+  });
+
+  it("answers the configured refusal status for a refused successor", async () => {
+    const routes = handOver("/next", [{ path: "/next", component: page("Next"), beforeEnter: () => false }]);
+    const refused = await renderRoute(routes, "/first");
+    expect([refused.status, refused.failure]).toEqual([403, "guard"]);
+    const custom = await renderRoute(routes, "/first", { rejectStatus: 401 });
+    expect([custom.status, custom.failure]).toEqual([401, "guard"]);
+  });
+
+  it("answers the successor's guard redirect, under a router base too", async () => {
+    const routes = handOver("/next", [{ path: "/next", component: page("Next"), beforeEnter: () => "/landing" }]);
+    const plain = await renderRoute(routes, "/first");
+    expect([plain.status, plain.location, plain.redirectBy, plain.failure]).toEqual([302, "/landing", "guard", null]);
+    const based = await renderRoute(routes, "/app/first", { router: { base: "/app" } });
+    expect([based.status, based.location, based.redirectBy]).toEqual([302, "/app/landing", "guard"]);
+  });
+
+  it("answers the first hop of the successor's route redirect", async () => {
+    const routes = handOver("/moved", [
+      { path: "/moved", redirect: "/also-moved", status: 301 },
+      { path: "/also-moved", redirect: "/landing", status: 308 },
+    ]);
+    const result = await renderRoute(routes, "/first");
+    expect([result.status, result.location, result.redirectBy]).toEqual([301, "/landing", "route"]);
+  });
+
+  it("answers a successor's genuine fault as an error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const routes = handOver("/next", [
+      {
+        path: "/next",
+        component: page("Next"),
+        beforeEnter: () => {
+          throw new Error("guard crashed");
+        },
+      },
+    ]);
+    const result = await renderRoute(routes, "/first");
+    expect([result.status, result.failure]).toEqual([500, "error"]);
+  });
+
+  it("answers with the last of several successors", async () => {
+    const routes = handOver("/second", [
+      { path: "/second", component: page("Second"), beforeEnter: startThen("/next") },
+      { path: "/next", component: page("Next"), render: "client" },
+    ]);
+    const result = await renderRoute(routes, "/first");
+    expect([result.status, result.failure, result.route?.path]).toEqual([200, null, "/next"]);
+  });
+
+  it("keeps a plain guard redirect without a successor", async () => {
+    const result = await renderRoute(
+      [
+        { path: "/first", component: page("First"), beforeEnter: () => "/landing" },
+        { path: "/landing", component: page("Landing"), render: "client" },
+      ],
+      "/first",
+    );
+    expect([result.status, result.location, result.redirectBy]).toEqual([302, "/landing", "guard"]);
+  });
+
+  it("does not let a later navigation change the initial outcome", async () => {
+    const router = createRouter(
+      [
+        { path: "/", component: page("Home") },
+        { path: "/old", redirect: "/", status: 301 },
+        { path: "/locked", component: page("Locked"), beforeEnter: () => false },
+      ],
+      { mode: "memory", url: "/old" },
+    );
+    await router.whenNavigated();
+    const before = { ...router.initialOutcome };
+    expect([before.result?.success, before.redirectStatus, before.redirectBy]).toEqual([true, 301, "route"]);
+    await router.navigate("/locked");
+    expect(router.initialOutcome).toEqual(before);
+    destroyRouter();
   });
 });

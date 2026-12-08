@@ -571,6 +571,14 @@ const ABORT_ROUTER_DESTROYED = "sibu:router-destroyed";
 /** History-state property holding the router's scroll key for an entry (see `scrollBehavior`). */
 const SCROLL_ENTRY_STATE_KEY = "__sibuRouterScrollKey";
 
+/** One `SibuRouter.navigate()` call; see `latestNavigation`. */
+interface NavigationAttempt {
+  options: NavigateOptions & { redirectStatus?: number; redirectBy?: "route" | "guard" };
+  result: Promise<NavigationResult>;
+  /** The navigation started after this one. */
+  next?: NavigationAttempt;
+}
+
 /** Options of `SibuRouter.navigate()`, including the router's own internal ones. */
 interface NavigateOptions {
   replace?: boolean;
@@ -1562,12 +1570,10 @@ export class SibuRouter {
   // the guards run) it means the outcome is in; destroy() resolves
   // `readyPromise` too, but never sets this.
   private initialSettled = false;
-  // The latest navigation still in flight, so the initial outcome can follow
-  // the navigation that superseded the one that started the router.
-  private pendingNavigation: Promise<NavigationResult> | null = null;
-  // Counts `navigate()` calls, so one that returns after a newer call started
-  // inside it (from a guard) does not record itself over that newer one.
-  private navigationSeq = 0;
+  // The latest navigation started. Each records the one started after it,
+  // which is the one that superseded it if it was, so the initial outcome can
+  // follow the navigation that took over the router's start.
+  private latestNavigation: NavigationAttempt | null = null;
   // `readyPromise` plus the matched components loaded; created on the first
   // `routerReady()` call only, so an app that never asks pays nothing and its
   // outlets load exactly as before.
@@ -1641,14 +1647,8 @@ export class SibuRouter {
       // advance the generation and invalidate the bootstrap it is serving. An
       // app navigation already in flight owns the initial route instead. When
       // either is superseded, the initial outcome is that of its successor.
-      const initial = this.followNavigation(
-        this.navigator.isNavigating
-          ? this.pendingNavigation
-          : this.handleLocationChange(true, true).then((result) => {
-              this.initialOutcome.result = (result as NavigationResult | undefined) ?? null;
-              return this.initialOutcome.result;
-            }),
-      );
+      if (!this.navigator.isNavigating) void this.handleLocationChange(true, true);
+      const initial = this.followNavigation(this.latestNavigation);
       this.isReadySetter(true);
       // A pre-renderer serializes only once the initial route has committed (the
       // outlets register their own component loads); in a browser this
@@ -1662,22 +1662,23 @@ export class SibuRouter {
   }
 
   /**
-   * Settles once `owner` committed or failed. A supersession is not an outcome:
-   * the navigation that superseded it is followed instead, and so on. One
-   * started after the outcome is in is never waited for.
+   * Settles once `owner` committed or failed, and records that as the initial
+   * outcome. A supersession is not an outcome: the navigation that superseded
+   * it is followed instead, and so on. One started after the outcome is in is
+   * never waited for, and never changes it.
    */
-  private async followNavigation(owner: Promise<NavigationResult | null> | null): Promise<void> {
+  private async followNavigation(owner: NavigationAttempt | null): Promise<void> {
     while (owner) {
-      const result = await owner;
-      if (
-        this.destroyed ||
-        !result ||
-        result.success ||
-        result.reason !== "superseded" ||
-        owner === this.pendingNavigation
-      )
+      const result = await owner.result;
+      if (this.destroyed) return;
+      if (result.success || result.reason !== "superseded" || !owner.next) {
+        // The first redirect hop of the navigation that committed decides a
+        // server render's status.
+        const { redirectStatus = null, redirectBy = null } = result.success ? owner.options : {};
+        this.initialOutcome = { result, redirectStatus, redirectBy };
         return;
-      owner = this.pendingNavigation;
+      }
+      owner = owner.next;
     }
   }
 
@@ -1908,12 +1909,13 @@ export class SibuRouter {
 
   // Public API
   async navigate(to: NavigationTarget, options: NavigateOptions = {}): Promise<NavigationResult> {
-    const seq = ++this.navigationSeq;
-    const pending = this.attemptNavigation(to, options);
-    // A guard may have started a newer navigation already: that one is the latest.
-    if (seq === this.navigationSeq) this.pendingNavigation = pending;
-    const result = await pending;
-    if (this.pendingNavigation === pending) this.pendingNavigation = null;
+    // Recorded before any guard runs: a navigation a guard starts must come
+    // after this one. A copy, since the redirect hops are written into it.
+    const attempt = { options: { ...options } } as NavigationAttempt;
+    if (this.latestNavigation) this.latestNavigation.next = attempt;
+    this.latestNavigation = attempt;
+    attempt.result = this.attemptNavigation(to, attempt.options);
+    const result = await attempt.result;
     this.settleBootstrap();
     // Only a genuine fault: a guard's refusal, a supersession or a duplicate is
     // an expected outcome, not an error.
@@ -2158,11 +2160,6 @@ export class SibuRouter {
     } else if (!options.skipHistory) {
       this.updateHistory(to, options);
     }
-    if (options.initialResolution) {
-      this.initialOutcome.redirectStatus = options.redirectStatus ?? null;
-      this.initialOutcome.redirectBy = options.redirectBy ?? null;
-    }
-
     // Advance the navigation generation. Anything asynchronous that captured
     // the previous value has now been superseded and permanently loses the
     // right to commit into the DOM.

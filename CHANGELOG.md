@@ -37,7 +37,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   own initial navigation starts, that navigation is the initial one. When the
   initial navigation is superseded, including by a navigation a guard starts,
   the one that superseded it is followed until it commits or fails. `onReady`
-  waits for that outcome, as do `routerReady()` and the pre-renderer. It is not called for a router
+  waits for that outcome, as do `routerReady()` and the pre-renderer.
+- `renderRoute()` answers with the navigation that finished the router's start.
+  When a guard started another navigation during it, the response was a 500
+  with `failure: "superseded"`; it now carries that navigation's route, its
+  refusal status, its redirect (`Location`, status and `redirectBy` of its
+  first hop) or its error. It is not called for a router
   destroyed or replaced before its initial navigation settled. A plugin registered before
   any router exists gets a development warning.
 - `routerPlugin()`: `onReady`, `onError` and `onNavigate` are all called on the
