@@ -1,5 +1,6 @@
 import { bindOwnerScope, captureFrozen, structuralBinding } from "../../reactivity/track";
 import type { StructuralBinding } from "../../reactivity/track-core";
+import { devAssert } from "../dev";
 import { reportError } from "../errors";
 import { trackPending } from "../ssr-context";
 import { captureScope, inAdoptScope, inScope } from "./adoptScope";
@@ -85,10 +86,7 @@ export function takePendingError(node: Element): Error | undefined {
  * const LazyDashboard = lazy(() => import("./Dashboard"));
  *
  * // Use inside Suspense for custom loading UI
- * Suspense({
- *   nodes: () => LazyDashboard(),
- *   fallback: () => div("Loading dashboard..."),
- * });
+ * Suspense({ fallback: () => div("Loading dashboard...") }, () => LazyDashboard());
  *
  * // Or use standalone — shows default "Loading..." text
  * LazyDashboard();
@@ -113,10 +111,7 @@ const NOOP = (): void => {};
  * const LazyDashboard = lazy(() => import("./Dashboard"));
  *
  * // Use inside Suspense for custom loading UI
- * Suspense({
- *   nodes: () => LazyDashboard(),
- *   fallback: () => div("Loading dashboard..."),
- * });
+ * Suspense({ fallback: () => div("Loading dashboard...") }, () => LazyDashboard());
  *
  * // Or use standalone — shows default "Loading..." text
  * LazyDashboard();
@@ -391,18 +386,20 @@ export function lazy<R extends Node = HTMLElement>(
  *
  * @example
  * ```ts
- * Suspense({
- *   nodes: () => LazyChart(),
- *   fallback: () => div("Loading chart..."),
- * });
+ * Suspense({ fallback: () => div("Loading chart...") }, () => LazyChart());
  * ```
  *
- * @param props.nodes Function that returns the async/lazy component
+ * The content factory is the second argument. The older `nodes` prop still
+ * works and is used when no second argument is given.
+ *
  * @param props.fallback Function that returns the loading UI
  * @returns A container element that swaps from fallback to content when ready
  */
 export interface SuspenseProps {
-  /** The content's root must be an element (HTML or SVG): its loading state is read from it. */
+  /**
+   * The content's root must be an element (HTML or SVG): its loading state is
+   * read from it. Prefer passing the factory as `Suspense`'s second argument.
+   */
   nodes: () => Element;
   /** Any node, including a text node or fragment. */
   fallback: () => Node;
@@ -421,15 +418,23 @@ export interface SuspenseProps {
  * stay). A throwing `fallback()` propagates, with what it registered rolled
  * back.
  *
- * @param props `nodes` is the async content factory; `fallback` builds the
- * placeholder shown while it is pending.
+ * @param props `fallback` builds the placeholder shown while the content is
+ * pending; `nodes` is the content factory when no second argument is given.
+ * @param content The async content factory (preferred over `props.nodes`).
  * @returns The live container element, already holding the fallback.
  *
  * TRAP — the swap REPLACES the container's children, so focus and selection in
  * the fallback are discarded. That is usually harmless (a spinner rarely holds
  * focus) but matters for a skeleton form; see the note on `when`.
  */
-export function Suspense({ nodes, fallback }: SuspenseProps): HTMLDivElement {
+export function Suspense(props: Omit<SuspenseProps, "nodes">, content: () => Element): HTMLDivElement;
+export function Suspense(props: SuspenseProps): HTMLDivElement;
+export function Suspense(
+  { fallback, nodes }: Omit<SuspenseProps, "nodes"> & { nodes?: () => Element },
+  // The legacy `nodes` prop is the default, so the second argument wins.
+  content = nodes,
+): HTMLDivElement {
+  devAssert(typeof content === "function", "Suspense: pass the content factory as the second argument.");
   const container = div({ class: "sibu-suspense" });
   const scope = captureScope();
   // The lifecycle the boundary renders in, and its owner scope: the content
@@ -565,7 +570,7 @@ export function Suspense({ nodes, fallback }: SuspenseProps): HTMLDivElement {
     contentOwner = own;
     let el: Element;
     try {
-      const build = () => withDisposerRollback(() => own.run(() => inScope(scope, nodes)));
+      const build = () => withDisposerRollback(() => own.run(() => inScope(scope, content as () => Element)));
       el = boundary ? boundary.enter(build) : build();
     } catch (err) {
       endContent();

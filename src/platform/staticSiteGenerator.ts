@@ -1,6 +1,10 @@
 export interface SSGOptions {
   routes: string[];
   renderFn: (path: string) => Promise<string>;
+  /**
+   * @deprecated Ignored: `generateStaticSite` writes no files. Persist
+   * `result.pages` yourself. Kept so existing calls still type-check.
+   */
   outDir?: string;
 }
 

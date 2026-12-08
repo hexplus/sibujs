@@ -820,8 +820,9 @@ export interface HydrateOptions {
    */
   diagnostics?: boolean;
   /**
-   * Called for each detected mismatch instead of the default console
-   * warning. Useful for routing diagnostics to a telemetry system.
+   * Called with the first detected mismatch instead of the default console
+   * warning, like the warning itself reports only the first. Useful for
+   * routing diagnostics to a telemetry system.
    */
   onMismatch?: (report: HydrationMismatch) => void;
 }

@@ -259,10 +259,7 @@ const Dashboard = lazy(() => import("./pages/Dashboard"));
 const Settings = lazy(() => import("./pages/Settings"));
 
 function App() {
-  return Suspense({
-    nodes: () => router.outlet(),
-    fallback: () => p("Loading..."),
-  });
+  return Suspense({ fallback: () => p("Loading...") }, () => router.outlet());
 }
 ```
 

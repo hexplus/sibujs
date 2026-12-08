@@ -1,4 +1,3 @@
-import { derived } from "../core/signals/derived";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
@@ -65,6 +64,16 @@ export interface MutationResult<TData, TVariables> {
   mutateAsync: (variables: TVariables) => Promise<TData>;
   /** Reset state to idle */
   reset: () => void;
+  /**
+   * Cancel the run in flight, for an owner that goes away
+   * (`registerDisposer(el, m.dispose)`): its signal is aborted, its retries
+   * stop, an `onMutate` still running is not followed by `mutationFn`, and
+   * whatever the run settles with afterwards is discarded. The state goes back
+   * to its last settled value, no callback runs, and `mutateAsync` rejects with
+   * an AbortError. The mutation holds no subscriptions, so it can still be
+   * used afterwards.
+   */
+  dispose: () => void;
 }
 
 export function mutation<TData, TVariables = void, TContext = unknown>(
@@ -76,8 +85,10 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
   const [error, setError] = signal<Error | undefined>(undefined);
   const [status, setStatus] = signal<"idle" | "loading" | "success" | "error">("idle");
 
-  const isSuccess = derived(() => status() === "success");
-  const isIdle = derived(() => status() === "idle");
+  // Plain getters, not deriveds: a derived stays subscribed until disposed,
+  // and the mutation has no owner that would dispose it.
+  const isSuccess = (): boolean => status() === "success";
+  const isIdle = (): boolean => status() === "idle";
 
   let runId = 0;
   let abortController: AbortController | null = null;
@@ -109,6 +120,10 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
   let terminalStatus: "idle" | "success" | "error" = "idle";
   let terminalError: Error | undefined;
 
+  // Signals of the runs dispose() cancelled. A superseded run's late success
+  // still resolves its own promise; a disposed run's never does.
+  const disposed = new WeakSet<AbortSignal>();
+
   async function execute(variables: TVariables): Promise<TData> {
     // Abort any in-flight mutation (incl. its retry chain) before starting a
     // new one, so a superseding mutate() doesn't leave a zombie retry loop.
@@ -133,9 +148,9 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
     });
 
     try {
-      // A reader of `loading` ran just now. If it called `reset()` or `mutate()`,
-      // this run is cancelled before any of its steps.
-      if (myRun !== runId) throw createAbortError();
+      // A reader of `loading` ran just now. If it called `reset()`, `mutate()`
+      // or `dispose()`, this run is cancelled before any of its steps.
+      if (myRun !== runId || signal.aborted) throw createAbortError();
 
       // `onMutate` is deliberately NOT isolated. Unlike the notification
       // callbacks below, it is a step *of* the operation: it produces the
@@ -144,14 +159,22 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
       // not happen, and treating that as a mutation failure is correct.
       if (options.onMutate) {
         context = await options.onMutate(variables);
+        // `onMutate` has no signal: a `dispose()` made while it ran cancels
+        // the run here, before `mutationFn` starts.
+        if (signal.aborted) throw createAbortError();
       }
 
       // Pass the signal both to withRetry (stops scheduling further retries
       // once aborted) and to mutationFn (lets the caller cancel the request).
       const result = await withRetry(() => mutationFn(variables, signal), options.retry, undefined, signal);
 
-      // Ignore stale responses — a newer mutate() call is in flight
-      if (myRun !== runId) return result;
+      // Ignore stale responses: a newer mutate() call is in flight. A run
+      // cancelled by dispose() is the exception: its promise rejects even
+      // when the mutation was used again before it settled.
+      if (myRun !== runId && !disposed.has(signal)) return result;
+      // Disposed while it ran: the run is cancelled whatever it settled with,
+      // even when `mutationFn` ignored the signal.
+      if (signal.aborted) throw createAbortError();
 
       // This run settled and still owns the state, so it becomes the baseline a
       // later cancellation restores. The stale check above is what keeps a
@@ -221,7 +244,12 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
       // `error(E)` — a cancelled attempt did not invalidate the result it was
       // going to replace. Forcing `idle` would discard a result nothing
       // superseded.
-      if (isAbortError(err)) {
+      //
+      // A run whose signal is already aborted is cancelled whatever it
+      // rejected with: `onMutate` has no signal and may fail late on its own
+      // (the rule `withRetry` applies to `mutationFn`). Such a rejection is
+      // replaced by an AbortError, so callers see a cancellation.
+      if (isAbortError(err) || signal.aborted) {
         if (myRun === runId) {
           batch(() => {
             setLoading(false);
@@ -229,7 +257,7 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
             setStatus(terminalStatus);
           });
         }
-        throw err;
+        throw isAbortError(err) ? err : createAbortError();
       }
 
       const errorObj = err instanceof Error ? err : new Error(String(err));
@@ -301,5 +329,15 @@ export function mutation<TData, TVariables = void, TContext = unknown>(
     },
     mutateAsync: run,
     reset,
+    dispose: () => {
+      const current = abortController;
+      abortController = null;
+      // The run still owns the state, so its cancellation restores the
+      // baseline rather than leaving `loading` stuck.
+      if (current) {
+        disposed.add(current.signal);
+        current.abort();
+      }
+    },
   };
 }
