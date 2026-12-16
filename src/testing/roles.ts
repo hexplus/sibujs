@@ -232,27 +232,39 @@ function isHidden(el: Element): boolean {
  *    `<button><span aria-hidden="true">×</span> Close</button>` is not read.
  *    A `node` that is hidden itself (one `aria-labelledby` points at, say) is
  *    read whole, as the accessible name computation does.
- * An `<img>`, there or as `node` itself, and a `role="img"` descendant (an
- * icon) give their own name (`iconName`). `inReference`: this is read for an
+ * An icon (`isIcon`), there or as `node` itself, gives its own name
+ * (`iconName`); a `role="img"` icon without one is read through. `inReference`: this is read for an
  * `aria-labelledby`, so no icon's `aria-labelledby` is followed again, which
  * is what makes every chain of references end. Reads only.
  */
 function nameText(node: Node, self: Element | null, inReference = false): string {
-  if (node.nodeType === 1 && (node as Element).localName === "img") {
-    return ` ${iconName(node as Element, self, inReference) || ((node as Element).getAttribute("alt") ?? "")} `;
+  if (node.nodeType === 1 && isIcon(node as Element)) {
+    const name = iconName(node as Element, self, inReference);
+    if (name || (node as Element).localName === "img") return ` ${name} `;
   }
   return collectText(node, self, !(node.nodeType === 1 && isHidden(node as Element)), inReference);
 }
 
+/** An `<img>`, or an element whose explicit role is `img` (an icon). */
+function isIcon(el: Element): boolean {
+  // Explicit role only: an implicit one could ask for a name again (a
+  // `<form>`'s role does).
+  return el.localName === "img" || explicitRole(el) === "img";
+}
+
 /**
- * An icon's (`<img>`, `role="img"`) own name: what its `aria-labelledby`
- * points at (unless already inside a reference), else its `aria-label`;
- * `""` if neither gives one. An `<img>` then falls back to its `alt`
- * (`alt=""` is decorative, and no `alt` gives nothing: never the `src`).
+ * An icon's own name: what its `aria-labelledby` points at (unless already
+ * inside a reference), else its `aria-label`, else an `<img>`'s `alt`, else
+ * its `title`; `""` if none gives one. An `<img>` with `alt=""` is decorative
+ * and gives nothing, its `title` included (HTML-AAM); no `alt` never gives
+ * the `src`.
  */
 function iconName(icon: Element, self: Element | null, inReference: boolean): string {
   const ids = inReference ? null : icon.getAttribute("aria-labelledby");
-  return (ids ? referencedText(icon, ids, self) : "") || normalizeText(icon.getAttribute("aria-label") ?? "");
+  const aria = (ids ? referencedText(icon, ids, self) : "") || normalizeText(icon.getAttribute("aria-label") ?? "");
+  if (aria) return aria;
+  if (icon.localName === "img" && icon.hasAttribute("alt")) return normalizeText(icon.getAttribute("alt") ?? "");
+  return normalizeText(icon.getAttribute("title") ?? "");
 }
 
 /**
@@ -283,13 +295,12 @@ function collectText(node: Node, self: Element | null, skipHidden: boolean, inRe
       const el = child as Element;
       if (el === self) text += " ";
       else if (SKIPPED_TEXT_TAGS.has(el.tagName.toUpperCase()) || (skipHidden && isHidden(el))) continue;
-      else if (el.localName === "img") text += ` ${iconName(el, self, inReference) || (el.getAttribute("alt") ?? "")} `;
       else {
-        // An ARIA image (an icon) with a name gives it, as a word of its own,
-        // not its content. Explicit role only: an implicit one could ask for a
-        // name again (a `<form>`'s role does).
-        const name = explicitRole(el) === "img" ? iconName(el, self, inReference) : "";
-        text += name ? ` ${name} ` : collectText(el, self, skipHidden, inReference);
+        // An icon with a name gives it, as a word of its own, not its content;
+        // an `<img>` without one gives nothing (it has no content).
+        const name = isIcon(el) ? iconName(el, self, inReference) : "";
+        if (name || el.localName === "img") text += ` ${name} `;
+        else text += collectText(el, self, skipHidden, inReference);
       }
     } else if (child.nodeType === 3 || child.nodeType === 4) {
       text += (child as CharacterData).data;

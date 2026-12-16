@@ -2740,3 +2740,85 @@ describe("twelfth review: icons in a name follow their aria-labelledby", () => {
     expect(one.innerHTML).toBe(html);
   });
 });
+
+// ─── Thirteenth review: an icon named by its title ──────────────────────────
+//
+// An icon inside a name gave its `aria-labelledby`, `aria-label` or (an
+// <img>) `alt`, but never its `title`: `<button><img title="Delete"></button>`
+// had no name. `title` now comes last. An <img> with `alt=""` stays
+// decorative, its `title` included (HTML-AAM: no role, no name).
+
+describe("thirteenth review: icons in a name fall back to their title", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  const cases: [string, string, string][] = [
+    ["13.1 an ARIA image named by title", '<button>\n  <span role="img" title="Delete"></span>\n</button>', "Delete"],
+    ["13.2 a native image named by title", '<button>\n  <img src="delete.svg" title="Delete">\n</button>', "Delete"],
+    [
+      "13.3 a decorative image's title is not read",
+      '<button><img src="d.svg" alt="" title="Decoration">Save</button>',
+      "Save",
+    ],
+    ["13.4 alt comes before title", '<button><img alt="Save" title="Save the file"></button>', "Save"],
+    [
+      "13.4 aria-label comes before title",
+      '<button><span role="img" aria-label="Remove" title="Delete"></span></button>',
+      "Remove",
+    ],
+    [
+      "13.4 aria-labelledby comes before title",
+      '<span id="t">Erase</span><button><span role="img" aria-labelledby="t" title="Delete"></span></button>',
+      "Erase",
+    ],
+    [
+      "13.5 an ARIA image's title, not its glyph",
+      '<button><span role="img" title="Delete">🗑</span></button>',
+      "Delete",
+    ],
+    [
+      "13.6 a hidden icon's title is left out",
+      '<button><span role="img" title="Bin" aria-hidden="true"></span>Close</button>',
+      "Close",
+    ],
+    [
+      "13.7 a word of its own next to text",
+      '<button><span role="img" title="Delete"></span>file</button>',
+      "Delete file",
+    ],
+    ["13.8 a blank title: read through, as before", '<button><span role="img" title="  ">Save</span></button>', "Save"],
+  ];
+
+  it.each(cases)("%s", (_title, html, name) => {
+    const c = mount(html);
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe(name);
+    expect(queryByRole(c, "button", { name })).toBe(button);
+  });
+
+  it("13.9 an icon aria-labelledby points at gives its title too; a decorative one does not", () => {
+    const c = mount(
+      '<span id="a" role="img" title="Delete"></span><button id="one" aria-labelledby="a"></button>' +
+        '<img id="b" title="Download"><button id="two" aria-labelledby="b"></button>' +
+        '<img id="c" alt="" title="Decoration"><button id="three" aria-labelledby="c">Fallback</button>',
+    );
+    expect(accessibleName(c.querySelector("#one") as Element)).toBe("Delete");
+    expect(accessibleName(c.querySelector("#two") as Element)).toBe("Download");
+    expect(accessibleName(c.querySelector("#three") as Element)).toBe("Fallback");
+  });
+
+  it("13.10 inside a label and a referenced container, detached, the DOM unchanged", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<label><span role="img" title="Country"></span><select><option>Peru</option></select></label>' +
+      '<span id="d"><img title="Delete"> report</span><button aria-labelledby="d"></button>';
+    const html = root.innerHTML;
+    expect(queryByRole(root, "combobox", { name: "Country" })).toBe(root.querySelector("select"));
+    expect(queryByRole(root, "button", { name: "Delete report" })).toBe(root.querySelector("button"));
+    expect(root.innerHTML).toBe(html);
+  });
+});
