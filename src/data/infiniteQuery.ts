@@ -229,7 +229,9 @@ export function infiniteQuery<TData, TPageParam = number>(
         // A stale run owns nothing — a newer run's flags are not its to touch.
         if (stale()) return;
 
-        if (isAbortError(err)) {
+        // Cancelled after the fetcher failed but before this ran: a
+        // cancellation too, as on the success path.
+        if (isAbortError(err) || signal.aborted) {
           // The CURRENT run was aborted. An abort is not an application error,
           // so no error state is set — but the fetching flags this run raised
           // must still come down, or the query reports fetching forever.

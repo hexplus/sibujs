@@ -22,12 +22,22 @@
  * waits on real time.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { p } from "../../src/core/rendering/html";
 import { signal } from "../../src/core/signals/signal";
 import { infiniteQuery } from "../../src/data/infiniteQuery";
-import { __resetQueryCache, clearQueryCache, getQueryData, query } from "../../src/data/query";
+import {
+  __resetQueryCache,
+  clearQueryCache,
+  getQueryData,
+  invalidateQueries,
+  query,
+  setQueryData,
+} from "../../src/data/query";
 import { resource } from "../../src/data/resource";
+import { renderToStringAsync } from "../../src/platform/ssrAsync";
 import { findByRole, queryAllByRole, queryByRole, render, unmountAll } from "../../src/testing";
 import { accessibleName, roleOf } from "../../src/testing/roles";
+import { __resetTransfer } from "../../src/utils/transfer";
 
 interface RawEntry {
   data: unknown;
@@ -1811,5 +1821,263 @@ describe("fifth review: resource() cancelled from its structuralSharing function
     expect(r.data()).toEqual({ n: 9 });
     expect(share).toHaveBeenCalled();
     r.dispose();
+  });
+});
+
+// ─── Sixth review: a cancellation that lands while a failure travels ────────
+//
+// The success path checks the signal again after its `await`; the error path
+// only asked whether the error was an AbortError. A request whose fetcher had
+// rejected, and which was cancelled before the rejection reached the `catch`,
+// still published the error and called `onError`.
+
+/**
+ * Runs `scenario` with the cancellation landing after 0, 1, ... `max`
+ * microtasks. Returns the delays at which it landed before the request had
+ * handled its failure (the window this is about), with what each published.
+ */
+async function acrossTheWindow(
+  max: number,
+  scenario: (n: number) => Promise<{ handledBeforeAbort: boolean; published: unknown }>,
+): Promise<Array<{ n: number; published: unknown }>> {
+  const inWindow: Array<{ n: number; published: unknown }> = [];
+  for (let n = 0; n <= max; n++) {
+    const { handledBeforeAbort, published } = await scenario(n);
+    if (!handledBeforeAbort) inWindow.push({ n, published });
+  }
+  return inWindow;
+}
+
+describe("sixth review: a request cancelled after its fetcher rejected, before it handled that", () => {
+  it("6.1.1 query(): publishes no error and calls no onError, but still settles", async () => {
+    const results = await acrossTheWindow(12, async (n) => {
+      const extra = new AbortController();
+      const { calls, fetcher } = ignoring<string>();
+      const onError = vi.fn();
+      const onSettled = vi.fn();
+      const q = query(`q6-1-${n}`, fetcher, { signal: extra.signal, onError, onSettled, retry: { maxRetries: 0 } });
+      calls[0].reject(new Error("offline"));
+      for (let i = 0; i < n; i++) await Promise.resolve();
+      const handledBeforeAbort = q.error() !== undefined;
+      extra.abort();
+      await flush();
+      const published = {
+        error: handledBeforeAbort ? "n/a" : q.error(),
+        onError: handledBeforeAbort ? "n/a" : onError.mock.calls.length,
+        fetching: q.fetching(),
+        onSettled: onSettled.mock.calls.length,
+        cached: getQueryData(`q6-1-${n}`),
+      };
+      q.dispose();
+      return { handledBeforeAbort, published };
+    });
+    // The window is real: several delays land in it.
+    expect(results.length).toBeGreaterThan(1);
+    for (const { n, published } of results) {
+      expect({ n, published }).toEqual({
+        n,
+        published: { error: undefined, onError: 0, fetching: false, onSettled: 1, cached: undefined },
+      });
+    }
+  });
+
+  it("6.1.2 infiniteQuery(): publishes no error and calls no onError, and brings its flags down", async () => {
+    const results = await acrossTheWindow(12, async (n) => {
+      const extra = new AbortController();
+      const { calls, fetcher } = ignoring<number[]>();
+      const onError = vi.fn();
+      const q = infiniteQuery(`i6-1-${n}`, fetcher, {
+        getNextPageParam: () => undefined,
+        signal: extra.signal,
+        onError,
+        retry: { maxRetries: 0 },
+      });
+      calls[0].reject(new Error("offline"));
+      for (let i = 0; i < n; i++) await Promise.resolve();
+      const handledBeforeAbort = q.error() !== undefined;
+      extra.abort();
+      await flush();
+      const published = {
+        error: handledBeforeAbort ? "n/a" : q.error(),
+        onError: handledBeforeAbort ? "n/a" : onError.mock.calls.length,
+        fetching: q.fetching(),
+        pages: q.pages(),
+      };
+      q.dispose();
+      return { handledBeforeAbort, published };
+    });
+    expect(results.length).toBeGreaterThan(1);
+    for (const { n, published } of results) {
+      expect({ n, published }).toEqual({ n, published: { error: undefined, onError: 0, fetching: false, pages: [] } });
+    }
+  });
+
+  it("6.1.4 resource() (which goes by its fetch version) publishes no error in that window either", async () => {
+    const results = await acrossTheWindow(12, async (n) => {
+      const extra = new AbortController();
+      const { calls, fetcher } = ignoring<string>();
+      const onError = vi.fn();
+      const r = resource(fetcher, { signal: extra.signal, onError, retry: { maxRetries: 0 } });
+      calls[0].reject(new Error("offline"));
+      for (let i = 0; i < n; i++) await Promise.resolve();
+      const handledBeforeAbort = r.error() !== undefined;
+      extra.abort();
+      await flush();
+      const published = {
+        error: handledBeforeAbort ? "n/a" : r.error(),
+        onError: handledBeforeAbort ? "n/a" : onError.mock.calls.length,
+        loading: r.loading(),
+      };
+      r.dispose();
+      return { handledBeforeAbort, published };
+    });
+    expect(results.length).toBeGreaterThan(1);
+    for (const { n, published } of results) {
+      expect({ n, published }).toEqual({ n, published: { error: undefined, onError: 0, loading: false } });
+    }
+  });
+
+  it("6.1.3 a failure handled before the cancellation is still reported, once", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const onError = vi.fn();
+    const q = query("q6-1-3", fetcher, { signal: extra.signal, onError, retry: { maxRetries: 0 } });
+    calls[0].reject(new Error("offline"));
+    await flush();
+    extra.abort();
+    await flush();
+    expect(q.error()?.message).toBe("offline");
+    expect(onError).toHaveBeenCalledTimes(1);
+    q.dispose();
+  });
+});
+
+// ─── Sixth review: the write time of a transferred, invalidated entry ───────
+//
+// The browser's `dataUpdatedAt()` (when the data was written) was rebuilt from
+// the transferred staleness time. A server entry invalidated after it was
+// written has a staleness time of 0, so the browser reported 0 for data it
+// holds. The write time is now transferred too, when it differs.
+
+describe("sixth review: a transferred entry keeps its write time", () => {
+  afterEach(() => {
+    __resetTransfer();
+    delete (window as unknown as Record<string, unknown>).__SIBU_TRANSFER__;
+  });
+
+  const takeOver = (stateData: unknown) => {
+    (window as unknown as Record<string, unknown>).__SIBU_TRANSFER__ = stateData;
+    __resetTransfer();
+  };
+
+  it("6.2.1 an entry invalidated on the server keeps its write time, and is still stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(50_000);
+    const server = await renderToStringAsync(() => {
+      const q = query("/api/written", () => Promise.resolve("fetched"), { enabled: false });
+      setQueryData("/api/written", "v");
+      invalidateQueries("/api/written");
+      return p(() => `${q.data()}@${q.dataUpdatedAt()}`);
+    });
+    expect(server.html).toContain("v@50000");
+    expect(server.stateData).toMatchObject({ q: { "/api/written": { d: "v", t: 0, w: 50_000 } } });
+    takeOver(server.stateData);
+    vi.setSystemTime(80_000);
+    const idle = query("/api/written", () => Promise.resolve("client"), { enabled: false });
+    expect(idle.data()).toBe("v");
+    expect(idle.dataUpdatedAt()).toBe(50_000);
+    expect(idle.isStale()).toBe(true);
+    // Stale: an enabled observer refetches at once, showing the transferred value meanwhile.
+    const fetcher = vi.fn(() => Promise.resolve("client"));
+    const live = query("/api/written", fetcher, { staleTime: 60_000 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(live.dataUpdatedAt()).toBe(50_000);
+    idle.dispose();
+    live.dispose();
+  });
+
+  it("6.2.2 an entry whose write time is its staleness time transfers as before, without `w`", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(50_000);
+    const server = await renderToStringAsync(() => {
+      const q = query("/api/plain", () => Promise.resolve("v"), { staleTime: 60_000 });
+      return p(() => String(q.data()));
+    });
+    expect((server.stateData as { q: Record<string, unknown> }).q["/api/plain"]).toEqual({ d: "v", t: 50_000 });
+  });
+
+  it("6.2.3 a payload without `w` (an earlier server) hydrates as before", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(80_000);
+    takeOver({ v: 1, q: { "/api/old": { d: "v", t: 40_000 }, "/api/old-stale": { d: "s", t: 0 } } });
+    const fresh = query("/api/old", () => Promise.resolve("x"), { enabled: false });
+    const stale = query("/api/old-stale", () => Promise.resolve("x"), { enabled: false });
+    expect(fresh.dataUpdatedAt()).toBe(40_000);
+    expect(stale.dataUpdatedAt()).toBe(0);
+    fresh.dispose();
+    stale.dispose();
+  });
+
+  it("6.2.4 a malformed or future `w` falls back to `t`, or is clamped to now", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(80_000);
+    takeOver({
+      v: 1,
+      q: {
+        "/api/bad": { d: "v", t: 30_000, w: "soon" },
+        "/api/nan": { d: "v", t: 30_000, w: null },
+        "/api/future": { d: "v", t: 0, w: 99_000 },
+      },
+    });
+    const bad = query("/api/bad", () => Promise.resolve("x"), { enabled: false });
+    const nan = query("/api/nan", () => Promise.resolve("x"), { enabled: false });
+    const future = query("/api/future", () => Promise.resolve("x"), { enabled: false });
+    expect(bad.dataUpdatedAt()).toBe(30_000);
+    expect(nan.dataUpdatedAt()).toBe(30_000);
+    expect(future.dataUpdatedAt()).toBe(80_000);
+    expect(future.isStale()).toBe(true);
+    bad.dispose();
+    nan.dispose();
+    future.dispose();
+  });
+});
+
+// ─── Sixth review: row headers ──────────────────────────────────────────────
+
+describe("sixth review: a <th> is a row header or a column header by its scope", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("6.3.1 the reviewer's table: two column headers and one row header", () => {
+    const c = mount(
+      '<table><thead><tr><th scope="col">Product</th><th scope="col">Price</th></tr></thead>' +
+        '<tbody><tr><th scope="row">Coffee</th><td>$10</td></tr></tbody></table>',
+    );
+    expect(queryAllByRole(c, "columnheader").map((el) => el.textContent)).toEqual(["Product", "Price"]);
+    expect(queryAllByRole(c, "rowheader").map((el) => el.textContent)).toEqual(["Coffee"]);
+    expect(queryByRole(c, "rowheader", { name: "Coffee" })).toBe(c.querySelector("tbody th"));
+    expect(queryByRole(c, "columnheader", { name: "Coffee" })).toBeNull();
+  });
+
+  it("6.3.2 rowgroup is a row header, colgroup a column header; no scope stays a column header", () => {
+    const c = mount(
+      '<table><tr><th scope="colgroup">Group</th><th>Plain</th><th scope="auto">Auto</th><th scope="bogus">Bogus</th></tr>' +
+        '<tr><th scope="rowgroup">Section</th><th scope="ROW">Upper</th><td>1</td></tr></table>',
+    );
+    expect(queryAllByRole(c, "columnheader").map((el) => el.textContent)).toEqual(["Group", "Plain", "Auto", "Bogus"]);
+    expect(queryAllByRole(c, "rowheader").map((el) => el.textContent)).toEqual(["Section", "Upper"]);
+  });
+
+  it("6.3.3 an explicit role still wins, and a row header is named by its content", () => {
+    const c = mount(
+      '<table><tr><th scope="row" role="cell">Cell</th><td role="rowheader">Explicit</td>' +
+        '<th scope="row"><span>Grand</span> total</th></tr></table>',
+    );
+    expect(roleOf(c.querySelector("th") as Element)).toBe("cell");
+    expect(queryAllByRole(c, "rowheader").map((el) => accessibleName(el))).toEqual(["Explicit", "Grand total"]);
   });
 });

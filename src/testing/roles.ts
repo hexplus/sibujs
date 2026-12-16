@@ -147,8 +147,11 @@ export function implicitRole(el: Element): string | null {
       return "row";
     case "td":
       return "cell";
-    case "th":
-      return "columnheader";
+    case "th": {
+      // By `scope` (ASCII case-insensitive). Without one, a column header.
+      const scope = (el.getAttribute("scope") ?? "").toLowerCase();
+      return scope === "row" || scope === "rowgroup" ? "rowheader" : "columnheader";
+    }
     case "form":
       return "form";
     default:
@@ -174,6 +177,7 @@ const NAME_FROM_CONTENT = new Set([
   "listitem",
   "cell",
   "columnheader",
+  "rowheader",
   "row",
   "tab",
   "menuitem",

@@ -66,7 +66,8 @@ export function queryByTestId(container: HTMLElement, testId: string): HTMLEleme
  * `listitem`, `navigation`, `main`, `complementary`, `dialog`, `status`
  * (`<output>`), `img` (not `alt=""`), `progressbar`, `slider`, `spinbutton`,
  * `separator`, `group`, `article`, `form`, `table`, `row`, `cell`,
- * `columnheader`. `alert` and the other roles with no native element match
+ * `columnheader` and `rowheader` (`<th>`, by its `scope`). `alert` and the
+ * other roles with no native element match
  * the attribute only.
  *
  * `{ name }` filters by accessible name (a string compared after whitespace

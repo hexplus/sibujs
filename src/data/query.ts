@@ -199,9 +199,9 @@ export interface QueryResult<T> {
    * milliseconds since the epoch (`Date.now()`), by a successful fetch,
    * `setQueryData()` or `initialData`. `0` before there is any. A failed
    * fetch, and `invalidateQueries()`, leave it as it was. For data a server
-   * render transferred, it is the time the SERVER fetched it (never later than
-   * the browser's clock), so "updated 2 minutes ago" stays true after
-   * hydration.
+   * render transferred, it is the time the SERVER fetched or wrote it (never
+   * later than the browser's clock), so "updated 2 minutes ago" stays true
+   * after hydration, also for an entry invalidated there.
    */
   dataUpdatedAt: () => number;
   /** Manually trigger a refetch */
@@ -384,13 +384,15 @@ function primeFromTransfer(): void {
   const entries = takeTransferredSection("q");
   const now = Date.now();
   for (const key of Object.keys(entries)) {
-    const record = entries[key] as { d?: unknown; t?: unknown } | null;
+    const record = entries[key] as { d?: unknown; t?: unknown; w?: unknown } | null;
     if (!record || typeof record !== "object" || record.d === undefined) continue;
     if (globalQueryCache.has(key)) continue;
     const entry = getOrCreateEntry(globalQueryCache, key, record.d);
     const t = typeof record.t === "number" && Number.isFinite(record.t) ? record.t : now;
     entry.dataUpdatedAt = Math.min(t, now);
-    entry.writtenAt = entry.dataUpdatedAt;
+    // The write time, sent when invalidation set the two apart; else the same.
+    const w = typeof record.w === "number" && Number.isFinite(record.w) ? Math.min(record.w, now) : null;
+    entry.writtenAt = w ?? entry.dataUpdatedAt;
   }
 }
 
@@ -402,7 +404,12 @@ registerTransferCollector("q", () => {
   const out: Record<string, unknown> = {};
   for (const [key, entry] of cache) {
     if (entry.noTransfer || entry.data === undefined || entry.error) continue;
-    out[key] = { d: entry.data, t: entry.dataUpdatedAt };
+    // `t` is the staleness time; `w`, when the data was written, only when it
+    // differs (`invalidateQueries()` zeroes the first and keeps the second).
+    out[key] =
+      entry.writtenAt === entry.dataUpdatedAt
+        ? { d: entry.data, t: entry.dataUpdatedAt }
+        : { d: entry.data, t: entry.dataUpdatedAt, w: entry.writtenAt };
   }
   return out;
 });
@@ -962,7 +969,9 @@ export function query<T>(
       if (entry.generation !== generation) return;
       releaseSlot(entry);
 
-      if (isAbortError(err)) {
+      // Cancelled after the fetcher failed but before this ran: a cancellation
+      // too, as on the success path, not an error to publish.
+      if (isAbortError(err) || signal.aborted) {
         outcome = "abort";
         // An abort is not an application error, but every observer still has
         // to leave the fetching state or it spins forever.

@@ -34,7 +34,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   holds was written (`Date.now()` time), by a fetch, `setQueryData()` or
   `initialData`; `0` before there is any. A failed fetch and
   `invalidateQueries()` leave it unchanged. For data a server render
-  transferred, it is the time the server fetched it.
+  transferred, it is the time the server fetched or wrote it, also for an
+  entry invalidated there (the transfer carries that time when it differs
+  from the staleness time; a payload without it hydrates as before).
 - `query()`, `infiniteQuery()` and `resource()` take a `signal` option: an
   extra `AbortSignal` that cancels the request in flight when it aborts, as an
   `AbortError` from the fetcher would (`resource()`: as `abort()` does). The
@@ -47,7 +49,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   can start at once: a `query()` of the key created as the request is
   cancelled (right after, or from an abort listener) runs its own fetcher
   instead of joining the cancelled request, whichever listener on the signal
-  runs first.
+  runs first. A request cancelled after its fetcher failed, but before it
+  handled the failure, publishes no error and calls no `onError`.
 - `persisted()` takes `persistInitial: false`: nothing is written to storage
   until the first call of the setter, even one that sets the value it already
   has. "Follow the system theme until the user chooses" can tell the two apart.
@@ -108,7 +111,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   before its content), and a hidden `<input>` is not. `aria-labelledby` finds
   the element at the top of a detached tree too.
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
-  `getByRole("button")` missed a `<button>`. `getByText` matched only an
+  `getByRole("button")` missed a `<button>`. A `<th>` with `scope="row"` or
+  `"rowgroup"` is a `rowheader`, any other `<th>` a `columnheader`, and a row
+  header is named by its content. `getByText` matched only an
   element whose single child is a text node, so it missed
   `p(["Count: ", () => n()])` and a button with an icon.
 - `RouterLink` rendered its active classes in the browser only, so the server
