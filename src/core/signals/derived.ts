@@ -218,7 +218,7 @@ function ComputedState(this: any, getter: () => unknown): void {
  * created in, not removing or disposing its nodes. A derived created for
  * something short-lived (one per row, per branch, per component instance) must
  * be tied to that lifetime when it is created, with
- * `onCleanup(flag.dispose, rowNode)` or `lifecycleScope().register(...)`;
+ * `onCleanup(flag.dispose, rowNode)` or `lifecycleScope().own(...)`;
  * otherwise its sources keep it, and everything its getter closes over, alive.
  * An app-wide derived needs no owner. A disposed accessor is inert: it keeps
  * returning the last value it settled, never recomputes, never re-subscribes,

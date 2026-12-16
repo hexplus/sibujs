@@ -1,0 +1,306 @@
+// ============================================================================
+// ROLE AND TEXT MATCHING FOR THE TESTING QUERIES
+// ============================================================================
+//
+// What `getByRole` / `queryByRole` / `findByRole` and `getByText` /
+// `queryByText` / `findByText` match. A practical subset of the HTML-AAM
+// implicit roles and the accessible-name computation, enough for component
+// tests; not a full implementation of either specification.
+
+/** Options of the role queries (`getByRole`, `queryByRole`, `findByRole`). */
+export interface ByRoleOptions {
+  /**
+   * The accessible name to match: a string is compared with the normalized
+   * name (whitespace collapsed, trimmed) for equality, a RegExp is tested
+   * against it. See {@link accessibleName} for where the name comes from.
+   */
+  name?: string | RegExp;
+  /** For `"heading"`: the level, from `h1`–`h6` or `aria-level`. */
+  level?: number;
+}
+
+/** Options of the text queries (`getByText`, `queryByText`, `findByText`). */
+export interface ByTextOptions {
+  /**
+   * `true`: the element's own text, normalized, must equal the normalized
+   * `text` (the Testing Library default). Default `false`: it must contain it.
+   */
+  exact?: boolean;
+}
+
+/** Collapse runs of whitespace and trim, as Testing Library's default normalizer. */
+export function normalizeText(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The element's own text: its direct text-node children, joined. */
+function ownText(el: Element): string {
+  let text = "";
+  for (const node of Array.from(el.childNodes)) if (node.nodeType === 3) text += node.textContent ?? "";
+  return text;
+}
+
+const SKIPPED_TEXT_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE"]);
+
+/**
+ * The first element in `root` (itself included, then in document order) whose
+ * text matches `text`.
+ *
+ * Without `exact`, two passes keep earlier results stable: first an element
+ * whose ONLY child is a text node containing `text` (the rule these queries
+ * always had); then, only if there is none, an element whose own text (its
+ * direct text nodes joined, normalized) contains the normalized `text`. The
+ * second pass is what finds `p(["Count: ", () => n()])` (two text nodes) and
+ * `button([icon, "Save"])` (an element and a text node). With `exact: true`,
+ * one pass: the own text, normalized, must equal the normalized `text`.
+ * The own-text match skips `<script>`, `<style>` and `<template>`.
+ */
+export function findByTextMatch(root: Element, text: string, options: ByTextOptions = {}): HTMLElement | null {
+  const elements = [root, ...Array.from(root.querySelectorAll("*"))];
+  const wanted = normalizeText(text);
+  if (!options.exact) {
+    // The original rule, unchanged (no element skipped), so what it found it still finds.
+    for (const el of elements) {
+      if (el.childNodes.length === 1 && el.childNodes[0].nodeType === 3 && el.textContent?.includes(text)) {
+        return el as HTMLElement;
+      }
+    }
+  }
+  for (const el of elements) {
+    if (SKIPPED_TEXT_TAGS.has(el.tagName)) continue;
+    const own = normalizeText(ownText(el));
+    if (options.exact ? own === wanted : own.includes(wanted)) return el as HTMLElement;
+  }
+  return null;
+}
+
+const TEXTBOX_TYPES = new Set(["", "text", "email", "tel", "url"]);
+const BUTTON_TYPES = new Set(["button", "submit", "reset", "image"]);
+
+/**
+ * The element's implicit ARIA role, from its tag and attributes, or `null`.
+ * Covers the common interactive, landmark and structural elements.
+ */
+export function implicitRole(el: Element): string | null {
+  const tag = el.tagName.toLowerCase();
+  switch (tag) {
+    case "button":
+      return "button";
+    case "a":
+    case "area":
+      return el.hasAttribute("href") ? "link" : null;
+    case "h1":
+    case "h2":
+    case "h3":
+    case "h4":
+    case "h5":
+    case "h6":
+      return "heading";
+    case "input": {
+      const type = (el.getAttribute("type") ?? "").toLowerCase();
+      if (type === "checkbox") return "checkbox";
+      if (type === "radio") return "radio";
+      if (BUTTON_TYPES.has(type)) return "button";
+      if (type === "range") return "slider";
+      if (type === "number") return "spinbutton";
+      if (type === "search") return el.hasAttribute("list") ? "combobox" : "searchbox";
+      if (TEXTBOX_TYPES.has(type)) return el.hasAttribute("list") ? "combobox" : "textbox";
+      return null;
+    }
+    case "textarea":
+      return "textbox";
+    case "select": {
+      const size = Number(el.getAttribute("size") ?? 0);
+      return el.hasAttribute("multiple") || size > 1 ? "listbox" : "combobox";
+    }
+    case "option":
+      return "option";
+    case "li":
+      return "listitem";
+    case "ul":
+    case "ol":
+    case "menu":
+      return "list";
+    case "nav":
+      return "navigation";
+    case "main":
+      return "main";
+    case "aside":
+      return "complementary";
+    case "dialog":
+      return "dialog";
+    case "output":
+      return "status";
+    case "img":
+      return el.getAttribute("alt") === "" ? "presentation" : "img";
+    case "progress":
+      return "progressbar";
+    case "hr":
+      return "separator";
+    case "fieldset":
+      return "group";
+    case "article":
+      return "article";
+    case "table":
+      return "table";
+    case "tr":
+      return "row";
+    case "td":
+      return "cell";
+    case "th":
+      return "columnheader";
+    case "form":
+      return "form";
+    default:
+      return null;
+  }
+}
+
+/** The element's role: the first token of an explicit `role` attribute, else its implicit role. */
+export function roleOf(el: Element): string | null {
+  const explicit = el.getAttribute("role")?.trim();
+  if (explicit) return explicit.split(/\s+/)[0];
+  return implicitRole(el);
+}
+
+/** Roles whose accessible name comes from their content when nothing else names them. */
+const NAME_FROM_CONTENT = new Set([
+  "button",
+  "link",
+  "heading",
+  "checkbox",
+  "radio",
+  "option",
+  "listitem",
+  "cell",
+  "columnheader",
+  "row",
+  "tab",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "switch",
+  "treeitem",
+  "tooltip",
+]);
+
+function byId(el: Element, id: string): Element | null {
+  const root = el.getRootNode() as Document | ShadowRoot | Element;
+  if ("getElementById" in root && typeof root.getElementById === "function") return root.getElementById(id);
+  for (const candidate of Array.from((root as ParentNode).querySelectorAll("[id]"))) {
+    if (candidate.id === id) return candidate;
+  }
+  return null;
+}
+
+/** The text of `<label>`s pointing at `el` (by `for`) or wrapping it. */
+function labelText(el: Element): string {
+  const parts: string[] = [];
+  const id = el.getAttribute("id");
+  if (id) {
+    const root = el.getRootNode() as ParentNode;
+    for (const label of Array.from(root.querySelectorAll?.("label") ?? [])) {
+      if (label.getAttribute("for") === id) parts.push(label.textContent ?? "");
+    }
+  }
+  const wrapping = el.closest("label");
+  if (wrapping && !parts.length) parts.push(wrapping.textContent ?? "");
+  return parts.join(" ");
+}
+
+/**
+ * The element's accessible name, normalized: `aria-labelledby` (the referenced
+ * elements' text), then `aria-label`, then a `<label>` for a form control, the
+ * `alt` of an `img` / `input type="image"`, the `value` of an input button,
+ * then the text content for roles named by their content (button, link,
+ * heading, checkbox, option, listitem, cell, tab, menuitem, …), then `title`,
+ * then a form control's `placeholder`.
+ */
+export function accessibleName(el: Element): string {
+  const labelledBy = el.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = labelledBy
+      .split(/\s+/)
+      .map((id) => byId(el, id)?.textContent ?? "")
+      .join(" ");
+    if (normalizeText(text)) return normalizeText(text);
+  }
+  const ariaLabel = el.getAttribute("aria-label");
+  if (ariaLabel && normalizeText(ariaLabel)) return normalizeText(ariaLabel);
+  const tag = el.tagName.toLowerCase();
+  const isControl = tag === "input" || tag === "select" || tag === "textarea" || tag === "meter" || tag === "progress";
+  if (isControl) {
+    const type = (el.getAttribute("type") ?? "").toLowerCase();
+    if (tag === "input" && type === "image") {
+      const alt = el.getAttribute("alt");
+      if (alt && normalizeText(alt)) return normalizeText(alt);
+    }
+    if (tag === "input" && (type === "button" || type === "submit" || type === "reset")) {
+      const value = el.getAttribute("value");
+      if (value && normalizeText(value)) return normalizeText(value);
+    }
+    const label = normalizeText(labelText(el));
+    if (label) return label;
+  }
+  if (tag === "img" || tag === "area") {
+    const alt = el.getAttribute("alt");
+    if (alt && normalizeText(alt)) return normalizeText(alt);
+  }
+  const role = roleOf(el);
+  if (role && NAME_FROM_CONTENT.has(role)) {
+    const content = normalizeText(el.textContent ?? "");
+    if (content) return content;
+  }
+  const title = el.getAttribute("title");
+  if (title && normalizeText(title)) return normalizeText(title);
+  if (isControl) {
+    const placeholder = el.getAttribute("placeholder");
+    if (placeholder && normalizeText(placeholder)) return normalizeText(placeholder);
+  }
+  return "";
+}
+
+function headingLevel(el: Element): number | null {
+  const aria = Number(el.getAttribute("aria-level"));
+  if (Number.isInteger(aria) && aria > 0) return aria;
+  const match = /^h([1-6])$/i.exec(el.tagName);
+  return match ? Number(match[1]) : null;
+}
+
+function matchesFilters(el: Element, options: ByRoleOptions): boolean {
+  if (options.level !== undefined && headingLevel(el) !== options.level) return false;
+  if (options.name !== undefined) {
+    const name = accessibleName(el);
+    if (typeof options.name === "string") {
+      if (name !== normalizeText(options.name)) return false;
+    } else {
+      options.name.lastIndex = 0;
+      if (!options.name.test(name)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Every descendant of `root` (in document order, `root` itself excluded) with
+ * `role`, explicit or implicit, that passes the `name` / `level` filters.
+ *
+ * Elements whose `role` attribute is exactly `role` come first, in document
+ * order, then the rest: the rule these queries always had keeps its earlier
+ * results, and a native `<button>` before a `div role="button"` does not take
+ * its place. An explicit role replaces the implicit one (`<button
+ * role="tab">` is a tab, not a button). Hidden elements are not excluded.
+ */
+export function findAllByRoleMatch(root: ParentNode, role: string, options: ByRoleOptions = {}): HTMLElement[] {
+  const elements = Array.from(root.querySelectorAll("*"));
+  const legacy: HTMLElement[] = [];
+  const rest: HTMLElement[] = [];
+  for (const el of elements) {
+    if (el.getAttribute("role") === role) {
+      if (matchesFilters(el, options)) legacy.push(el as HTMLElement);
+    } else if (roleOf(el) === role && matchesFilters(el, options)) {
+      rest.push(el as HTMLElement);
+    }
+  }
+  return legacy.concat(rest);
+}

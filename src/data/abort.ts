@@ -43,3 +43,18 @@ export function createAbortError(message = "Aborted"): Error {
   error.name = "AbortError";
   return error;
 }
+
+/**
+ * Run `onAbort` once when `signal` aborts, until the returned function removes
+ * the listener; at once (and nothing to remove) when it already has. Links a
+ * caller's extra signal to one request without `AbortSignal.any()`, and
+ * without leaving a listener on a long-lived signal after the request ends.
+ */
+export function linkSignal(signal: AbortSignal, onAbort: () => void): () => void {
+  if (signal.aborted) {
+    onAbort();
+    return () => {};
+  }
+  signal.addEventListener("abort", onAbort, { once: true });
+  return () => signal.removeEventListener("abort", onAbort);
+}

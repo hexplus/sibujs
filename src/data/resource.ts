@@ -4,7 +4,7 @@ import { isSSR, requestSlot, trackPending } from "../core/ssr-context";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
 import { registerTransferCollector, takeTransferred } from "../utils/transfer";
-import { isAbortError } from "./abort";
+import { isAbortError, linkSignal } from "./abort";
 import { runCallback, runSelect } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -54,8 +54,22 @@ export function withholdTransfer(key: string): void {
 export interface ResourceOptions<T> {
   /** Initial data value before first fetch. Default: undefined */
   initialValue?: T;
-  /** Retry options for failed fetches */
+  /**
+   * Retry options for failed fetches. On by default: 3 retries with
+   * exponential backoff (1 s, 2 s, 4 s), as for `query()`; `{ maxRetries: 0 }`
+   * reports the first failure at once.
+   */
   retry?: RetryOptions;
+  /**
+   * An extra cancellation signal for this resource's requests. When it aborts,
+   * the request in flight is cancelled as `abort()` cancels it: the fetcher's
+   * own signal aborts, `loading` clears, `onSettled` runs, and a late result
+   * is discarded; the fetcher's signal carries the same `reason`. A signal
+   * already aborted starts no request: `refetch()` resolves at once and
+   * `loading`, `onStart` and `onSettled` are left alone. The listener is
+   * removed when each request ends.
+   */
+  signal?: AbortSignal;
   /**
    * Whether to fetch immediately on creation. Default: true. With a source,
    * `false` skips only the fetch for the source's first value; each later
@@ -212,7 +226,9 @@ export function resource<T, S = void>(
   let replacement: Promise<void> | null = null;
 
   async function doFetch(sourceValue: S): Promise<void> {
-    if (disposed) return;
+    // An extra signal that has already aborted starts nothing: no `loading`,
+    // no `onStart`, no `onSettled` (one that refetches would otherwise loop).
+    if (disposed || options.signal?.aborted) return;
 
     // Take over first, then abort the previous request: its abort listeners run
     // at once, and may dispose this, abort it or start a newer request.
@@ -239,6 +255,17 @@ export function resource<T, S = void>(
     // unawaited from an effect, so an escaping exception here became an
     // unhandled rejection rather than a catchable error.
     runCallback("resource onStart", () => options.onStart?.());
+    if (disposed) return;
+    if (version !== fetchVersion) return replacement ?? undefined;
+
+    // The caller's extra signal, for this request only: it cancels it as
+    // `abort()` does, if it is still the current one.
+    const ownController = abortController;
+    const unlink = options.signal
+      ? linkSignal(options.signal, () => {
+          if (abortController === ownController) abort(options.signal?.reason);
+        })
+      : undefined;
     if (disposed) return;
     if (version !== fetchVersion) return replacement ?? undefined;
 
@@ -277,6 +304,7 @@ export function resource<T, S = void>(
       });
       runCallback("resource onError", () => options.onError?.(errorObj));
     } finally {
+      unlink?.();
       // `dispose()` aborts but does not bump `fetchVersion`, so the version check
       // alone would still run onSettled when the aborted (or abort-ignoring)
       // request settles — application code against a torn-down owner.
@@ -325,6 +353,23 @@ export function resource<T, S = void>(
     run(undefined as S);
   }
 
+  // A declaration, not a property: `options.signal` may call it while the first
+  // fetch starts, before the returned object exists.
+  function abort(reason?: unknown): void {
+    const controller = abortController;
+    if (disposed || !controller) return;
+    // Invalidate first, so a fetcher that ignores the signal cannot commit
+    // later and a refetch started by an abort listener stays current.
+    abortController = null;
+    replacement = null;
+    fetchVersion++;
+    setLoading(false);
+    // The caller's signal's reason, so the fetcher can tell why.
+    controller.abort(reason);
+    // A loading observer or abort listener may have disposed this resource.
+    if (!disposed) runCallback("resource onSettled", () => options.onSettled?.());
+  }
+
   return {
     data,
     loading,
@@ -338,19 +383,7 @@ export function resource<T, S = void>(
       const newValue = typeof value === "function" ? (value as (prev: T | undefined) => T)(currentData) : value;
       commitData(newValue, true);
     },
-    abort: () => {
-      const controller = abortController;
-      if (disposed || !controller) return;
-      // Invalidate first, so a fetcher that ignores the signal cannot commit
-      // later and a refetch started by an abort listener stays current.
-      abortController = null;
-      replacement = null;
-      fetchVersion++;
-      setLoading(false);
-      controller.abort();
-      // A loading observer or abort listener may have disposed this resource.
-      if (!disposed) runCallback("resource onSettled", () => options.onSettled?.());
-    },
+    abort: () => abort(),
     dispose: () => {
       disposed = true;
       abortController?.abort();

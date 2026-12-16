@@ -214,8 +214,12 @@ export function sibuVitePlugin(options: SibuVitePluginOptions = {}): {
     enforce: "pre",
     api: { prerender: prerenderOptions },
 
-    config(_userConfig?: unknown, env?: ViteModeInfo) {
+    config(userConfig?: unknown, env?: ViteModeInfo) {
       isDevMode = resolveDevMode(devMode, env);
+      // Vite merges this return value OVER the user's config (and `--sourcemap`
+      // on the command line), so a default given here must not overwrite one
+      // the user set.
+      const userSourcemap = (userConfig as { build?: { sourcemap?: unknown } } | undefined)?.build?.sourcemap;
       return {
         // Optimize dependency pre-bundling for sibujs
         optimizeDeps: {
@@ -230,10 +234,9 @@ export function sibuVitePlugin(options: SibuVitePluginOptions = {}): {
           __SIBU_DEV__: JSON.stringify(isDevMode),
           __SIBU_HMR__: JSON.stringify(hmr),
         },
-        // Enable source maps in dev
-        build: {
-          sourcemap: isDevMode,
-        },
+        // Source maps in dev, unless the user chose (`build.sourcemap` in the
+        // config, `vite build --sourcemap`).
+        ...(userSourcemap === undefined ? { build: { sourcemap: isDevMode } } : {}),
       };
     },
 

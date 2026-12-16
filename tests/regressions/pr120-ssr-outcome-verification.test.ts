@@ -79,3 +79,105 @@ describe("S01: renderRoute() publishes the terminal bootstrap owner's outcome", 
     expect(result.redirectBy).toBe("guard");
   });
 });
+
+// The re-review's remaining acceptance criteria for S01, beyond its five cases.
+describe("S01 acceptance: the terminal bootstrap owner's outcome, under options", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("uses a configured rejectStatus for a refused successor", async () => {
+    const result = await renderRoute(
+      [
+        {
+          path: "/first",
+          component: page,
+          beforeEnter: () => {
+            void navigate("/next");
+            return true;
+          },
+        },
+        { path: "/next", component: page, render: "client", beforeEnter: () => false },
+      ],
+      "/first",
+      { rejectStatus: 401 },
+    );
+    expect(result.status).toBe(401);
+    expect(result.failure).toBe("guard");
+  });
+
+  it("prefixes a successor's guard redirect with the router base", async () => {
+    const result = await renderRoute(
+      [
+        {
+          path: "/first",
+          component: page,
+          beforeEnter: () => {
+            void navigate("/next");
+            return true;
+          },
+        },
+        { path: "/next", component: page, render: "client", beforeEnter: () => "/landing" },
+        { path: "/landing", component: page, render: "client" },
+      ],
+      "/app/first",
+      { router: { base: "/app" } },
+    );
+    expect(result.status).toBe(302);
+    expect(result.location).toBe("/app/landing");
+    expect(result.redirectBy).toBe("guard");
+  });
+
+  it("follows several supersessions to the last owner", async () => {
+    const result = await renderRoute(
+      [
+        {
+          path: "/first",
+          component: page,
+          beforeEnter: () => {
+            void navigate("/second");
+            return true;
+          },
+        },
+        {
+          path: "/second",
+          component: page,
+          beforeEnter: () => {
+            void navigate("/third");
+            return true;
+          },
+        },
+        { path: "/third", component: page, render: "client" },
+      ],
+      "/first",
+    );
+    expect(result.status).toBe(200);
+    expect(result.failure).toBeNull();
+    expect(result.route?.path).toBe("/third");
+  });
+
+  it("is not changed by a navigation made after the outcome is in", async () => {
+    let later: Promise<NavigationResult> | undefined;
+    const result = await renderRoute(
+      [
+        {
+          path: "/first",
+          component: page,
+          render: "client",
+          beforeEnter: () => {
+            // After the bootstrap settles: never part of it.
+            setTimeout(() => {
+              later = navigate("/other");
+            }, 0);
+            return true;
+          },
+        },
+        { path: "/other", component: page, render: "client", beforeEnter: () => false },
+      ],
+      "/first",
+    );
+    expect(result.status).toBe(200);
+    expect(result.route?.path).toBe("/first");
+    await new Promise((r) => setTimeout(r, 5));
+    await later;
+    expect(result.status).toBe(200);
+  });
+});

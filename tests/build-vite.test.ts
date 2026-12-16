@@ -49,6 +49,24 @@ describe("sibuVitePlugin", () => {
       expect(dev?.code).toContain("html`<p>x</p>`");
     });
 
+    it("leaves build.sourcemap to the user when the user set it (config or --sourcemap)", () => {
+      const on = sibuVitePlugin().config?.(
+        { build: { sourcemap: true } },
+        { command: "build", mode: "production" },
+      ) as Record<string, any>;
+      expect(on.build).toBeUndefined();
+      const off = sibuVitePlugin().config?.(
+        { build: { sourcemap: false } },
+        { command: "serve", mode: "development" },
+      ) as Record<string, any>;
+      expect(off.build).toBeUndefined();
+      const unset = sibuVitePlugin().config?.({ build: {} }, { command: "build", mode: "production" }) as Record<
+        string,
+        any
+      >;
+      expect(unset.build.sourcemap).toBe(false);
+    });
+
     it("reflects production dev flags", () => {
       const config = sibuVitePlugin({ devMode: false, hmr: false }).config?.() as Record<string, any>;
       expect(config.define.__SIBU_DEV__).toBe(JSON.stringify(false));

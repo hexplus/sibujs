@@ -1,5 +1,6 @@
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
+import { untracked } from "../reactivity/track";
 import { isUnsafeKey } from "../utils/guards";
 
 /**
@@ -66,6 +67,25 @@ export interface PersistOptions<T = unknown> {
   /** Decrypt the stored value before deserialization. Required if `encrypt` is set.
    *  Must be synchronous — see `encrypt` docs. */
   decrypt?: (value: string) => string;
+  /**
+   * Write `initial` to storage when nothing is stored yet. Default: `true`
+   * (the value is written as soon as `persisted()` is created).
+   *
+   * `false` writes nothing until the first call of the setter, even one that
+   * sets the value it already has: until then the key stays absent, so
+   * "follow the OS theme until the user chooses" can be told apart from "the
+   * user chose". A value already in storage is restored and kept in sync as
+   * usual; one that cannot be read or fails `validate` counts as nothing
+   * stored (it is left as it is until the first set).
+   *
+   * ```ts
+   * const [theme, setTheme] = persisted<"light" | "dark" | "system">("theme", "system", {
+   *   persistInitial: false,
+   * });
+   * // storage has no "theme" key until setTheme(...) runs
+   * ```
+   */
+  persistInitial?: boolean;
 }
 
 /** Setter returned by {@link persisted}: writes like a `signal()` setter, released with `dispose()`. */
@@ -107,13 +127,21 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
 
   // Try to restore persisted value
   let restored = initial;
+  // Whether changes are written: from the start, unless `persistInitial: false`
+  // and nothing is stored yet; then from the first call of the setter.
+  let writing = options.persistInitial !== false;
   try {
     let raw = storage ? storage.getItem(key) : null;
     if (raw !== null) {
       if (decrypt) raw = decrypt(raw);
       const parsed = deserialize(raw);
-      // If a validate guard is provided, only accept data that passes it
-      restored = options.validate && !options.validate(parsed) ? initial : (parsed as T);
+      // If a validate guard is provided, only accept data that passes it.
+      // Only an accepted value counts as stored: a corrupt or rejected one
+      // falls back to `initial`, which `persistInitial: false` must not write.
+      if (!options.validate || options.validate(parsed)) {
+        restored = parsed as T;
+        writing = true;
+      }
     }
   } catch {
     // If parsing or decryption fails, use initial
@@ -126,12 +154,7 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
   // writes in response is persisted like any other write.
   let fromStorage: { value: T } | null = null;
 
-  // Persist on every change
-  const stopPersistEffect = effect(() => {
-    const current = value();
-    const applied = fromStorage;
-    fromStorage = null;
-    if (applied !== null && Object.is(applied.value, current)) return;
+  function write(current: T): void {
     try {
       let serialized = serialize(current);
       if (encrypt) serialized = encrypt(serialized);
@@ -139,6 +162,15 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
     } catch {
       // Storage full or unavailable
     }
+  }
+
+  // Persist on every change
+  const stopPersistEffect = effect(() => {
+    const current = value();
+    const applied = fromStorage;
+    fromStorage = null;
+    if (!writing || (applied !== null && Object.is(applied.value, current))) return;
+    write(current);
   });
 
   function applyFromStorage(next: T): void {
@@ -176,23 +208,36 @@ export function persisted<T>(key: string, initial: T, options: PersistOptions<T>
     window.addEventListener("storage", storageListener);
   }
 
+  // `persistInitial: false` with nothing stored: the first set writes, even
+  // one that leaves the value unchanged (the signal then notifies nobody).
+  let disposed = false;
+  const setter: typeof setValue = writing
+    ? setValue
+    : (next) => {
+        setValue(next);
+        if (writing || disposed) return;
+        writing = true;
+        write(untracked(value));
+      };
+
   // Attach a dispose hook to the returned tuple so callers that want to
   // clean up the storage listener (e.g. during component unmount) can do
   // so. Exposed as a non-enumerable property on the setter to keep the
   // tuple's public shape identical to `signal()`'s return type.
   const dispose = () => {
+    disposed = true;
     stopPersistEffect();
     if (storageListener && typeof window !== "undefined") {
       window.removeEventListener("storage", storageListener);
       storageListener = null;
     }
   };
-  Object.defineProperty(setValue, "dispose", {
+  Object.defineProperty(setter, "dispose", {
     value: dispose,
     enumerable: false,
     writable: false,
     configurable: false,
   });
 
-  return [value, setValue as PersistedSetter<T>];
+  return [value, setter as PersistedSetter<T>];
 }

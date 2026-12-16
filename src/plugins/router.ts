@@ -1,15 +1,15 @@
 import { devAssert, devWarn, devWarnLazy, isDev } from "../core/dev";
-import { type AdoptScope, captureScope, inScope, keyedScope } from "../core/rendering/adoptScope";
+import { type AdoptScope, captureScope, createScopedElement, inScope, keyedScope } from "../core/rendering/adoptScope";
 import { dispose, openDisposerTransaction, registerDisposer } from "../core/rendering/dispose";
 import { type CommitSlot, commitWhenActive, type HeldCommit } from "../core/rendering/heldCommit";
 import { isHydrating } from "../core/rendering/hydrationHooks";
 import { beginLoading, registerNodesRange } from "../core/rendering/range";
 import { appendChildren, resolveClassValue, type TagEventHandlers, type TagProps } from "../core/rendering/tagFactory";
 import type { NodeChildren, Component as PublicComponent } from "../core/rendering/types";
-import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { getRequestStore } from "../core/ssr-context";
 import { recordServerHead } from "../platform/serverHead";
+import { bindAttribute } from "../reactivity/bindAttribute";
 import {
   bindOwnerScope,
   captureFrozen,
@@ -4676,6 +4676,23 @@ export function KeepAliveRoute(options?: {
 // ROUTER LINK COMPONENT
 // ============================================================================
 
+/**
+ * A link the router navigates in place: an `<a>` whose click routes instead of
+ * loading the page, and which carries the active classes.
+ *
+ * - `linkActiveClass` (or `activeClass`) while the current route is the
+ *   target or below it; `linkExactActiveClass` (or `exactActiveClass`) while
+ *   it is exactly the target, query and hash included.
+ * - `aria-current="page"` while it is exactly the target, removed otherwise,
+ *   so assistive technology announces the current page. An `aria-current`
+ *   prop (static or a getter) replaces this behaviour.
+ * - Other props become attributes, with the tag factories' rules: a getter
+ *   (`title`, `data-*`, `aria-*`) is bound reactively; `href` and `on*`
+ *   names are refused (listeners go through `on`).
+ *
+ * The classes and `aria-current` are rendered on the server too, and an
+ * adopting hydration takes over the server's `<a>`.
+ */
 export function RouterLink(
   props: {
     to: NavigationTarget;
@@ -4743,7 +4760,9 @@ export function RouterLink(
   const targetPath = normalizePathname(hrefPathRaw);
   const targetQuery = queryIdentity(hrefQueryRaw);
 
-  const link = document.createElement("a");
+  // Through the adopt scope, as a tag factory's element: an adopting hydration
+  // takes over the server's `<a>` instead of replacing it.
+  const link = createScopedElement("a") as HTMLAnchorElement;
   // The browser's URL, not the route's: open-in-new-tab, copy-link and
   // middle-click follow the href itself, so it carries the base (or, in hash
   // mode, the fragment) that a routed click adds on its own.
@@ -4762,9 +4781,19 @@ export function RouterLink(
     link.rel = rel;
   }
 
-  // Reactively update active classes when route changes
+  // `aria-current` is the caller's if they passed a value for it, in any case.
+  let ownsAriaCurrent = true;
+  for (const key in attrs) {
+    if (key.toLowerCase() === "aria-current" && attrs[key] !== undefined) ownsAriaCurrent = false;
+  }
+
+  // Reactively update active classes when route changes. A binding owned by
+  // the link rather than an effect: it also runs in a server render (as a tag
+  // factory's getter attribute does), so the server's markup carries the
+  // classes and `aria-current` the browser computes, and a failure in a later
+  // run reaches the enclosing ErrorBoundary.
   const options = _routerRef.current["options"];
-  const effectCleanup = effect(() => {
+  const linkBinding = reactiveBinding(() => {
     const route = routeGetter();
     const currentPath = normalizePathname(route.path);
     // Ancestor matching, on segment boundaries. Raw prefix matching made
@@ -4792,9 +4821,18 @@ export function RouterLink(
       if (exactActiveClass) classes.push(exactActiveClass);
       else if (options.linkExactActiveClass) classes.push(options.linkExactActiveClass);
     }
-    link.className = [resolveClassValue(classAttr as TagProps["class"]), ...classes].filter(Boolean).join(" ");
-  });
-  registerDisposer(link, effectCleanup);
+    const className = [resolveClassValue(classAttr as TagProps["class"]), ...classes].filter(Boolean).join(" ");
+    // No empty `class=""` on a link without classes, in server markup too.
+    if (className) link.className = className;
+    else link.removeAttribute("class");
+    // Only "page", the token the router can know; set and removed with the
+    // exact-active class.
+    if (ownsAriaCurrent) {
+      if (isExactActive) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }, link);
+  registerDisposer(link, linkBinding);
 
   // Set other attributes through the framework's ONE attribute primitive.
   //
@@ -4811,6 +4849,12 @@ export function RouterLink(
     // stricter than the shared `on[a-z]` guard, and kept so no name the link
     // previously refused becomes writable. Listeners come through `on`.
     if (lkey === "href" || (lkey[0] === "o" && lkey[1] === "n")) return;
+    // A getter is bound reactively, through the same primitive as a tag
+    // factory's getter attribute.
+    if (typeof value === "function") {
+      registerDisposer(link, bindAttribute(link, key, value as () => unknown));
+      return;
+    }
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
       // Stringified first: RouterLink has always written `download: true` as
       // the text "true", not with boolean-attribute presence semantics.

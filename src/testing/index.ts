@@ -4,7 +4,8 @@
 
 import { replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { globalSingleton } from "../utils/globalSingleton";
-import { queryByAttribute } from "./queries";
+import { queryByAttribute, queryByRole, queryByText } from "./queries";
+import type { ByRoleOptions, ByTextOptions } from "./roles";
 
 // Tracks containers produced by `render()` so tests can bulk-clean via
 // `unmountAll()` when individual `unmount()` calls were missed. Shared via
@@ -36,9 +37,11 @@ export function unmountAll(): void {
 export function render(component: () => HTMLElement): {
   container: HTMLElement;
   element: HTMLElement;
-  getByText: (text: string) => HTMLElement | null;
+  /** The first element whose text matches; see `queryByText` for the rules and `{ exact }`. */
+  getByText: (text: string, options?: ByTextOptions) => HTMLElement | null;
   getByTestId: (testId: string) => HTMLElement | null;
-  getByRole: (role: string) => HTMLElement | null;
+  /** The first element with the role, explicit or implicit; see `queryByRole` for `{ name, level }`. */
+  getByRole: (role: string, options?: ByRoleOptions) => HTMLElement | null;
   queryAll: (selector: string) => HTMLElement[];
   unmount: () => void;
 } {
@@ -50,26 +53,16 @@ export function render(component: () => HTMLElement): {
   const element = withDisposerRollback(component);
   container.appendChild(element);
 
-  function getByText(text: string): HTMLElement | null {
-    const walk = (node: HTMLElement): HTMLElement | null => {
-      if (node.childNodes.length === 1 && node.childNodes[0].nodeType === 3) {
-        if (node.textContent?.includes(text)) return node;
-      }
-      for (const child of Array.from(node.children)) {
-        const found = walk(child as HTMLElement);
-        if (found) return found;
-      }
-      return null;
-    };
-    return walk(container);
+  function getByText(text: string, options?: ByTextOptions): HTMLElement | null {
+    return queryByText(container, text, options);
   }
 
   function getByTestId(testId: string): HTMLElement | null {
     return queryByAttribute(container, "data-testid", testId);
   }
 
-  function getByRole(role: string): HTMLElement | null {
-    return queryByAttribute(container, "role", role);
+  function getByRole(role: string, options?: ByRoleOptions): HTMLElement | null {
+    return queryByRole(container, role, options);
   }
 
   function queryAll(selector: string): HTMLElement[] {

@@ -6,7 +6,7 @@ import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
 import { globalSingleton } from "../utils/globalSingleton";
 import { registerTransferCollector, takeTransferredSection } from "../utils/transfer";
-import { isAbortError } from "./abort";
+import { isAbortError, linkSignal } from "./abort";
 import { notifyListeners, runCallback, runSelect } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -78,8 +78,41 @@ export interface QueryOptions<T> {
    * An empty key (`""`) also holds a query idle, without creating a cache entry.
    */
   enabled?: boolean | (() => boolean);
-  /** Retry options for failed fetches */
+  /**
+   * Retry options for failed fetches.
+   *
+   * **On by default:** a failed fetch is retried 3 times with exponential
+   * backoff (1 s, 2 s, 4 s, each with 10% jitter), so `error()` is set, and
+   * `onError` runs, only about 7 s after the first failure; `fetching()`
+   * stays `true` meanwhile. Cancellation is never retried. Pass
+   * `{ maxRetries: 0 }` to report the first failure at once, or tune
+   * `maxRetries`, `baseDelay`, `strategy` and `shouldRetry` (see
+   * `RetryOptions`).
+   */
   retry?: RetryOptions;
+  /**
+   * An extra cancellation signal for the requests this query starts. When it
+   * aborts, the request in flight is cancelled exactly as an `AbortError` from
+   * the fetcher would cancel it: `fetching()` goes back to `false`, `data()`
+   * and `error()` keep their values, and no `onSuccess` / `onError` runs. A
+   * signal already aborted cancels each request as it starts.
+   *
+   * The fetcher's own `ctx.signal` aborts too, so it can pass that one to
+   * `fetch()` alone; there is no need for `AbortSignal.any()`. (A fetcher
+   * that ignores `ctx.signal` keeps its request in flight until it settles.)
+   *
+   * The request belongs to the key, so cancelling it cancels it for every
+   * observer that joined it. A request another observer of the key started
+   * follows that observer's signal, not this one. The listener is removed when
+   * each request settles, so a long-lived signal (a page-wide controller) does
+   * not collect one per request.
+   *
+   * ```ts
+   * const session = new AbortController();     // aborted on sign-out
+   * query("inbox", fetchInbox, { signal: session.signal });
+   * ```
+   */
+  signal?: AbortSignal;
   /** Initial data before first fetch */
   initialData?: T;
   /** Auto-refetch interval in ms */
@@ -161,9 +194,27 @@ export interface QueryResult<T> {
   error: () => Error | undefined;
   /** Reactive getter: whether cached data is stale */
   isStale: () => boolean;
+  /**
+   * Reactive getter: when the data `data()` holds was written, in
+   * milliseconds since the epoch (`Date.now()`), by a successful fetch,
+   * `setQueryData()` or `initialData`. `0` before there is any. A failed
+   * fetch, and `invalidateQueries()`, leave it as it was. For data a server
+   * render transferred, it is the time the SERVER fetched it (never later than
+   * the browser's clock), so "updated 2 minutes ago" stays true after
+   * hydration.
+   */
+  dataUpdatedAt: () => number;
   /** Manually trigger a refetch */
   refetch: () => Promise<void>;
-  /** Cleanup subscriptions and timers */
+  /**
+   * Release this observer: its interval, listeners and subscriptions stop.
+   * When it is the last observer of its key and a request is in flight, that
+   * request is cancelled a microtask later: its signal aborts and its result
+   * is discarded. An observer of the key created before then (a remount)
+   * joins the request instead. While other observers of the key remain, their
+   * request keeps running. The cache
+   * entry itself is kept for `cacheTime`, as before. Idempotent.
+   */
   dispose: () => void;
 }
 
@@ -196,7 +247,14 @@ type Outcome = Success | "abort" | Error | undefined;
 interface CacheEntry {
   data: unknown;
   error: Error | undefined;
+  /** When `data` was written; `0` also marks the entry invalidated (stale). */
   dataUpdatedAt: number;
+  /**
+   * When `data` was written, for `QueryResult.dataUpdatedAt`. Unlike
+   * `dataUpdatedAt`, invalidation does not reset it: the data shown was still
+   * written at that time.
+   */
+  writtenAt: number;
   subscribers: number;
   gcTimer: ReturnType<typeof setTimeout> | null;
   /**
@@ -320,6 +378,7 @@ function primeFromTransfer(): void {
     const entry = getOrCreateEntry(globalQueryCache, key, record.d);
     const t = typeof record.t === "number" && Number.isFinite(record.t) ? record.t : now;
     entry.dataUpdatedAt = Math.min(t, now);
+    entry.writtenAt = entry.dataUpdatedAt;
   }
 }
 
@@ -360,7 +419,8 @@ function getOrCreateEntry(cache: Map<string, CacheEntry>, key: string, initialDa
     entry = {
       data: initialData,
       error: undefined,
-      dataUpdatedAt: initialData !== undefined ? Date.now() : 0,
+      dataUpdatedAt: 0,
+      writtenAt: 0,
       subscribers: 0,
       gcTimer: null,
       promise: null,
@@ -373,6 +433,10 @@ function getOrCreateEntry(cache: Map<string, CacheEntry>, key: string, initialDa
       sharedFrom: undefined,
       hasShared: false,
     };
+    if (initialData !== undefined) {
+      entry.dataUpdatedAt = Date.now();
+      entry.writtenAt = entry.dataUpdatedAt;
+    }
     cache.set(key, entry);
   }
   return entry;
@@ -398,6 +462,7 @@ export function query<T>(
     select,
     structuralSharing = true,
     ssr = true,
+    signal: extraSignal,
   } = options;
   // Read once: a query belongs to the render it was created in.
   const onServer = isSSR();
@@ -424,6 +489,9 @@ export function query<T>(
   // `data()` alone; with structural sharing an identical refetch no longer
   // touches `data`, and staleness would have stayed stuck at `true`.
   const [updatedAt, setUpdatedAt] = signal(0);
+  // What `dataUpdatedAt()` returns: the entry's `writtenAt`, which
+  // invalidation leaves alone. Starts at now when `data` starts as `initialData`.
+  const [writtenAt, setWrittenAt] = signal(initialData !== undefined ? Date.now() : 0);
 
   // ── This observer's view of the cache ─────────────────────────────────────
   // `base` is the entry's value after THIS observer's sharing setting (see
@@ -710,9 +778,12 @@ export function query<T>(
     // The ENTRY owns cancellation. Starting a new request here must not abort
     // a request other observers are still awaiting; the previous request for
     // this entry has already settled (entry.promise was null above).
-    entry.controller = new AbortController();
-    const signal = entry.controller.signal;
+    const controller = new AbortController();
+    entry.controller = controller;
+    const signal = controller.signal;
     const generation = ++entry.generation;
+    // Linked before any application code runs, removed when the request ends.
+    let unlink: (() => void) | undefined;
 
     // Reserved before any application code runs, the fetcher included: a
     // refetch() made from there joins this request.
@@ -734,6 +805,10 @@ export function query<T>(
         return;
       }
 
+      // The caller's extra signal (`options.signal`), for this request only.
+      if (extraSignal && entry.generation === generation) {
+        unlink = linkSignal(extraSignal, () => controller.abort(extraSignal.reason));
+      }
       const request =
         entry.generation === generation
           ? withRetry(() => fetcher({ signal, key }), retryOptions, undefined, signal)
@@ -772,6 +847,7 @@ export function query<T>(
       entry.data = result;
       entry.explicit = false;
       entry.dataUpdatedAt = Date.now();
+      entry.writtenAt = entry.dataUpdatedAt;
       entry.error = undefined;
       const success: Success = { data: result, prev, shared: undefined, hasShared: false, views: null };
       outcome = success;
@@ -838,6 +914,7 @@ export function query<T>(
       });
       runCallback("query onError", () => onError?.(errorObj));
     } finally {
+      unlink?.();
       // Settlement is reported by the generation that owns the entry. A
       // superseded run must not tell this observer the work is done while a
       // newer request for the same key is still in flight.
@@ -865,6 +942,7 @@ export function query<T>(
         setError(undefined);
         setIsFetching(false);
         setUpdatedAt(0);
+        setWrittenAt(0);
       });
       return;
     }
@@ -882,6 +960,7 @@ export function query<T>(
       // The request belongs to the entry, so this follows it both ways.
       setIsFetching(entry.promise !== null);
       setUpdatedAt(entry.dataUpdatedAt);
+      setWrittenAt(entry.data !== undefined ? entry.writtenAt : 0);
     });
   }
 
@@ -928,6 +1007,7 @@ export function query<T>(
         commitBase(entry, view);
         setError(entry.error);
         setUpdatedAt(entry.dataUpdatedAt);
+        setWrittenAt(entry.writtenAt);
       });
     }
 
@@ -987,9 +1067,25 @@ export function query<T>(
     // corrupting refcount and GC'ing entries still held by other subscribers.
     if (disposed) return;
     disposed = true;
-    // Deliberately does NOT abort: the in-flight request belongs to the cache
-    // entry, and other observers may still need it (QRY-001). Abandoned
-    // requests are cancelled when the entry itself is garbage collected.
+    // The in-flight request belongs to the cache entry, and other observers may
+    // still need it (QRY-001): it is cancelled only when this was the entry's
+    // LAST observer. Checked a microtask later, so an observer of the key
+    // created in the same task (a remount, a branch toggled back) joins the
+    // request instead of cancelling it and starting a duplicate. Abandoned the
+    // way a cleared entry is: aborted, and its generation advanced, so a
+    // fetcher that ignores the signal cannot commit, and a later observer
+    // starts a request of its own. The entry stays, and is collected after
+    // `cacheTime` as before.
+    const entry = attachedEntry;
+    const entryKey = attachedKey;
+    if (entry !== null && entryKey !== null && entry.subscribers === 1 && entry.promise !== null) {
+      const request = entry.promise;
+      queueMicrotask(() => {
+        if (entry.subscribers === 0 && entry.promise === request && cache.get(entryKey) === entry) {
+          abandonEntry(entry);
+        }
+      });
+    }
     effectCleanup();
     stopSelect?.();
     // The deriveds this observer owns: release their source edges and their
@@ -1020,6 +1116,7 @@ export function query<T>(
     fetching: isFetching,
     error,
     isStale,
+    dataUpdatedAt: writtenAt,
     // Untracked as a whole: the fetcher's synchronous start must not subscribe
     // an effect that calls refetch() to the signals the fetcher reads.
     refetch: () => untracked(doFetch),
@@ -1066,6 +1163,7 @@ export function setQueryData<T>(key: string, data: T | ((prev: T | undefined) =>
   entry.data = newData;
   entry.explicit = true;
   entry.dataUpdatedAt = Date.now();
+  entry.writtenAt = entry.dataUpdatedAt;
   // Isolated: a caller pushing data into the cache must reach every observer,
   // and must not have setQueryData() throw at them because some unrelated
   // observer's `select` rejects the new value.
