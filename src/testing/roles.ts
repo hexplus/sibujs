@@ -162,9 +162,13 @@ export function implicitRole(el: Element): string | null {
 
 /** The element's role: the first token of an explicit `role` attribute, else its implicit role. */
 export function roleOf(el: Element): string | null {
+  return explicitRole(el) ?? implicitRole(el);
+}
+
+/** The first token of `el`'s `role` attribute, or `null`. */
+function explicitRole(el: Element): string | null {
   const explicit = el.getAttribute("role")?.trim();
-  if (explicit) return explicit.split(/\s+/)[0];
-  return implicitRole(el);
+  return explicit ? explicit.split(/\s+/)[0] : null;
 }
 
 /** Roles whose accessible name comes from their content when nothing else names them. */
@@ -229,7 +233,8 @@ function isHidden(el: Element): boolean {
  *    A `node` that is hidden itself (one `aria-labelledby` points at, say) is
  *    read whole, as the accessible name computation does.
  * An `<img>`, there or as `node` itself, gives its text alternative
- * (`imageText`). Reads only.
+ * (`imageText`), and a `role="img"` descendant (an icon) its `aria-label`
+ * when it has one. Reads only.
  */
 function nameText(node: Node, self: Element | null): string {
   if (node.nodeType === 1 && (node as Element).localName === "img") return imageText(node as Element);
@@ -255,7 +260,13 @@ function collectText(node: Node, self: Element | null, skipHidden: boolean): str
       if (el === self) text += " ";
       else if (SKIPPED_TEXT_TAGS.has(el.tagName.toUpperCase()) || (skipHidden && isHidden(el))) continue;
       else if (el.localName === "img") text += imageText(el);
-      else text += collectText(el, self, skipHidden);
+      else {
+        // An ARIA image (an icon) named by `aria-label` gives that name, as a
+        // word of its own, not its content. Explicit role only: an implicit
+        // one could ask for a name again (a `<form>`'s role does).
+        const label = explicitRole(el) === "img" ? normalizeText(el.getAttribute("aria-label") ?? "") : "";
+        text += label ? ` ${label} ` : collectText(el, self, skipHidden);
+      }
     } else if (child.nodeType === 3 || child.nodeType === 4) {
       text += (child as CharacterData).data;
     }

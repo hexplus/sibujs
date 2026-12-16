@@ -2561,3 +2561,87 @@ describe("tenth review: elements aria-labelledby points at give their aria-label
     expect(root.innerHTML).toBe(html);
   });
 });
+
+// ─── Eleventh review: ARIA images inside a name ─────────────────────────────
+//
+// Names read from text knew the native <img> only. An icon marked up as
+// `role="img"` with an `aria-label` was read as its content: an empty one gave
+// nothing, and one holding a glyph gave the glyph. It now gives its
+// `aria-label`; without one it is read through as before.
+
+describe('eleventh review: role="img" descendants give their aria-label', () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  const cases: [string, string, string][] = [
+    ["11.1 the reviewer's empty icon", '<button>\n  <span role="img" aria-label="Delete"></span>\n</button>', "Delete"],
+    [
+      "11.2 an icon whose decorative glyph the aria-label overrides",
+      '<button><span role="img" aria-label="Delete">🗑</span></button>',
+      "Delete",
+    ],
+    [
+      "11.3 an icon next to text, as a word of its own",
+      '<button><span role="img" aria-label="Delete"></span>file</button>',
+      "Delete file",
+    ],
+    ["11.4 an SVG icon", '<button><svg role="img" aria-label="Search"><title>ignored</title></svg></button>', "Search"],
+    [
+      "11.5 nested in formatting",
+      '<button><b><i><span role="img" aria-label="Star"></span></i></b> 5</button>',
+      "Star 5",
+    ],
+    [
+      "11.6 an icon hidden from assistive technology is left out",
+      '<button><span role="img" aria-label="Bin" aria-hidden="true"></span>Close</button>',
+      "Close",
+    ],
+    [
+      "11.7 a blank aria-label: read through, as before",
+      '<button><span role="img" aria-label="  ">Save</span></button>',
+      "Save",
+    ],
+    [
+      "11.8 the first role token decides",
+      '<button><span role="img presentation" aria-label="Edit">e</span></button>',
+      "Edit",
+    ],
+  ];
+
+  it.each(cases)("%s", (_title, html, name) => {
+    const c = mount(html);
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe(name);
+    expect(queryByRole(c, "button", { name })).toBe(button);
+  });
+
+  it("11.9 inside a label, and inside a container aria-labelledby points at", () => {
+    const c = mount(
+      '<label><span role="img" aria-label="Country"></span><select><option>Peru</option></select></label>' +
+        '<span id="d"><span role="img" aria-label="Delete">x</span> report</span><button aria-labelledby="d"></button>',
+    );
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(c.querySelector("select"));
+    expect(queryByRole(c, "button", { name: "Delete report" })).toBe(c.querySelector("button"));
+  });
+
+  it("11.10 native images and other descendants keep their own rules", () => {
+    const c = mount(
+      '<button id="a"><img alt="Save" aria-label="Save document"></button>' +
+        '<button id="b"><span role="presentation">Plain</span> text</button>',
+    );
+    expect(accessibleName(c.querySelector("#a") as Element)).toBe("Save document");
+    expect(accessibleName(c.querySelector("#b") as Element)).toBe("Plain text");
+  });
+
+  it("11.11 detached, and the DOM is not changed", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<button><span role="img" aria-label="Delete">🗑</span></button>';
+    const html = root.innerHTML;
+    expect(queryByRole(root, "button", { name: "Delete" })).toBe(root.querySelector("button"));
+    expect(root.innerHTML).toBe(html);
+  });
+});
