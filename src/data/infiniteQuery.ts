@@ -205,6 +205,11 @@ export function infiniteQuery<TData, TPageParam = number>(
         // hasNextPage, and the first page governs hasPreviousPage.
         const nextParam = getNextPageParam(newPages[newPages.length - 1], newPages);
         const prevParam = getPreviousPageParam?.(newPages[0], newPages);
+        // Both are application code, and may have cancelled this request (the
+        // caller's signal, `dispose()`, a `refetch()`): checked again, as
+        // above, right before anything is committed.
+        if (stale()) return;
+        if (signal.aborted) throw createAbortError();
 
         batch(() => {
           setPages(newPages);

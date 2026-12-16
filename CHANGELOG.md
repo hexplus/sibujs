@@ -46,7 +46,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   dropped (no data, no `onSuccess`, no page appended), and a newer request
   can start at once: a `query()` of the key created as the request is
   cancelled (right after, or from an abort listener) runs its own fetcher
-  instead of joining the cancelled request.
+  instead of joining the cancelled request, whichever listener on the signal
+  runs first.
 - `persisted()` takes `persistInitial: false`: nothing is written to storage
   until the first call of the setter, even one that sets the value it already
   has. "Follow the system theme until the user chooses" can tell the two apart.
@@ -88,6 +89,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   collected `cacheTime` after that. An observer of the key mounted from an
   abort listener starts a request of its own (also when `clearQueryCache()`
   or collection cancels the request) instead of joining the cancelled one.
+- `infiniteQuery()` and `resource()`: a request cancelled by application code
+  that runs just before its result is committed (`getNextPageParam` /
+  `getPreviousPageParam`, a custom `structuralSharing`), through `dispose()`,
+  `abort()`, `refetch()` or the `signal` option, still committed its page or
+  data and called `onSuccess`. It now commits nothing.
 - `query()`: `cacheTime: Infinity` removed an unused entry at once (the timer
   delay overflowed). It now keeps the entry, as a negative `cacheTime` does.
 - `sibujs/testing`: the accessible name of a control inside its `<label>` (or

@@ -206,16 +206,24 @@ export function resource<T, S = void>(
    * not subscribe it.
    */
   function commitData(next: T, explicit: boolean): T {
+    return writeData(share(next, explicit));
+  }
+
+  /** `next` reconciled with the data held. Runs a custom `structuralSharing`: application code. */
+  function share(next: T, explicit: boolean): T {
     const sharing = options.structuralSharing ?? true;
     const shared = untracked(() =>
       runSelect("resource structuralSharing", () => applyStructuralSharing(sharing, currentData, next, explicit)),
     );
-    currentData = shared.ok ? shared.value : next;
-    const committed = currentData;
+    return shared.ok ? shared.value : next;
+  }
+
+  function writeData(value: T): T {
+    currentData = value;
     // Wrapped: a function value is stored, not run as an updater.
-    setData(() => committed);
-    if (onServer && options.key !== undefined) transferSlot()?.set(options.key, currentData);
-    return committed as T;
+    setData(() => value);
+    if (onServer && options.key !== undefined) transferSlot()?.set(options.key, value);
+    return value;
   }
 
   let abortController: AbortController | null = null;
@@ -285,9 +293,14 @@ export function resource<T, S = void>(
       // Guard against stale responses
       if (version !== fetchVersion || disposed) return;
 
-      let committed: T = result;
+      // A custom `structuralSharing` is application code, and may have
+      // cancelled this request (`abort()`, `dispose()`, the caller's signal):
+      // checked again right before anything is written.
+      const shared = share(result, false);
+      if (version !== fetchVersion || disposed) return;
+      let committed: T = shared;
       batch(() => {
-        committed = commitData(result, false);
+        committed = writeData(shared);
         setLoading(false);
       });
       // Isolated: the fetch succeeded and the data is committed. A throwing

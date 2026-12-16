@@ -1463,3 +1463,353 @@ describe("fourth review: labels name every labelable element, and only those", (
     expect(accessibleName(c.querySelector("a") as Element)).toBe("Link");
   });
 });
+
+// ─── Fifth review: listener order on the caller's signal ────────────────────
+//
+// The slot was freed by the request's own listener on the caller's signal. A
+// listener the application added to that signal BEFORE creating the query runs
+// first, and an observer of the key it created still found the cancelled
+// request and joined it. A request whose caller's signal has aborted is now
+// never joined, whichever listener runs first.
+
+describe("fifth review: an observer created from an earlier listener on the caller's signal", () => {
+  it("5.1.1 a query created there runs its own fetcher and gets its data", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    extra.signal.addEventListener("abort", () => {
+      replacement = query("q5-1", b.fetcher);
+    });
+    const first = query("q5-1", a.fetcher, { signal: extra.signal });
+    extra.abort();
+    expect(a.calls[0].signal.aborted).toBe(true);
+    expect(b.calls).toHaveLength(1);
+    expect(b.calls[0].signal.aborted).toBe(false);
+    expect(replacement?.fetching()).toBe(true);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(replacement?.data()).toBe("B");
+    expect(replacement?.fetching()).toBe(false);
+    expect(first.data()).toBe("B");
+    first.dispose();
+    replacement?.dispose();
+  });
+
+  it("5.1.2 an existing observer's refetch() from there starts a request too", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const onSuccess = vi.fn();
+    let other: ReturnType<typeof query<string>> | undefined;
+    extra.signal.addEventListener("abort", () => {
+      other?.refetch();
+    });
+    const first = query("q5-2", a.fetcher, { signal: extra.signal });
+    other = query("q5-2", a.fetcher, { onSuccess });
+    // Joined the first request.
+    expect(a.calls).toHaveLength(1);
+    extra.abort();
+    expect(a.calls).toHaveLength(2);
+    expect(a.calls[1].signal.aborted).toBe(false);
+    a.calls[1].resolve("fresh");
+    await flush();
+    expect(other.data()).toBe("fresh");
+    expect(onSuccess).toHaveBeenCalledWith("fresh");
+    first.dispose();
+    other.dispose();
+  });
+
+  it("5.1.3 the cancelled request's own listener and cleanup then leave the replacement alone", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const onSuccessA = vi.fn();
+    const onSettledA = vi.fn();
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    let slot: unknown;
+    extra.signal.addEventListener("abort", () => {
+      replacement = query("q5-3", b.fetcher);
+      slot = rawCache().get("q5-3")?.promise;
+    });
+    const first = query("q5-3", a.fetcher, { signal: extra.signal, onSuccess: onSuccessA, onSettled: onSettledA });
+    extra.abort();
+    expect(slot).not.toBeNull();
+    expect(rawCache().get("q5-3")?.promise).toBe(slot);
+    expect(b.calls[0].signal.aborted).toBe(false);
+    await flush();
+    expect(rawCache().get("q5-3")?.promise).toBe(slot);
+    expect(first.fetching()).toBe(true);
+    a.calls[0].resolve("old");
+    await flush();
+    expect(getQueryData("q5-3")).toBeUndefined();
+    b.calls[0].resolve("new");
+    await flush();
+    expect(getQueryData("q5-3")).toBe("new");
+    expect(replacement?.fetching()).toBe(false);
+    expect(onSuccessA).not.toHaveBeenCalled();
+    first.dispose();
+    replacement?.dispose();
+  });
+
+  it("5.1.4 an observer mounted there does not report the cancelled request as running", () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    let seen: boolean | undefined;
+    extra.signal.addEventListener("abort", () => {
+      // Disabled: it fetches nothing, and only mirrors the entry.
+      const observer = query("q5-4", a.fetcher, { enabled: false });
+      seen = observer.fetching();
+      observer.dispose();
+    });
+    const first = query("q5-4", a.fetcher, { signal: extra.signal });
+    extra.abort();
+    expect(seen).toBe(false);
+    first.dispose();
+  });
+
+  it("5.1.5 a request whose caller's signal is live is still joined, and the entry keeps no signal after it", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const first = query("q5-5", fetcher, { signal: extra.signal });
+    const second = query("q5-5", fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    calls[0].resolve("shared");
+    await flush();
+    expect([first.data(), second.data()]).toEqual(["shared", "shared"]);
+    const entry = rawCache().get("q5-5") as unknown as Record<string, unknown>;
+    expect(Object.values(entry)).not.toContain(extra.signal);
+    first.dispose();
+    second.dispose();
+  });
+});
+
+// ─── Fifth review: cancelled from inside the pagination callbacks ───────────
+//
+// `getNextPageParam` / `getPreviousPageParam` run after the last cancellation
+// check and before the page is committed. One that cancelled the request
+// (through the caller's signal, `dispose()` or a `refetch()`) still had its
+// page appended. The request is checked again after them.
+
+describe("fifth review: infiniteQuery() cancelled from a pagination callback", () => {
+  it("5.2.1 the caller's signal aborted in getNextPageParam: no page, params kept, no onSuccess", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    let cancel = false;
+    const q = infiniteQuery("i5-1", fetcher, {
+      getNextPageParam: (last: number[]) => {
+        if (cancel) extra.abort();
+        return last[0] + 1;
+      },
+      signal: extra.signal,
+      onSuccess,
+      onError,
+    });
+    calls[0].resolve([1]);
+    await flush();
+    expect(q.pages()).toEqual([[1]]);
+    cancel = true;
+    q.fetchNextPage();
+    calls[1].resolve([2]);
+    await flush();
+    expect(q.pages()).toEqual([[1]]);
+    expect(q.hasNextPage()).toBe(true);
+    expect(q.fetching()).toBe(false);
+    expect(q.fetchingNextPage()).toBe(false);
+    expect(q.error()).toBeUndefined();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    q.dispose();
+  });
+
+  it("5.2.1 the first page is not committed either", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    const q = infiniteQuery("i5-1b", fetcher, {
+      getNextPageParam: () => {
+        extra.abort();
+        return 2;
+      },
+      signal: extra.signal,
+      onSuccess,
+    });
+    // Before any page: the initial param, kept as it is.
+    const hadNext = q.hasNextPage();
+    calls[0].resolve([1]);
+    await flush();
+    expect(q.pages()).toEqual([]);
+    expect(q.data()).toBeUndefined();
+    expect(q.hasNextPage()).toBe(hadNext);
+    expect(q.fetching()).toBe(false);
+    expect(onSuccess).not.toHaveBeenCalled();
+    q.dispose();
+  });
+
+  it("5.2.2 the caller's signal aborted in getPreviousPageParam: no page prepended", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    let cancel = false;
+    const q = infiniteQuery("i5-2", fetcher, {
+      initialPageParam: 5,
+      getNextPageParam: () => undefined,
+      getPreviousPageParam: (first: number[]) => {
+        if (cancel) extra.abort();
+        return first[0] - 1;
+      },
+      signal: extra.signal,
+      onSuccess,
+    });
+    calls[0].resolve([5]);
+    await flush();
+    expect(q.hasPreviousPage()).toBe(true);
+    cancel = true;
+    q.fetchPreviousPage();
+    expect(q.fetchingPreviousPage()).toBe(true);
+    calls[1].resolve([4]);
+    await flush();
+    expect(q.pages()).toEqual([[5]]);
+    expect(q.hasPreviousPage()).toBe(true);
+    expect(q.fetchingPreviousPage()).toBe(false);
+    expect(q.fetching()).toBe(false);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    q.dispose();
+  });
+
+  it("5.2.3 dispose() in the callback commits nothing", async () => {
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    let q: ReturnType<typeof infiniteQuery<number[], number>> | undefined;
+    q = infiniteQuery("i5-3", fetcher, {
+      getNextPageParam: () => {
+        q?.dispose();
+        return undefined;
+      },
+      onSuccess,
+    });
+    calls[0].resolve([1]);
+    await flush();
+    expect(q.pages()).toEqual([]);
+    expect(onSuccess).not.toHaveBeenCalled();
+  });
+
+  it("5.2.4 refetch() in the callback: only the newer run commits", async () => {
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    let restart = true;
+    let q: ReturnType<typeof infiniteQuery<number[], number>> | undefined;
+    q = infiniteQuery("i5-4", fetcher, {
+      getNextPageParam: () => {
+        if (restart) {
+          restart = false;
+          q?.refetch();
+        }
+        return undefined;
+      },
+      onSuccess,
+    });
+    calls[0].resolve([1]);
+    await flush();
+    expect(calls).toHaveLength(2);
+    expect(q.pages()).toEqual([]);
+    expect(q.fetching()).toBe(true);
+    calls[1].resolve([2]);
+    await flush();
+    expect(q.pages()).toEqual([[2]]);
+    expect(q.fetching()).toBe(false);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledWith([[2]]);
+    q.dispose();
+  });
+
+  it("5.2.5 callbacks that cancel nothing commit as before", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    const q = infiniteQuery("i5-5", fetcher, {
+      getNextPageParam: (last: number[]) => (last[0] < 2 ? last[0] + 1 : undefined),
+      getPreviousPageParam: () => undefined,
+      signal: extra.signal,
+      onSuccess,
+    });
+    calls[0].resolve([1]);
+    await flush();
+    q.fetchNextPage();
+    calls[1].resolve([2]);
+    await flush();
+    expect(q.pages()).toEqual([[1], [2]]);
+    expect(q.hasNextPage()).toBe(false);
+    expect(onSuccess).toHaveBeenCalledTimes(2);
+    q.dispose();
+  });
+});
+
+// The same rule in resource(): a custom `structuralSharing` runs after the last
+// check and before the data is written. One that cancelled the request still
+// had its result committed, `onSuccess` included.
+
+describe("fifth review: resource() cancelled from its structuralSharing function", () => {
+  it("5.3.1 the caller's signal aborted there: nothing is committed, onSuccess is not called", async () => {
+    const extra = new AbortController();
+    let cancel = false;
+    let n = 0;
+    const onSuccess = vi.fn();
+    const r = resource(() => Promise.resolve({ n: ++n }), {
+      signal: extra.signal,
+      onSuccess,
+      structuralSharing: (_prev, next) => {
+        if (cancel) extra.abort();
+        return next;
+      },
+    });
+    await flush();
+    expect(r.data()).toEqual({ n: 1 });
+    cancel = true;
+    await r.refetch();
+    await flush();
+    expect(r.data()).toEqual({ n: 1 });
+    expect(r.loading()).toBe(false);
+    expect(r.error()).toBeUndefined();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    r.dispose();
+  });
+
+  it("5.3.2 abort() and dispose() there commit nothing either", async () => {
+    for (const how of ["abort", "dispose"] as const) {
+      let cancel = false;
+      let n = 0;
+      const onSuccess = vi.fn();
+      const r: ReturnType<typeof resource<{ n: number }>> = resource(() => Promise.resolve({ n: ++n }), {
+        onSuccess,
+        structuralSharing: (_prev, next) => {
+          if (cancel) r[how]();
+          return next;
+        },
+      });
+      await flush();
+      cancel = true;
+      void r.refetch();
+      await flush();
+      expect(r.data()).toEqual({ n: 1 });
+      // A disposed resource keeps its last values, `loading` included.
+      if (how === "abort") expect(r.loading()).toBe(false);
+      expect(onSuccess).toHaveBeenCalledTimes(1);
+      r.dispose();
+    }
+  });
+
+  it("5.3.3 a sharing function that cancels nothing commits as before, and mutate() is unchanged", async () => {
+    let n = 0;
+    const share = vi.fn((_prev: { n: number }, next: { n: number }) => next);
+    const r = resource(() => Promise.resolve({ n: ++n }), { structuralSharing: share });
+    await flush();
+    await r.refetch();
+    expect(r.data()).toEqual({ n: 2 });
+    r.mutate({ n: 9 });
+    expect(r.data()).toEqual({ n: 9 });
+    expect(share).toHaveBeenCalled();
+    r.dispose();
+  });
+});

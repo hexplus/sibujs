@@ -263,10 +263,11 @@ interface CacheEntry {
    * once the result is in the entry. Not the fetcher's own promise: that one
    * settles before the result is in, and does not exist while the fetcher starts.
    *
-   * Set only while that request can still deliver: every path that cancels it
-   * (`abandonRequest`, the caller's `signal`) clears this BEFORE aborting, so an
-   * observer created from an abort listener, or just after the abort, starts a
-   * request of its own instead of joining the cancelled one.
+   * Read through `liveRequest()`, never directly: a request is joined, and
+   * reported as running, only while it can still deliver. `abandonRequest`
+   * frees the slot BEFORE aborting, so an abort listener finds it free; the
+   * caller's `signal` may abort before the request's own listener on it runs
+   * (one added earlier runs first), which `liveRequest()` catches.
    */
   promise: Promise<unknown> | null;
   listeners: Set<() => void>;
@@ -280,6 +281,11 @@ interface CacheEntry {
    * observer that started it.
    */
   controller: AbortController | null;
+  /**
+   * The `signal` option of the observer that started the request in the slot,
+   * or `null`. Cleared with the slot, so the entry keeps no caller's signal.
+   */
+  callerSignal: AbortSignal | null;
   /**
    * Monotonic request generation for this entry. A result may commit only to
    * the generation that still owns the entry: the same key re-fetched after an
@@ -420,10 +426,30 @@ registerTransferCollector("q", () => {
  */
 function abandonRequest(entry: CacheEntry): void {
   const controller = entry.controller;
-  entry.controller = null;
-  entry.promise = null;
+  releaseSlot(entry);
   entry.generation++;
   controller?.abort();
+}
+
+/** Empty the entry's request slot. The request keeps its generation. */
+function releaseSlot(entry: CacheEntry): void {
+  entry.promise = null;
+  entry.controller = null;
+  entry.callerSignal = null;
+}
+
+/**
+ * The entry's request, if it can still deliver; `null` otherwise. A request
+ * whose controller or caller's `signal` has aborted is never joined, nor shown
+ * as running, whichever abort listener runs first: its slot is freed here (as
+ * the request's own listener on that signal would do a moment later), so the
+ * observer asking starts a request of its own. Runs no application code.
+ */
+function liveRequest(entry: CacheEntry): Promise<unknown> | null {
+  if (entry.promise !== null && (entry.controller?.signal.aborted || entry.callerSignal?.aborted)) {
+    releaseSlot(entry);
+  }
+  return entry.promise;
 }
 
 /**
@@ -451,6 +477,7 @@ function getOrCreateEntry(cache: Map<string, CacheEntry>, key: string, initialDa
       listeners: new Set(),
       refetchers: new Set(),
       controller: null,
+      callerSignal: null,
       generation: 0,
       explicit: false,
       shared: undefined,
@@ -782,9 +809,10 @@ export function query<T>(
 
     // Dedup: the key is already being fetched, so wait for that request. What
     // it resolves with is its own outcome, whatever the entry holds by then.
-    if (entry.promise) {
+    const running = liveRequest(entry);
+    if (running) {
       setIsFetching(true);
-      const outcome = (await entry.promise.catch(() => {})) as Outcome;
+      const outcome = (await running.catch(() => {})) as Outcome;
       if (disposed || currentKey !== key) return;
       // On EVERY outcome: this is what clears `fetching` (QRY-002). Before the
       // callbacks, so they observe fresh state.
@@ -806,9 +834,10 @@ export function query<T>(
 
     // The ENTRY owns cancellation. Starting a new request here must not abort
     // a request other observers are still awaiting; the previous request for
-    // this entry has already settled (entry.promise was null above).
+    // this entry has already settled or been cancelled (`liveRequest` above).
     const controller = new AbortController();
     entry.controller = controller;
+    entry.callerSignal = extraSignal ?? null;
     const signal = controller.signal;
     const generation = ++entry.generation;
     // Linked before any application code runs, removed when the request ends.
@@ -829,8 +858,7 @@ export function query<T>(
       // A reader of `fetching` ran just now. If it disposed the last observer
       // (or moved it to another key), nobody is left to fetch for.
       if (entry.generation === generation && entry.subscribers === 0) {
-        entry.promise = null;
-        entry.controller = null;
+        releaseSlot(entry);
         return;
       }
 
@@ -838,15 +866,14 @@ export function query<T>(
       // The slot is released before the abort, as `abandonRequest` does: abort
       // listeners run inside `abort()`, and the request's `catch` only a few
       // microtasks later. An observer of the key created in between must start
-      // its own request, not join this one. The generation is kept, so with
-      // nothing newer started this request still reports its abort; a newer
-      // request advances it, and this one then leaves the entry alone.
+      // its own request, not join this one (a listener on the caller's signal
+      // that runs before this one is covered by `liveRequest`). The generation
+      // is kept, so with nothing newer started this request still reports its
+      // abort; a newer request advances it, and this one then leaves the entry
+      // alone.
       if (extraSignal && entry.generation === generation) {
         unlink = linkSignal(extraSignal, () => {
-          if (entry.controller === controller) {
-            entry.controller = null;
-            entry.promise = null;
-          }
+          if (entry.controller === controller) releaseSlot(entry);
           controller.abort(extraSignal.reason);
         });
       }
@@ -862,7 +889,8 @@ export function query<T>(
       // request is now another one, so wait for that one instead.
       if (entry.generation !== generation || request === null) {
         request?.catch(() => {});
-        await cache.get(key)?.promise?.catch(() => {});
+        const current = cache.get(key);
+        await (current ? liveRequest(current) : null)?.catch(() => {});
         return;
       }
       // Every observer of the entry shows the request as running, not only the
@@ -877,8 +905,7 @@ export function query<T>(
       // clearing first would let a stale settle wipe a newer request's promise
       // and abort handle.
       if (entry.generation !== generation) return;
-      entry.promise = null;
-      entry.controller = null;
+      releaseSlot(entry);
       // What `sharedView` would reconcile against: kept, not computed.
       const prev = entry.hasShared ? entry.shared : undefined;
 
@@ -933,8 +960,7 @@ export function query<T>(
       runCallback("query onSuccess", () => onSuccess?.(committedResult));
     } catch (err) {
       if (entry.generation !== generation) return;
-      entry.promise = null;
-      entry.controller = null;
+      releaseSlot(entry);
 
       if (isAbortError(err)) {
         outcome = "abort";
@@ -942,7 +968,7 @@ export function query<T>(
         // to leave the fetching state or it spins forever.
         notifyListeners(entry.listeners, "query cache listener");
         // From the entry: one of them may have started the next request.
-        if (!disposed && currentKey === key) setIsFetching(entry.promise !== null);
+        if (!disposed && currentKey === key) setIsFetching(liveRequest(entry) !== null);
         return;
       }
 
@@ -957,7 +983,7 @@ export function query<T>(
 
       batch(() => {
         setError(errorObj);
-        setIsFetching(entry.promise !== null);
+        setIsFetching(liveRequest(entry) !== null);
       });
       runCallback("query onError", () => onError?.(errorObj));
     } finally {
@@ -1005,7 +1031,7 @@ export function query<T>(
       commitBase(entry, view);
       setError(entry.error);
       // The request belongs to the entry, so this follows it both ways.
-      setIsFetching(entry.promise !== null);
+      setIsFetching(liveRequest(entry) !== null);
       setUpdatedAt(entry.dataUpdatedAt);
       setWrittenAt(entry.data !== undefined ? entry.writtenAt : 0);
     });
@@ -1046,7 +1072,7 @@ export function query<T>(
     // key needed no fetch. Mirror the new entry instead: a request already in
     // flight for it clears the flag through `onCacheUpdate` when it settles,
     // and a fetch started below raises it again.
-    if (keyChanged || reattached) setIsFetching(entry.promise !== null);
+    if (keyChanged || reattached) setIsFetching(liveRequest(entry) !== null);
 
     if (entry.data !== undefined) {
       const view = viewOf(entry);
@@ -1073,7 +1099,7 @@ export function query<T>(
     // subscribers mount with the same key.
     if (!keyChanged && entry.data !== undefined) {
       const isDataStale = entry.dataUpdatedAt === 0 || Date.now() - entry.dataUpdatedAt >= staleTime;
-      if (on && isDataStale && !entry.promise) doFetch();
+      if (on && isDataStale && !liveRequest(entry)) doFetch();
       return;
     }
 
@@ -1127,8 +1153,8 @@ export function query<T>(
     // cache for good).
     const entry = attachedEntry;
     const entryKey = attachedKey;
-    if (entry !== null && entryKey !== null && entry.subscribers === 1 && entry.promise !== null) {
-      const request = entry.promise;
+    const request = entry !== null ? liveRequest(entry) : null;
+    if (entry !== null && entryKey !== null && entry.subscribers === 1 && request !== null) {
       queueMicrotask(() => {
         if (entry.subscribers === 0 && entry.promise === request && cache.get(entryKey) === entry) {
           abandonRequest(entry);
