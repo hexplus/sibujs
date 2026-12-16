@@ -312,8 +312,9 @@ function ariaName(el: Element): string {
         .split(/\s+/)
         .map((id) => {
           const referenced = byId(el, id);
-          // A reference to itself reads its own content, as before.
-          if (referenced === el) return nameText(el, null);
+          // A reference to itself reads its own `aria-label`, else its content,
+          // and follows no `aria-labelledby` again (accessible name computation).
+          if (referenced === el) return normalizeText(el.getAttribute("aria-label") ?? "") || nameText(el, null);
           return referenced ? nameText(referenced, el) : "";
         })
         .join(" "),

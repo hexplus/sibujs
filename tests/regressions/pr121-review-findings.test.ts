@@ -2406,3 +2406,76 @@ describe("eighth review: images give their text alternative to names", () => {
     expect(c.childNodes).toHaveLength(3);
   });
 });
+
+// ─── Ninth review: a self-reference reads the element's own aria-label ──────
+//
+// `aria-labelledby` naming the element itself read only its content, so
+// `<button id="del" aria-label="Delete" aria-labelledby="del file">` was
+// named "report.pdf". A self-reference now reads the element's `aria-label`,
+// else its content (the accessible name computation's order inside an
+// `aria-labelledby` traversal), and follows no `aria-labelledby` of its own.
+
+describe("ninth review: aria-labelledby naming the element itself", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("9.1 the reviewer's case: its aria-label, then the other reference", () => {
+    const c = mount(
+      '<button id="del" aria-label="Delete" aria-labelledby="del file"></button><span id="file">report.pdf</span>',
+    );
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe("Delete report.pdf");
+    expect(queryByRole(c, "button", { name: "Delete report.pdf" })).toBe(button);
+    // Out of the document first: the copy below reuses its ids.
+    c.remove();
+    expect(
+      render(() => c.cloneNode(true) as HTMLElement).getByRole("button", { name: "Delete report.pdf" }),
+    ).not.toBeNull();
+  });
+
+  it("9.2 reference order is kept, and whitespace normalized", () => {
+    const c = mount(
+      '<span id="file">  report.pdf </span><button id="del" aria-label="  Delete\n " aria-labelledby=" file  del "></button>',
+    );
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("report.pdf Delete");
+  });
+
+  it("9.3 its aria-label comes before its content; a blank one falls back to the content", () => {
+    const c = mount(
+      '<button id="a" aria-label="Remove" aria-labelledby="a row">Delete</button>' +
+        '<button id="b" aria-label="   " aria-labelledby="b row">Delete</button>' +
+        '<button id="c" aria-labelledby="c row">Delete <span aria-hidden="true">x</span></button><span id="row">row 3</span>',
+    );
+    const names = Array.from(c.querySelectorAll("button")).map((el) => accessibleName(el));
+    expect(names).toEqual(["Remove row 3", "Delete row 3", "Delete row 3"]);
+  });
+
+  it("9.4 the element alone: its aria-label, as when it has no aria-labelledby", () => {
+    const c = mount('<button id="only" aria-label="Close" aria-labelledby="only">x</button>');
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Close");
+  });
+
+  it("9.5 circular and mutual references end, following no second aria-labelledby", () => {
+    const c = mount(
+      '<button id="x" aria-label="Save" aria-labelledby="x y">S</button>' +
+        '<span id="y" aria-label="ignored" aria-labelledby="x">draft</span>' +
+        '<button id="p" aria-labelledby="q">P</button><button id="q" aria-labelledby="p">Q</button>',
+    );
+    expect(accessibleName(c.querySelector("#x") as Element)).toBe("Save draft");
+    expect(accessibleName(c.querySelector("#p") as Element)).toBe("Q");
+    expect(accessibleName(c.querySelector("#q") as Element)).toBe("P");
+  });
+
+  it("9.6 in a detached tree too, and the DOM is not changed", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<button id="del" aria-label="Delete" aria-labelledby="del file"></button><span id="file">report.pdf</span>';
+    const html = root.innerHTML;
+    expect(queryByRole(root, "button", { name: "Delete report.pdf" })).toBe(root.querySelector("button"));
+    expect(root.innerHTML).toBe(html);
+  });
+});
