@@ -113,7 +113,14 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
   `getByRole("button")` missed a `<button>`. A `<th>` with `scope="row"` or
   `"rowgroup"` is a `rowheader`, any other `<th>` a `columnheader`, and a row
-  header is named by its content. `getByText` matched only an
+  header is named by its content. A `<form>` is a `form` only when it is
+  named (`aria-label`, `aria-labelledby`, `title`); an unnamed one has no
+  role. A name read from text (content, a label, an element `aria-labelledby`
+  points at) leaves out hidden descendants (`aria-hidden="true"`, `hidden`,
+  an inline `display: none` / `visibility: hidden`) and `<script>` /
+  `<style>`, so `<button><span aria-hidden="true">×</span> Close</button>` is
+  named "Close". A hidden element is still found, and an element that is
+  hidden as a whole is read whole when it names another. `getByText` matched only an
   element whose single child is a text node, so it missed
   `p(["Count: ", () => n()])` and a button with an icon.
 - `RouterLink` rendered its active classes in the browser only, so the server

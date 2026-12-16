@@ -2081,3 +2081,145 @@ describe("sixth review: a <th> is a row header or a column header by its scope",
     expect(queryAllByRole(c, "rowheader").map((el) => accessibleName(el))).toEqual(["Explicit", "Grand total"]);
   });
 });
+
+// ─── Seventh review: hidden content is not part of a name ───────────────────
+//
+// Names read from content (a button's text, a label's, an element that
+// `aria-labelledby` points at) used the raw text, hidden descendants included:
+// `<button><span aria-hidden="true">×</span> Close</button>` was "× Close".
+// Content hidden by `aria-hidden="true"`, the `hidden` attribute or an inline
+// `display: none` / `visibility: hidden` is now left out, as are `<script>`
+// and `<style>`. The role queries still find hidden elements themselves.
+
+describe("seventh review: hidden descendants are left out of names", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("7.1.1 a decorative icon in a button is left out", () => {
+    const c = mount('<button>\n  <span aria-hidden="true">×</span>\n  Close\n</button>');
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe("Close");
+    expect(queryByRole(c, "button", { name: "Close" })).toBe(button);
+    expect(render(() => button.cloneNode(true) as HTMLElement).getByRole("button", { name: "Close" })).not.toBeNull();
+  });
+
+  it("7.1.2 nested hidden descendants, by each way of hiding, are left out", () => {
+    const c = mount(
+      "<button>Save <span><em hidden>draft</em> now</span></button>" +
+        '<button>Send <i style="display: none">x</i><i style="visibility: hidden">y</i>mail</button>' +
+        "<button>Run<script>var a = 1;</script><style>b{}</style> job</button>" +
+        '<a href="#">Open <span aria-hidden="true"><b>icon</b></span>file</a>',
+    );
+    const names = queryAllByRole(c, "button").map((el) => accessibleName(el));
+    expect(names).toEqual(["Save now", "Send mail", "Run job"]);
+    expect(accessibleName(c.querySelector("a") as Element)).toBe("Open file");
+  });
+
+  it("7.1.3 visible text, and content that is not hidden, are unchanged", () => {
+    const c = mount(
+      '<button><span aria-hidden="false">Shown</span> <b>bold</b></button>' +
+        '<button><span style="opacity: 0">Faded</span></button><h2>  Title\n  text </h2>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("button"));
+    expect(accessibleName(first)).toBe("Shown bold");
+    expect(accessibleName(second)).toBe("Faded");
+    expect(queryByRole(c, "heading", { name: "Title text" })).not.toBeNull();
+  });
+
+  it("7.1.4 hidden elements themselves are still found, and named by their content", () => {
+    const c = mount(
+      '<button hidden>Hidden</button><div aria-hidden="true"><button><span aria-hidden="true">×</span>Inside</button></div>',
+    );
+    expect(queryByRole(c, "button", { name: "Hidden" })).toBe(c.querySelector("button"));
+    expect(queryByRole(c, "button", { name: "Inside" })).toBe(c.querySelectorAll("button")[1]);
+  });
+
+  it("7.1.5 labels leave hidden content out too", () => {
+    const c = mount(
+      '<label>Email <span aria-hidden="true">*</span><input id="e"></label>' +
+        '<label for="p">Password <abbr hidden>required</abbr></label><input id="p" type="password">' +
+        '<label for="n">Name</label><label for="n" aria-hidden="true">ignored-part</label><input id="n">',
+    );
+    expect(queryByRole(c, "textbox", { name: "Email" })).toBe(c.querySelector("#e"));
+    expect(accessibleName(c.querySelector("#p") as Element)).toBe("Password");
+    // A label that is hidden as a whole still names its control, as a hidden
+    // element `aria-labelledby` points at does.
+    expect(accessibleName(c.querySelector("#n") as Element)).toBe("Name ignored-part");
+  });
+
+  it("7.1.6 aria-labelledby: hidden parts of a shown element are left out; a hidden element is read whole", () => {
+    const c = mount(
+      '<span id="shown">Delete <b aria-hidden="true">🗑</b>file</span><button aria-labelledby="shown"></button>' +
+        '<span id="secret" hidden>Secret <b aria-hidden="true">x</b></span><button aria-labelledby="secret"></button>' +
+        '<button id="self" aria-labelledby="self tail">Remove<i aria-hidden="true">-</i></button><span id="tail">row</span>',
+    );
+    const [first, second, third] = Array.from(c.querySelectorAll("button"));
+    expect(accessibleName(first)).toBe("Delete file");
+    expect(accessibleName(second)).toBe("Secret x");
+    expect(accessibleName(third)).toBe("Remove row");
+  });
+
+  it("7.1.7 a control inside its label is still left out, and the DOM is not changed", () => {
+    const c = mount(
+      '<label>Country <span aria-hidden="true">▾</span><select><option>Chile</option></select> of residence</label>',
+    );
+    const select = c.querySelector("select") as HTMLSelectElement;
+    const before = c.innerHTML;
+    for (let i = 0; i < 3; i++) expect(accessibleName(select)).toBe("Country of residence");
+    expect(c.innerHTML).toBe(before);
+  });
+});
+
+// ─── Seventh review: an unnamed <form> is not a form landmark ───────────────
+
+describe("seventh review: a <form> has the form role only when it has a name", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("7.2.1 the reviewer's case: the named form is found, the unnamed one is not", () => {
+    const c = mount(
+      '<form id="anon"><input type="text"></form><form id="login" aria-label="Login"><input type="email"></form>',
+    );
+    expect(queryByRole(c, "form")).toBe(c.querySelector("#login"));
+    expect(queryAllByRole(c, "form")).toEqual([c.querySelector("#login")]);
+    expect(queryByRole(c, "form", { name: "Login" })).toBe(c.querySelector("#login"));
+    expect(roleOf(c.querySelector("#anon") as Element)).toBeNull();
+  });
+
+  it("7.2.2 aria-labelledby and title name it too; a blank or dangling name does not", () => {
+    const c = mount(
+      '<h2 id="h">Sign up</h2><form id="a" aria-labelledby="h"></form>' +
+        '<form id="b" title="Search"></form>' +
+        '<form id="c" aria-label="   "></form>' +
+        '<form id="d" aria-labelledby="missing"></form>' +
+        '<span id="empty"> </span><form id="e" aria-labelledby="empty"></form>',
+    );
+    expect(queryAllByRole(c, "form").map((el) => el.id)).toEqual(["a", "b"]);
+    expect(queryByRole(c, "form", { name: "Sign up" })).toBe(c.querySelector("#a"));
+    expect(queryByRole(c, "form", { name: "Search" })).toBe(c.querySelector("#b"));
+  });
+
+  it("7.2.3 an explicit role is kept, named or not", () => {
+    const c = mount('<form id="x" role="form"></form><form id="y" role="search"></form><div id="z" role="form"></div>');
+    expect(queryAllByRole(c, "form").map((el) => el.id)).toEqual(["x", "z"]);
+    expect(queryByRole(c, "search")).toBe(c.querySelector("#y"));
+  });
+
+  it("7.2.4 a name that comes and goes changes the role with it", () => {
+    const c = mount("<form></form>");
+    const form = c.querySelector("form") as HTMLFormElement;
+    expect(queryByRole(c, "form")).toBeNull();
+    form.setAttribute("aria-label", "Checkout");
+    expect(queryByRole(c, "form")).toBe(form);
+    form.removeAttribute("aria-label");
+    expect(queryByRole(c, "form")).toBeNull();
+  });
+});

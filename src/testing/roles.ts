@@ -153,7 +153,8 @@ export function implicitRole(el: Element): string | null {
       return scope === "row" || scope === "rowgroup" ? "rowheader" : "columnheader";
     }
     case "form":
-      return "form";
+      // A landmark only when it is named (HTML-AAM); otherwise no role.
+      return hasAuthoredName(el) ? "form" : null;
     default:
       return null;
   }
@@ -206,19 +207,44 @@ function byId(el: Element, id: string): Element | null {
 }
 
 /**
- * `node`'s text content without the subtree of `self`, the element being
- * named, when it sits inside: a `<select>` in its own `<label>` is named by the
- * label's words, not by its options (nor a `<textarea>` by what it holds). A
- * space stands where `self` was, so the words either side stay apart. Reads
- * only, and walks just the branch that holds `self`.
+ * Whether `el` is hidden from assistive technology, as far as its markup says:
+ * `aria-hidden="true"`, the `hidden` attribute, or an inline `display: none` /
+ * `visibility: hidden` (the rule `toBeVisible` follows; stylesheets are not
+ * consulted).
  */
-function textAround(node: Node, self: Element): string {
-  if (node === self) return " ";
-  if (!node.contains(self)) return node.textContent ?? "";
+function isHidden(el: Element): boolean {
+  if (el.getAttribute("aria-hidden") === "true" || el.hasAttribute("hidden")) return true;
+  const style = (el as HTMLElement).style as CSSStyleDeclaration | undefined;
+  return style?.display === "none" || style?.visibility === "hidden";
+}
+
+/**
+ * The text a name is read from: `node`'s text, without
+ *  - the subtree of `self`, the element being named, when it sits inside: a
+ *    `<select>` in its own `<label>` is named by the label's words, not by its
+ *    options (nor a `<textarea>` by what it holds). A space stands where `self`
+ *    was, so the words either side stay apart;
+ *  - hidden descendants (`isHidden`), `<script>` and `<style>`: the icon in
+ *    `<button><span aria-hidden="true">×</span> Close</button>` is not read.
+ *    A `node` that is hidden itself (one `aria-labelledby` points at, say) is
+ *    read whole, as the accessible name computation does.
+ * Reads only.
+ */
+function nameText(node: Node, self: Element | null): string {
+  return collectText(node, self, !(node.nodeType === 1 && isHidden(node as Element)));
+}
+
+function collectText(node: Node, self: Element | null, skipHidden: boolean): string {
   let text = "";
   for (let child = node.firstChild; child; child = child.nextSibling) {
-    if (child.nodeType === 1) text += textAround(child, self);
-    else if (child.nodeType === 3 || child.nodeType === 4) text += (child as CharacterData).data;
+    if (child.nodeType === 1) {
+      const el = child as Element;
+      if (el === self) text += " ";
+      else if (SKIPPED_TEXT_TAGS.has(el.tagName.toUpperCase()) || (skipHidden && isHidden(el))) continue;
+      else text += collectText(el, self, skipHidden);
+    } else if (child.nodeType === 3 || child.nodeType === 4) {
+      text += (child as CharacterData).data;
+    }
   }
   return text;
 }
@@ -258,9 +284,37 @@ function labelText(el: Element): string {
     candidates = [el.closest("label")];
   }
   for (const label of candidates) {
-    if (label && labels(label, el, id)) parts.push(textAround(label, el));
+    if (label && labels(label, el, id)) parts.push(nameText(label, el));
   }
   return parts.join(" ");
+}
+
+/** The name `aria-labelledby`, then `aria-label`, give `el`, normalized; `""` if none. */
+function ariaName(el: Element): string {
+  const labelledBy = el.getAttribute("aria-labelledby");
+  if (labelledBy) {
+    const text = normalizeText(
+      labelledBy
+        .split(/\s+/)
+        .map((id) => {
+          const referenced = byId(el, id);
+          // A reference to itself reads its own content, as before.
+          if (referenced === el) return nameText(el, null);
+          return referenced ? nameText(referenced, el) : "";
+        })
+        .join(" "),
+    );
+    if (text) return text;
+  }
+  return normalizeText(el.getAttribute("aria-label") ?? "");
+}
+
+/**
+ * Whether the author named `el` (`aria-labelledby`, `aria-label`, `title`):
+ * what makes a `<form>` a landmark. Asks nothing of its role.
+ */
+function hasAuthoredName(el: Element): boolean {
+  return ariaName(el) !== "" || normalizeText(el.getAttribute("title") ?? "") !== "";
 }
 
 /**
@@ -272,24 +326,12 @@ function labelText(el: Element): string {
  * for roles named by their content (button, link, heading, checkbox, option,
  * listitem, cell, tab, menuitem, …), then `title`, then a form control's
  * `placeholder`. Labels come before a `<button>`'s content and an input
- * button's `value`, as HTML-AAM orders them.
+ * button's `value`, as HTML-AAM orders them. Text is read without the named
+ * element's own subtree and without hidden descendants (see `nameText`).
  */
 export function accessibleName(el: Element): string {
-  const labelledBy = el.getAttribute("aria-labelledby");
-  if (labelledBy) {
-    const text = labelledBy
-      .split(/\s+/)
-      .map((id) => {
-        const referenced = byId(el, id);
-        // A reference to itself reads its own content, as before.
-        if (referenced === el) return el.textContent ?? "";
-        return referenced ? textAround(referenced, el) : "";
-      })
-      .join(" ");
-    if (normalizeText(text)) return normalizeText(text);
-  }
-  const ariaLabel = el.getAttribute("aria-label");
-  if (ariaLabel && normalizeText(ariaLabel)) return normalizeText(ariaLabel);
+  const aria = ariaName(el);
+  if (aria) return aria;
   const tag = el.tagName.toLowerCase();
   if (el.matches(LABELABLE)) {
     const type = (el.getAttribute("type") ?? "").toLowerCase();
@@ -311,7 +353,7 @@ export function accessibleName(el: Element): string {
   }
   const role = roleOf(el);
   if (role && NAME_FROM_CONTENT.has(role)) {
-    const content = normalizeText(el.textContent ?? "");
+    const content = normalizeText(nameText(el, null));
     if (content) return content;
   }
   const title = el.getAttribute("title");
