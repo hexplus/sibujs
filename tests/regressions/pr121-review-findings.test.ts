@@ -25,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signal } from "../../src/core/signals/signal";
 import { infiniteQuery } from "../../src/data/infiniteQuery";
 import { __resetQueryCache, clearQueryCache, getQueryData, query } from "../../src/data/query";
+import { resource } from "../../src/data/resource";
 import { findByRole, queryAllByRole, queryByRole, render, unmountAll } from "../../src/testing";
 import { accessibleName } from "../../src/testing/roles";
 
@@ -768,5 +769,180 @@ describe("second review: a control named by several labels", () => {
   it("a control without an id is still named by its wrapping label", () => {
     const c = mount("<label>Country <select></select></label>");
     expect(accessibleName(c.querySelector("select") as Element)).toBe("Country");
+  });
+});
+
+// ─── Third review: listeners on the caller's signal ─────────────────────────
+//
+// The listener a request puts on the caller's long-lived `signal` used to go
+// only when the request's promise settled. A fetcher that never settles kept
+// it there after `dispose()`, `abort()` or a replacement request, one more per
+// request. It now goes as soon as the request is cancelled.
+
+/** Counts the "abort" listeners currently attached to `signal`. */
+function abortListeners(signal: AbortSignal): () => number {
+  const live = new Set<unknown>();
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  vi.spyOn(signal, "addEventListener").mockImplementation((type, listener, options) => {
+    if (type === "abort") live.add(listener);
+    add(type, listener, options);
+  });
+  vi.spyOn(signal, "removeEventListener").mockImplementation((type, listener, options) => {
+    if (type === "abort") live.delete(listener);
+    remove(type, listener, options);
+  });
+  return () => live.size;
+}
+
+const never = () => new Promise<string>(() => {});
+
+describe("third review: no listener is left on the caller's signal", () => {
+  it("resource(): dispose() removes it, though the fetcher never settles", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const r = resource(never, { signal: extra.signal });
+    await flush();
+    expect(count()).toBe(1);
+    r.dispose();
+    await flush();
+    expect(count()).toBe(0);
+  });
+
+  it("resource(): abort() removes it, and refetch() settles", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const r = resource(never, { signal: extra.signal, immediate: false });
+    const pending = r.refetch();
+    await flush();
+    expect(count()).toBe(1);
+    r.abort();
+    await flush();
+    expect(count()).toBe(0);
+    await expect(pending).resolves.toBeUndefined();
+    r.dispose();
+  });
+
+  it("resource(): replacement requests do not pile listeners up", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const r = resource(never, { signal: extra.signal });
+    for (let i = 0; i < 10; i++) {
+      r.refetch();
+      await flush();
+      expect(count()).toBe(1);
+    }
+    r.dispose();
+    await flush();
+    expect(count()).toBe(0);
+  });
+
+  it("resource(): a source change replaces the request and its listener", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const [id, setId] = signal(1);
+    const r = resource(id, () => never(), { signal: extra.signal });
+    for (let i = 2; i < 8; i++) {
+      setId(i);
+      await flush();
+      expect(count()).toBe(1);
+    }
+    r.dispose();
+    await flush();
+    expect(count()).toBe(0);
+  });
+
+  it("resource(): the caller's signal still cancels, and a cooperative fetcher is unchanged", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const { calls, fetcher } = cooperative<string>();
+    const onError = vi.fn();
+    const r = resource(fetcher, { signal: extra.signal, onError });
+    extra.abort();
+    await flush();
+    expect(calls[0].signal.aborted).toBe(true);
+    expect(r.loading()).toBe(false);
+    expect(r.error()).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+    expect(count()).toBe(0);
+    r.dispose();
+  });
+
+  it("resource(): a result that arrives normally is still committed", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const r = resource(() => Promise.resolve("ok"), { signal: extra.signal });
+    await flush();
+    expect(r.data()).toBe("ok");
+    expect(count()).toBe(0);
+    r.dispose();
+  });
+
+  it("query(): the last observer's dispose removes it, though the fetcher never settles", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const q = query("t-query", never, { signal: extra.signal });
+    expect(count()).toBe(1);
+    q.dispose();
+    await flush();
+    expect(count()).toBe(0);
+  });
+
+  it("infiniteQuery(): dispose() and a replacing refetch() remove it, though the fetcher never settles", async () => {
+    const extra = new AbortController();
+    const count = abortListeners(extra.signal);
+    const q = infiniteQuery("t-infinite", () => new Promise<number[]>(() => {}), {
+      getNextPageParam: () => undefined,
+      signal: extra.signal,
+    });
+    await flush();
+    for (let i = 0; i < 5; i++) {
+      q.refetch();
+      await flush();
+      expect(count()).toBe(1);
+    }
+    q.dispose();
+    await flush();
+    expect(count()).toBe(0);
+  });
+});
+
+// ─── Third review: a detached <label> as the root ───────────────────────────
+
+describe("third review: controls inside a detached <label>", () => {
+  const detachedLabel = (html: string): HTMLLabelElement => {
+    const label = document.createElement("label");
+    label.innerHTML = html;
+    return label;
+  };
+
+  it("names a control with an id by the label that is its root", () => {
+    const label = detachedLabel('\n  Country\n  <select id="country"><option>Chile</option></select>\n');
+    const select = label.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Country");
+    expect(queryByRole(label, "combobox", { name: "Country" })).toBe(select);
+  });
+
+  it("names a control without an id the same way (unchanged)", () => {
+    const label = detachedLabel("Country <select><option>Chile</option></select>");
+    expect(queryByRole(label, "combobox", { name: "Country" })).toBe(label.querySelector("select"));
+  });
+
+  it("a detached root label whose `for` names another element does not name the control", () => {
+    const label = detachedLabel('Billing <select id="mine"></select>');
+    label.setAttribute("for", "other");
+    expect(accessibleName(label.querySelector("select") as Element)).toBe("");
+  });
+
+  it("a detached fragment keeps joining its labels in document order", () => {
+    const root = document.createElement("div");
+    root.innerHTML = '<label>Shipping <select id="c"></select></label><label for="c">country</label>';
+    expect(accessibleName(root.querySelector("select") as Element)).toBe("Shipping country");
+  });
+
+  it("a detached root label is read once even when it also points at the control", () => {
+    const label = detachedLabel('Country <select id="once"></select>');
+    label.setAttribute("for", "once");
+    expect(accessibleName(label.querySelector("select") as Element)).toBe("Country");
   });
 });

@@ -229,10 +229,19 @@ function labels(label: Element, el: Element, id: string | null): boolean {
 function labelText(el: Element): string {
   const parts: string[] = [];
   const id = el.getAttribute("id") || null;
-  // Without an id only a wrapping label can label it.
-  const candidates = id
-    ? Array.from((el.getRootNode() as ParentNode).querySelectorAll?.("label") ?? [])
-    : [el.closest("label")];
+  let candidates: Array<Element | null>;
+  if (id) {
+    const root = el.getRootNode() as ParentNode;
+    candidates = Array.from(root.querySelectorAll?.("label") ?? []);
+    // A detached <label> is its own root, and `querySelectorAll` does not
+    // return the element it is called on: it is the first label in order.
+    if ((root as Node).nodeType === 1 && (root as Element).localName === "label") {
+      candidates.unshift(root as Element);
+    }
+  } else {
+    // Without an id only a wrapping label can label it.
+    candidates = [el.closest("label")];
+  }
   for (const label of candidates) {
     if (label && labels(label, el, id)) parts.push(textAround(label, el));
   }

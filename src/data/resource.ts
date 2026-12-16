@@ -4,7 +4,7 @@ import { isSSR, requestSlot, trackPending } from "../core/ssr-context";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
 import { registerTransferCollector, takeTransferred } from "../utils/transfer";
-import { isAbortError, linkSignal } from "./abort";
+import { isAbortError, linkSignal, untilAborted } from "./abort";
 import { runCallback, runSelect } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -276,7 +276,11 @@ export function resource<T, S = void>(
         request.catch(() => {});
         return disposed ? undefined : (replacement ?? undefined);
       }
-      const result = await request;
+      // With the caller's signal linked, the request ends when it is cancelled
+      // (`dispose()`, `abort()`, a newer fetch), whatever the fetcher does: the
+      // `finally` below then removes the listener from that long-lived signal
+      // at once, rather than when (or if) the fetcher settles.
+      const result = await (options.signal ? untilAborted(request, signal) : request);
 
       // Guard against stale responses
       if (version !== fetchVersion || disposed) return;

@@ -39,7 +39,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   extra `AbortSignal` that cancels the request in flight when it aborts, as an
   `AbortError` from the fetcher would (`resource()`: as `abort()` does). The
   fetcher's own `signal` aborts too, so no `AbortSignal.any()` is needed, and
-  the listener is removed when each request ends. A `resource()` whose signal
+  the listener is removed when each request ends or is cancelled (also when
+  its fetcher never settles). A `resource()` whose signal
   has already aborted starts no request. The request ends at the abort even
   when the fetcher ignores its `signal`: what it resolves with later is
   dropped (no data, no `onSuccess`, no page appended), and a newer request
@@ -92,8 +93,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   text, so a wrapped `<select>` was named by the label and all its options,
   and a `<textarea>` by its content. The control is left out. A control with
   several labels (one wrapping it, others pointing at it with `for`) is named
-  by all of them in document order; a wrapping label whose `for` names another
-  element, or that holds an earlier control, does not name it.
+  by all of them in document order (a detached `<label>` holding it included);
+  a wrapping label whose `for` names another element, or that holds an
+  earlier control, does not name it.
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
   `getByRole("button")` missed a `<button>`. `getByText` matched only an
   element whose single child is a text node, so it missed
