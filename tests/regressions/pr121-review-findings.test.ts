@@ -2460,13 +2460,15 @@ describe("ninth review: aria-labelledby naming the element itself", () => {
   });
 
   it("9.5 circular and mutual references end, following no second aria-labelledby", () => {
+    // Tenth review: a referenced element's own `aria-label` is read (it used to
+    // be skipped here); its own `aria-labelledby` is still not followed.
     const c = mount(
       '<button id="x" aria-label="Save" aria-labelledby="x y">S</button>' +
-        '<span id="y" aria-label="ignored" aria-labelledby="x">draft</span>' +
-        '<button id="p" aria-labelledby="q">P</button><button id="q" aria-labelledby="p">Q</button>',
+        '<span id="y" aria-label="Draft" aria-labelledby="x">draft text</span>' +
+        '<button id="p" aria-labelledby="q">P</button><button id="q" aria-label="Quit" aria-labelledby="p">Q</button>',
     );
-    expect(accessibleName(c.querySelector("#x") as Element)).toBe("Save draft");
-    expect(accessibleName(c.querySelector("#p") as Element)).toBe("Q");
+    expect(accessibleName(c.querySelector("#x") as Element)).toBe("Save Draft");
+    expect(accessibleName(c.querySelector("#p") as Element)).toBe("Quit");
     expect(accessibleName(c.querySelector("#q") as Element)).toBe("P");
   });
 
@@ -2476,6 +2478,86 @@ describe("ninth review: aria-labelledby naming the element itself", () => {
       '<button id="del" aria-label="Delete" aria-labelledby="del file"></button><span id="file">report.pdf</span>';
     const html = root.innerHTML;
     expect(queryByRole(root, "button", { name: "Delete report.pdf" })).toBe(root.querySelector("button"));
+    expect(root.innerHTML).toBe(html);
+  });
+});
+
+// ─── Tenth review: a referenced element reads its own aria-label ────────────
+//
+// `aria-labelledby` read another element's content only (an image aside): a
+// `<span role="img" aria-label="Delete">` it pointed at gave "". Every element
+// it points at now gives its `aria-label`, else its content, as the element
+// itself did since the ninth review; no `aria-labelledby` is followed twice.
+
+describe("tenth review: elements aria-labelledby points at give their aria-label", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("10.1 the reviewer's case: an empty element named by aria-label", () => {
+    const c = mount(
+      '<button aria-labelledby="action"></button><span id="action" role="img" aria-label="Delete"></span>',
+    );
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe("Delete");
+    expect(queryByRole(c, "button", { name: "Delete" })).toBe(button);
+    expect(queryAllByRole(c, "button", { name: /^Del/ })).toEqual([button]);
+  });
+
+  it("10.2 its aria-label comes before its content; a blank one falls back to the content", () => {
+    const c = mount(
+      '<span id="a" aria-label="Shipping address">Addr</span><button aria-labelledby="a"></button>' +
+        '<span id="b" aria-label="  ">Billing <i aria-hidden="true">*</i></span><button aria-labelledby="b"></button>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("button"));
+    expect(accessibleName(first)).toBe("Shipping address");
+    expect(accessibleName(second)).toBe("Billing");
+  });
+
+  it("10.3 several references keep their order: aria-label, text and image together", () => {
+    const c = mount(
+      '<span id="verb" aria-label="  Download\n "></span><span id="what">the</span><img id="icon" alt="report">' +
+        '<button aria-labelledby=" verb  what icon "></button>',
+    );
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Download the report");
+  });
+
+  it("10.4 an image's aria-label still comes before its alt, and a hidden element still gives its aria-label", () => {
+    const c = mount(
+      '<img id="i" alt="Save" aria-label="Save document"><button id="one" aria-labelledby="i"></button>' +
+        '<span id="h" hidden aria-label="Secret label">x</span><button id="two" aria-labelledby="h"></button>',
+    );
+    expect(accessibleName(c.querySelector("#one") as Element)).toBe("Save document");
+    expect(accessibleName(c.querySelector("#two") as Element)).toBe("Secret label");
+  });
+
+  it("10.5 a referenced wrapper with aria-label gives it; without one, its text without the control (unchanged)", () => {
+    const c = mount(
+      '<div id="w1" aria-label="Destination">Origin <select aria-labelledby="w1"><option>Peru</option></select></div>' +
+        '<div id="w2">Origin <select aria-labelledby="w2"><option>Peru</option></select></div>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("select"));
+    expect(accessibleName(first)).toBe("Destination");
+    expect(accessibleName(second)).toBe("Origin");
+  });
+
+  it("10.6 a form named through a referenced aria-label is a form landmark", () => {
+    const c = mount(
+      '<span id="t" aria-label="Checkout"></span><form aria-labelledby="t"></form><form aria-labelledby="none"></form>',
+    );
+    expect(queryAllByRole(c, "form")).toEqual([c.querySelector("form")]);
+    expect(queryByRole(c, "form", { name: "Checkout" })).toBe(c.querySelector("form"));
+  });
+
+  it("10.7 detached, and the DOM is not changed", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<button aria-labelledby="action"></button><span id="action" role="img" aria-label="Delete"></span>';
+    const html = root.innerHTML;
+    expect(queryByRole(root, "button", { name: "Delete" })).toBe(root.querySelector("button"));
     expect(root.innerHTML).toBe(html);
   });
 });

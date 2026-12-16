@@ -123,9 +123,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   hidden as a whole is read whole when it names another. An `<img>` in that
   text, or pointed at by `aria-labelledby`, gives its `aria-label` or `alt`
   (an icon-only button or link is named by it; `alt=""` gives nothing, and
-  neither does a missing `alt`). An element `aria-labelledby` names itself
-  with gives its `aria-label`, else its content: `aria-label="Delete"
-  aria-labelledby="del file"` reads "Delete report.pdf". `getByText` matched only an
+  neither does a missing `alt`). Each element `aria-labelledby` points at,
+  the named element itself included, gives its `aria-label`, else its
+  content: `aria-label="Delete" aria-labelledby="del file"` reads "Delete
+  report.pdf", and a `<span role="img" aria-label="Delete">` it points at
+  gives "Delete". `getByText` matched only an
   element whose single child is a text node, so it missed
   `p(["Count: ", () => n()])` and a button with an icon.
 - `RouterLink` rendered its active classes in the browser only, so the server
