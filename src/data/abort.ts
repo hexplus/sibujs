@@ -45,6 +45,39 @@ export function createAbortError(message = "Aborted"): Error {
 }
 
 /**
+ * `request`, ended early with an AbortError when `signal` aborts first.
+ *
+ * A fetcher that ignores its signal keeps running after a cancellation, and
+ * `withRetry` would hand back what it resolves with: the caller would commit a
+ * cancelled request's value, and hold its request slot until the fetcher got
+ * round to settling. Awaiting this instead ends the request at the abort,
+ * through the same path as a fetcher that rejects with an AbortError, and
+ * leaves the late value with nobody to read it. `request` is always handled,
+ * so its late rejection is not reported as unhandled; the listener goes when
+ * either side settles.
+ */
+export function untilAborted<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    request.catch(() => {});
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    signal.addEventListener("abort", onAbort, { once: true });
+    request.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+/**
  * Run `onAbort` once when `signal` aborts, until the returned function removes
  * the listener; at once (and nothing to remove) when it already has. Links a
  * caller's extra signal to one request without `AbortSignal.any()`, and

@@ -40,7 +40,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   `AbortError` from the fetcher would (`resource()`: as `abort()` does). The
   fetcher's own `signal` aborts too, so no `AbortSignal.any()` is needed, and
   the listener is removed when each request ends. A `resource()` whose signal
-  has already aborted starts no request.
+  has already aborted starts no request. The request ends at the abort even
+  when the fetcher ignores its `signal`: what it resolves with later is
+  dropped (no data, no `onSuccess`, no page appended), and a newer request
+  can start at once.
 - `persisted()` takes `persistInitial: false`: nothing is written to storage
   until the first call of the setter, even one that sets the value it already
   has. "Follow the system theme until the user chooses" can tell the two apart.
@@ -78,7 +81,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   `build.sourcemap` only when the project left it unset.
 - `query()`: `dispose()` did not cancel a request in flight; it was aborted
   only when the cache entry was collected, `cacheTime` later. It now is when no
-  other observer of the key needs it (see Upgrade notes).
+  other observer of the key needs it (see Upgrade notes). The entry is still
+  collected `cacheTime` after that.
+- `query()`: `cacheTime: Infinity` removed an unused entry at once (the timer
+  delay overflowed). It now keeps the entry, as a negative `cacheTime` does.
+- `sibujs/testing`: the accessible name of a control inside its `<label>` (or
+  inside an element its `aria-labelledby` names) included the control's own
+  text, so a wrapped `<select>` was named by the label and all its options,
+  and a `<textarea>` by its content. The control is left out.
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
   `getByRole("button")` missed a `<button>`. `getByText` matched only an
   element whose single child is a text node, so it missed

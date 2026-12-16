@@ -1,0 +1,620 @@
+/**
+ * PR #121 review findings.
+ *
+ * 1. A request cancelled through the `signal` option could still commit: the
+ *    extra signal aborts the request's controller, but a fetcher that ignores
+ *    its signal resolves anyway, `withRetry` returns the value, and the
+ *    request still owned its entry (query) or run (infiniteQuery). It also
+ *    kept the request slot until that fetcher settled, so nothing newer could
+ *    start. A cancelled request now ends at once, through the same path as a
+ *    fetcher that rejects with an AbortError, and its late value is dropped.
+ * 2. `query().dispose()` of a key's last observer abandons the request a
+ *    microtask later, and abandoning used to clear the entry's GC timer that
+ *    the same dispose had just armed: the entry stayed in the cache forever.
+ *    Abandoning a request no longer touches the entry's collection.
+ *    `cacheTime: Infinity` (a timer delay that overflows and fires at once)
+ *    now keeps the entry, as a negative value does.
+ * 3. The role queries named a control inside a `<label>` by the label's whole
+ *    text, the control's own included: a wrapped `<select>` was named
+ *    "Country Chile Costa Rica". The control's subtree is now left out.
+ *
+ * Asynchronous work is driven by deferred promises and fake timers; nothing
+ * waits on real time.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { infiniteQuery } from "../../src/data/infiniteQuery";
+import { __resetQueryCache, getQueryData, query } from "../../src/data/query";
+import { findByRole, queryAllByRole, queryByRole, render, unmountAll } from "../../src/testing";
+import { accessibleName } from "../../src/testing/roles";
+
+interface RawEntry {
+  data: unknown;
+  promise: unknown;
+  gcTimer: unknown;
+}
+const CACHE_KEY = Symbol.for("sibujs.query.cache.v1");
+const rawCache = (): Map<string, RawEntry> =>
+  (globalThis as unknown as Record<symbol, Map<string, RawEntry>>)[CACHE_KEY];
+
+/** Lets every queued microtask (and the ones they queue) run. */
+const flush = async () => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+
+/**
+ * A fetcher that IGNORES its signal: each call returns a promise only the test
+ * settles. Records the signal and how often it was called.
+ */
+function ignoring<T>() {
+  const calls: { signal: AbortSignal; resolve: (v: T) => void; reject: (e: unknown) => void }[] = [];
+  const fetcher = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise<T>((resolve, reject) => {
+        calls.push({ signal, resolve, reject });
+      }),
+  );
+  return { calls, fetcher };
+}
+
+/** A fetcher that rejects with an AbortError when its signal aborts, as `fetch()` does. */
+function cooperative<T>() {
+  const calls: { signal: AbortSignal; resolve: (v: T) => void }[] = [];
+  const fetcher = vi.fn(
+    ({ signal }: { signal: AbortSignal }) =>
+      new Promise<T>((resolve, reject) => {
+        calls.push({ signal, resolve });
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }),
+  );
+  return { calls, fetcher };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  __resetQueryCache();
+  unmountAll();
+  document.body.replaceChildren();
+  vi.restoreAllMocks();
+});
+
+// ─── Finding 1: a cancelled request cannot commit ───────────────────────────
+
+describe("Finding 1: query() cancelled through `signal` with a fetcher that ignores it", () => {
+  it("1.1 does not commit the late value or call onSuccess, and ends the request at once", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    const onSettled = vi.fn();
+    const q = query("f1-1", fetcher, { signal: extra.signal, onSuccess, onError, onSettled });
+    expect(q.fetching()).toBe(true);
+
+    extra.abort();
+    await flush();
+    // Ended now, not when the fetcher gets round to settling.
+    expect(calls[0].signal.aborted).toBe(true);
+    expect(q.fetching()).toBe(false);
+    expect(rawCache().get("f1-1")?.promise).toBeNull();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+
+    calls[0].resolve("late");
+    await flush();
+    expect(q.data()).toBeUndefined();
+    expect(getQueryData("f1-1")).toBeUndefined();
+    expect(q.dataUpdatedAt()).toBe(0);
+    expect(q.error()).toBeUndefined();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSettled).toHaveBeenCalledTimes(1);
+    q.dispose();
+  });
+
+  it("1.2 a cancelled background refetch keeps the cached data and its timestamp", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("f1-2", fetcher, { signal: extra.signal });
+    calls[0].resolve("v1");
+    await flush();
+    expect(q.data()).toBe("v1");
+    const writtenAt = q.dataUpdatedAt();
+    expect(writtenAt).toBeGreaterThan(0);
+
+    q.refetch();
+    expect(q.fetching()).toBe(true);
+    extra.abort();
+    await flush();
+    calls[1].resolve("v2");
+    await flush();
+
+    expect(q.data()).toBe("v1");
+    expect(getQueryData("f1-2")).toBe("v1");
+    expect(q.dataUpdatedAt()).toBe(writtenAt);
+    expect(q.fetching()).toBe(false);
+    q.dispose();
+  });
+
+  it("1.4 a cancelled request that resolves after a newer one cannot overwrite it", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const onSuccessA = vi.fn();
+    const onSuccessB = vi.fn();
+    const first = query("f1-4", a.fetcher, { signal: extra.signal, onSuccess: onSuccessA });
+    const second = query("f1-4", b.fetcher, { onSuccess: onSuccessB });
+    // The second observer joined request A.
+    expect(a.calls).toHaveLength(1);
+    expect(b.calls).toHaveLength(0);
+
+    extra.abort();
+    await flush();
+    // A no longer holds the key: a refetch starts request B.
+    second.refetch();
+    expect(b.calls).toHaveLength(1);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(second.data()).toBe("B");
+    expect(first.data()).toBe("B");
+
+    a.calls[0].resolve("A");
+    await flush();
+    expect(second.data()).toBe("B");
+    expect(first.data()).toBe("B");
+    expect(getQueryData("f1-4")).toBe("B");
+    expect(second.fetching()).toBe(false);
+    expect(onSuccessA).not.toHaveBeenCalledWith("A");
+    expect(onSuccessB).toHaveBeenCalledTimes(1);
+    expect(onSuccessB).toHaveBeenCalledWith("B");
+    first.dispose();
+    second.dispose();
+  });
+
+  it("1.5 an already-aborted signal calls no fetcher and commits nothing", async () => {
+    const { fetcher } = ignoring<string>();
+    const onSuccess = vi.fn();
+    const q = query("f1-5", fetcher, { signal: AbortSignal.abort(), onSuccess });
+    await flush();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(q.data()).toBeUndefined();
+    expect(q.fetching()).toBe(false);
+    expect(onSuccess).not.toHaveBeenCalled();
+    q.dispose();
+  });
+
+  it("1.6 cancelling during the retry delay makes no further attempt", async () => {
+    vi.useFakeTimers();
+    const extra = new AbortController();
+    const fetcher = vi.fn(() => Promise.reject(new Error("down")));
+    const onError = vi.fn();
+    const q = query("f1-6", fetcher, {
+      signal: extra.signal,
+      onError,
+      retry: { maxRetries: 3, baseDelay: 1000, jitter: 0 },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    extra.abort();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    expect(q.error()).toBeUndefined();
+    expect(q.fetching()).toBe(false);
+    q.dispose();
+  });
+
+  it("1.6 cancelling while a retry attempt runs commits nothing and stops retrying", async () => {
+    vi.useFakeTimers();
+    const extra = new AbortController();
+    let attempt = 0;
+    let resolveSecond!: (v: string) => void;
+    const fetcher = vi.fn(() => {
+      attempt++;
+      if (attempt === 1) return Promise.reject(new Error("down"));
+      return new Promise<string>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const onSuccess = vi.fn();
+    const q = query("f1-6b", fetcher, {
+      signal: extra.signal,
+      onSuccess,
+      retry: { maxRetries: 3, baseDelay: 1000, jitter: 0 },
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    extra.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.fetching()).toBe(false);
+    resolveSecond("late");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(q.data()).toBeUndefined();
+    expect(onSuccess).not.toHaveBeenCalled();
+    q.dispose();
+  });
+
+  it("1.7 a cooperative fetcher behaves as before, and as one that ignores the signal", async () => {
+    const run = async (kind: "cooperative" | "ignoring") => {
+      const extra = new AbortController();
+      const { calls, fetcher } = kind === "cooperative" ? cooperative<string>() : ignoring<string>();
+      const onSuccess = vi.fn();
+      const onError = vi.fn();
+      const onSettled = vi.fn();
+      const q = query(`f1-7-${kind}`, fetcher, { signal: extra.signal, onSuccess, onError, onSettled });
+      extra.abort();
+      await flush();
+      calls[0].resolve("late");
+      await flush();
+      const seen = {
+        data: q.data(),
+        fetching: q.fetching(),
+        error: q.error(),
+        success: onSuccess.mock.calls.length,
+        error_: onError.mock.calls.length,
+        settled: onSettled.mock.calls.length,
+      };
+      q.dispose();
+      return seen;
+    };
+    const coop = await run("cooperative");
+    expect(coop).toEqual({ data: undefined, fetching: false, error: undefined, success: 0, error_: 0, settled: 1 });
+    expect(await run("ignoring")).toEqual(coop);
+  });
+
+  it("removes its listener on the extra signal when the cancelled request ends", async () => {
+    const extra = new AbortController();
+    const remove = vi.spyOn(extra.signal, "removeEventListener");
+    const { fetcher } = ignoring<string>();
+    const q = query("f1-unlink", fetcher, { signal: extra.signal });
+    extra.abort();
+    await flush();
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    q.dispose();
+  });
+});
+
+describe("Finding 1: infiniteQuery() cancelled through `signal` with a fetcher that ignores it", () => {
+  it("1.3 appends no page, keeps the params, brings the flags down, and calls no onSuccess", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<number[]>();
+    const onSuccess = vi.fn();
+    const q = infiniteQuery("i1-3", fetcher, {
+      getNextPageParam: (last: number[]) => last[0] + 1,
+      signal: extra.signal,
+      onSuccess,
+    });
+    calls[0].resolve([1]);
+    await flush();
+    expect(q.pages()).toEqual([[1]]);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+
+    const next = q.fetchNextPage();
+    expect(q.fetchingNextPage()).toBe(true);
+    extra.abort();
+    await flush();
+    expect(q.fetchingNextPage()).toBe(false);
+    expect(q.fetching()).toBe(false);
+    // The fetch promise settles too: nothing is left waiting on the fetcher.
+    await expect(next).resolves.toBeUndefined();
+
+    calls[1].resolve([2]);
+    await flush();
+    expect(q.pages()).toEqual([[1]]);
+    expect(q.hasNextPage()).toBe(true);
+    expect(q.error()).toBeUndefined();
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    q.dispose();
+  });
+
+  it("1.4 a request replaced by refetch() cannot overwrite the newer pages when it resolves late", async () => {
+    const { calls, fetcher } = ignoring<number[]>();
+    const q = infiniteQuery("i1-4", fetcher, { getNextPageParam: () => undefined });
+    q.refetch();
+    expect(calls).toHaveLength(2);
+    calls[1].resolve([2]);
+    await flush();
+    calls[0].resolve([1]);
+    await flush();
+    expect(q.pages()).toEqual([[2]]);
+    expect(q.fetching()).toBe(false);
+    q.dispose();
+  });
+
+  it("1.5 an already-aborted signal calls no fetcher", async () => {
+    const { fetcher } = ignoring<number[]>();
+    const q = infiniteQuery("i1-5", fetcher, { getNextPageParam: () => undefined, signal: AbortSignal.abort() });
+    await flush();
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(q.pages()).toEqual([]);
+    expect(q.fetching()).toBe(false);
+    q.dispose();
+  });
+
+  it("1.7 a cooperative fetcher still cancels without an error", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = cooperative<number[]>();
+    const onError = vi.fn();
+    const q = infiniteQuery("i1-7", fetcher, { getNextPageParam: () => undefined, signal: extra.signal, onError });
+    extra.abort();
+    await flush();
+    expect(calls[0].signal.aborted).toBe(true);
+    expect(q.fetching()).toBe(false);
+    expect(q.error()).toBeUndefined();
+    expect(onError).not.toHaveBeenCalled();
+    q.dispose();
+  });
+});
+
+// ─── Finding 2: abandoning a request keeps the entry collectable ────────────
+
+describe("Finding 2: an entry abandoned with a request in flight is still collected", () => {
+  beforeEach(() => vi.useFakeTimers());
+
+  it("2.1 is removed after cacheTime", async () => {
+    const { fetcher } = ignoring<string>();
+    const q = query("g2-1", fetcher, { cacheTime: 1000 });
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rawCache().has("g2-1")).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rawCache().has("g2-1")).toBe(false);
+  });
+
+  it("2.2 keeps its data until cacheTime, then is removed", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("g2-2", fetcher, { cacheTime: 1000 });
+    calls[0].resolve("v1");
+    await vi.advanceTimersByTimeAsync(0);
+    q.refetch();
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(calls[1].signal.aborted).toBe(true);
+    expect(getQueryData("g2-2")).toBe("v1");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(rawCache().has("g2-2")).toBe(false);
+  });
+
+  it("2.3 a new observer before cacheTime keeps the entry past the old deadline", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("g2-3", fetcher, { cacheTime: 1000 });
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(500);
+    const again = query("g2-3", fetcher, { cacheTime: 1000 });
+    expect(calls).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(rawCache().has("g2-3")).toBe(true);
+    calls[1].resolve("v");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.data()).toBe("v");
+    again.dispose();
+  });
+
+  it("2.4 an observer created before the abandonment microtask joins the request, which stays", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("g2-4", fetcher, { cacheTime: 1000 });
+    q.dispose();
+    const again = query("g2-4", fetcher, { cacheTime: 1000 });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].signal.aborted).toBe(false);
+    expect(rawCache().has("g2-4")).toBe(true);
+    calls[0].resolve("v");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(again.data()).toBe("v");
+    expect(again.fetching()).toBe(false);
+    again.dispose();
+  });
+
+  it("2.5 cacheTime 0 removes it as soon as the timers run", async () => {
+    const { fetcher } = ignoring<string>();
+    const q = query("g2-5", fetcher, { cacheTime: 0 });
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rawCache().has("g2-5")).toBe(false);
+  });
+
+  it("2.6 cacheTime Infinity keeps it, with no timer armed", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("g2-6", fetcher, { cacheTime: Number.POSITIVE_INFINITY });
+    calls[0].resolve("kept");
+    await vi.advanceTimersByTimeAsync(0);
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(getQueryData("g2-6")).toBe("kept");
+    expect(rawCache().get("g2-6")?.gcTimer).toBeNull();
+  });
+
+  it("2.7 several abandoned keys are all removed, and no timer is left", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const keys = ["g2-7a", "g2-7b", "g2-7c", "g2-7d"];
+    const observers = keys.map((k) => query(k, fetcher, { cacheTime: 1000 }));
+    expect(calls).toHaveLength(keys.length);
+    for (const q of observers) q.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.every((c) => c.signal.aborted)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    for (const k of keys) expect(rawCache().has(k)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("2.8 a late result after the entry was collected does not recreate it", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const q = query("g2-8", fetcher, { cacheTime: 1000 });
+    q.dispose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rawCache().has("g2-8")).toBe(false);
+    calls[0].resolve("late");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(rawCache().has("g2-8")).toBe(false);
+    expect(getQueryData("g2-8")).toBeUndefined();
+  });
+
+  it("2.9 with two observers, the request and the entry stay until the last one leaves", async () => {
+    const { calls, fetcher } = ignoring<string>();
+    const a = query("g2-9", fetcher, { cacheTime: 1000 });
+    const b = query("g2-9", fetcher, { cacheTime: 1000 });
+    a.dispose();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(calls[0].signal.aborted).toBe(false);
+    expect(rawCache().get("g2-9")?.gcTimer).toBeNull();
+    expect(b.fetching()).toBe(true);
+    b.dispose();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls[0].signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rawCache().has("g2-9")).toBe(false);
+  });
+
+  it("combined: cancel, late result, dispose, collection and a fresh observer", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const onSuccess = vi.fn();
+    const q = query("g2-all", fetcher, { cacheTime: 1000, signal: extra.signal, onSuccess });
+    extra.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(q.fetching()).toBe(false);
+    q.dispose();
+    calls[0].resolve("cancelled");
+    await vi.advanceTimersByTimeAsync(999);
+    expect(getQueryData("g2-all")).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rawCache().has("g2-all")).toBe(false);
+
+    const fresh = query("g2-all", fetcher, { cacheTime: 1000 });
+    expect(calls).toHaveLength(2);
+    calls[1].resolve("fresh");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fresh.data()).toBe("fresh");
+    expect(onSuccess).not.toHaveBeenCalled();
+    fresh.dispose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(rawCache().has("g2-all")).toBe(false);
+  });
+});
+
+// ─── Finding 3: a control inside its label is not part of its name ──────────
+
+describe("Finding 3: accessible name of a control wrapped in its <label>", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("3.1 a wrapped select is named by the label text, without its options", () => {
+    const c = mount(
+      "<label>\n  Country\n  <select>\n    <option>Chile</option>\n    <option>Costa Rica</option>\n  </select>\n</label>",
+    );
+    const select = c.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Country");
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(select);
+    expect(accessibleName(select)).not.toMatch(/Chile|Costa Rica/);
+  });
+
+  it("3.2 an explicitly associated label is unchanged", () => {
+    const c = mount('<label for="country">Country</label><select id="country"><option>Chile</option></select>');
+    const select = c.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Country");
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(select);
+  });
+
+  it("3.2 a label with `for` that also wraps its control leaves the control out", () => {
+    const c = mount('<label for="c2">Country <select id="c2"><option>Chile</option></select></label>');
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Country");
+  });
+
+  it("3.3 nested label markup is kept and normalized", () => {
+    const c = mount(
+      "<label>\n  <span>Shipping</span>\n  <strong>Country</strong>\n  <select><option>Chile</option></select>\n</label>",
+    );
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Shipping Country");
+    expect(queryByRole(c, "combobox", { name: "Shipping Country" })).not.toBeNull();
+  });
+
+  it("3.4 text before and after the control are both kept", () => {
+    const c = mount("<label>\n  Country\n  <select><option>Chile</option></select>\n  of residence\n</label>");
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Country of residence");
+  });
+
+  it("3.4 the words either side stay separate when no whitespace surrounds the control", () => {
+    const c = mount("<label>Country<select><option>Chile</option></select>of residence</label>");
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Country of residence");
+  });
+
+  it("3.5 a wrapped textarea is not named by its own content", () => {
+    const c = mount("<label>\n  Description\n  <textarea>Existing content</textarea>\n</label>");
+    const textarea = c.querySelector("textarea") as HTMLTextAreaElement;
+    expect(accessibleName(textarea)).toBe("Description");
+    expect(queryByRole(c, "textbox", { name: "Description" })).toBe(textarea);
+  });
+
+  it("3.5 a deeply nested control inside its label is left out too", () => {
+    const c = mount("<label><span>Size <em><select><option>XL</option></select></em> (EU)</span></label>");
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Size (EU)");
+  });
+
+  it("3.6 aria-label still wins over the wrapping label", () => {
+    const c = mount('<label>Country <select aria-label="Destination"><option>Chile</option></select></label>');
+    const select = c.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Destination");
+    expect(queryByRole(c, "combobox", { name: "Destination" })).toBe(select);
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBeNull();
+  });
+
+  it("3.6 aria-labelledby still wins, and a referenced element wrapping the control leaves it out", () => {
+    const c = mount(
+      '<span id="dest">Destination</span><label>Country <select aria-labelledby="dest"><option>Chile</option></select></label>' +
+        '<div id="wrap">Origin <select aria-labelledby="wrap"><option>Peru</option></select></div>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("select"));
+    expect(accessibleName(first)).toBe("Destination");
+    expect(accessibleName(second)).toBe("Origin");
+  });
+
+  it("3.6 aria-labelledby referencing the element itself still reads its own content", () => {
+    const c = mount('<span id="file">report.pdf</span><button id="del" aria-labelledby="del file">Delete</button>');
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Delete report.pdf");
+  });
+
+  it("3.7 naming leaves the DOM, the references and the form values as they were", () => {
+    const c = mount(
+      "<label>Country <select><option>Chile</option><option>Costa Rica</option></select> of residence</label>" +
+        "<label>Description <textarea>Existing content</textarea></label>",
+    );
+    const select = c.querySelector("select") as HTMLSelectElement;
+    const textarea = c.querySelector("textarea") as HTMLTextAreaElement;
+    select.selectedIndex = 1;
+    textarea.value = "Edited";
+    const before = c.innerHTML;
+    const options = Array.from(select.options);
+    for (let i = 0; i < 3; i++) {
+      accessibleName(select);
+      accessibleName(textarea);
+      queryAllByRole(c, "combobox", { name: /Country/ });
+    }
+    expect(c.innerHTML).toBe(before);
+    expect(c.querySelector("select")).toBe(select);
+    expect(Array.from(select.options)).toEqual(options);
+    expect(select.selectedIndex).toBe(1);
+    expect(select.value).toBe("Costa Rica");
+    expect(textarea.value).toBe("Edited");
+  });
+
+  it("3.8 every role query variant finds the wrapped control by its name", async () => {
+    const c = mount("<label>Country <select><option>Chile</option></select></label>");
+    const select = c.querySelector("select") as HTMLSelectElement;
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(select);
+    expect(queryByRole(c, "combobox", { name: "  Country " })).toBe(select);
+    expect(queryByRole(c, "combobox", { name: /^count/i })).toBe(select);
+    expect(queryByRole(c, "combobox", { name: /Chile/ })).toBeNull();
+    const rendered = render(() => {
+      const label = document.createElement("label");
+      label.append("Country ", document.createElement("select"));
+      (label.lastChild as HTMLSelectElement).append(new Option("Chile"));
+      return label;
+    });
+    expect(rendered.getByRole("combobox", { name: "Country" })).toBe(rendered.element.querySelector("select"));
+    expect(queryAllByRole(c, "combobox", { name: "Country" })).toEqual([select]);
+    await expect(findByRole(c, "combobox", { name: "Country" })).resolves.toBe(select);
+  });
+});

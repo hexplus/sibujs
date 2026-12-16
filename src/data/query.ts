@@ -6,7 +6,7 @@ import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
 import { globalSingleton } from "../utils/globalSingleton";
 import { registerTransferCollector, takeTransferredSection } from "../utils/transfer";
-import { isAbortError, linkSignal } from "./abort";
+import { createAbortError, isAbortError, linkSignal, untilAborted } from "./abort";
 import { notifyListeners, runCallback, runSelect } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -396,21 +396,29 @@ registerTransferCollector("q", () => {
 });
 
 /**
- * Abandon an entry's in-flight work — the entry is being discarded.
+ * Abandon an entry's in-flight request: cancel it, and advance the generation.
  *
  * Advancing the generation is what makes abandonment stick: a request already
  * in flight captured the old generation, so every ownership check downstream
  * (cache commit, local commit, onSettled) now sees it as superseded. Without
  * this, a request whose entry was cleared still looked like the owner, because
  * it holds a reference to the discarded entry object itself.
+ *
+ * The entry itself is left as it is, its GC timer included: the last
+ * observer's dispose abandons the request but keeps the entry for `cacheTime`.
  */
-function abandonEntry(entry: CacheEntry): void {
-  if (entry.gcTimer) clearTimeout(entry.gcTimer);
-  entry.gcTimer = null;
+function abandonRequest(entry: CacheEntry): void {
   entry.controller?.abort();
   entry.controller = null;
   entry.promise = null;
   entry.generation++;
+}
+
+/** Abandon an entry's in-flight work: the entry is being discarded. */
+function abandonEntry(entry: CacheEntry): void {
+  if (entry.gcTimer) clearTimeout(entry.gcTimer);
+  entry.gcTimer = null;
+  abandonRequest(entry);
 }
 
 function getOrCreateEntry(cache: Map<string, CacheEntry>, key: string, initialData?: unknown): CacheEntry {
@@ -689,19 +697,24 @@ export function query<T>(
     // make the entry look abandoned while observers remain.
     entry.subscribers = Math.max(0, entry.subscribers - 1);
 
-    if (entry.subscribers > 0 || cacheTime < 0 || key === null) return;
+    // A negative or infinite `cacheTime` keeps the entry. Infinity used to reach
+    // setTimeout, whose delay overflows and fires at once: the entry went first.
+    if (entry.subscribers > 0 || cacheTime < 0 || !Number.isFinite(cacheTime) || key === null) return;
     if (cache.get(key) !== entry) return; // already replaced; nothing to collect
 
     if (entry.gcTimer !== null) clearTimeout(entry.gcTimer);
-    entry.gcTimer = setTimeout(() => {
-      const current = cache.get(key);
-      // Re-check identity: a replacement entry must never be collected by a
-      // timer scheduled for its predecessor.
-      if (current === entry && current.subscribers <= 0) {
-        abandonEntry(current);
-        cache.delete(key);
-      }
-    }, cacheTime);
+    entry.gcTimer = setTimeout(
+      () => {
+        const current = cache.get(key);
+        // Re-check identity: a replacement entry must never be collected by a
+        // timer scheduled for its predecessor.
+        if (current === entry && current.subscribers <= 0) {
+          abandonEntry(current);
+          cache.delete(key);
+        }
+      },
+      Math.min(cacheTime, MAX_TIMER_DELAY),
+    );
     // This timer is pure cleanup bookkeeping — nothing is waiting on it. Under
     // Node a ref'd handle would hold the event loop open for the whole
     // retention window (300 s by default), so an SSG build, a CLI, or a
@@ -809,10 +822,14 @@ export function query<T>(
       if (extraSignal && entry.generation === generation) {
         unlink = linkSignal(extraSignal, () => controller.abort(extraSignal.reason));
       }
-      const request =
+      const retried =
         entry.generation === generation
           ? withRetry(() => fetcher({ signal, key }), retryOptions, undefined, signal)
           : null;
+      // Cancelled by the extra signal, the request ends at the abort, whatever
+      // the fetcher does with its signal (see `untilAborted`). Every other
+      // cancellation advances the generation, which the checks below catch.
+      const request = retried !== null && extraSignal ? untilAborted(retried, signal) : retried;
       // The reader, or the fetcher, may also have cleared the cache: the key's
       // request is now another one, so wait for that one instead.
       if (entry.generation !== generation || request === null) {
@@ -825,6 +842,8 @@ export function query<T>(
       notifyListeners(entry.listeners, "query cache listener");
 
       const result = await request;
+      // Aborted after the value arrived but before this resumed: still cancelled.
+      if (signal.aborted) throw createAbortError();
 
       // Only the owning generation may clear the entry's in-flight state —
       // clearing first would let a stale settle wipe a newer request's promise
@@ -1075,14 +1094,16 @@ export function query<T>(
     // way a cleared entry is: aborted, and its generation advanced, so a
     // fetcher that ignores the signal cannot commit, and a later observer
     // starts a request of its own. The entry stays, and is collected after
-    // `cacheTime` as before.
+    // `cacheTime` as before: only the request is abandoned, so the GC timer
+    // `detachFromEntry()` arms below is kept (clearing it left the entry in the
+    // cache for good).
     const entry = attachedEntry;
     const entryKey = attachedKey;
     if (entry !== null && entryKey !== null && entry.subscribers === 1 && entry.promise !== null) {
       const request = entry.promise;
       queueMicrotask(() => {
         if (entry.subscribers === 0 && entry.promise === request && cache.get(entryKey) === entry) {
-          abandonEntry(entry);
+          abandonRequest(entry);
         }
       });
     }

@@ -3,7 +3,7 @@ import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
-import { isAbortError, linkSignal } from "./abort";
+import { createAbortError, isAbortError, linkSignal, untilAborted } from "./abort";
 import { runCallback } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -174,17 +174,22 @@ export function infiniteQuery<TData, TPageParam = number>(
         // fetcher. Untracked: a signal the fetcher reads before its first `await`
         // is not part of the key. Tracked, its change dropped every page and
         // started over.
-        const request = stale()
+        const retried = stale()
           ? null
           : untracked(() => withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal));
-        if (stale() || request === null) {
-          request?.catch(() => {});
+        if (stale() || retried === null) {
+          retried?.catch(() => {});
           next = running();
           return;
         }
-        const page = await request;
+        // Cancelled by the extra signal, the request ends at the abort, whatever
+        // the fetcher does with its signal (see `untilAborted`). Every other
+        // cancellation makes the run stale, which the check below catches.
+        const page = await (extraSignal ? untilAborted(retried, signal) : retried);
 
         if (stale()) return;
+        // Aborted after the page arrived but before this resumed: still cancelled.
+        if (signal.aborted) throw createAbortError();
 
         const currentPages = pages();
         let newPages: TData[] = direction === "prev" ? [page, ...currentPages] : [...currentPages, page];

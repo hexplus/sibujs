@@ -193,6 +193,24 @@ function byId(el: Element, id: string): Element | null {
   return null;
 }
 
+/**
+ * `node`'s text content without the subtree of `self`, the element being
+ * named, when it sits inside: a `<select>` in its own `<label>` is named by the
+ * label's words, not by its options (nor a `<textarea>` by what it holds). A
+ * space stands where `self` was, so the words either side stay apart. Reads
+ * only, and walks just the branch that holds `self`.
+ */
+function textAround(node: Node, self: Element): string {
+  if (node === self) return " ";
+  if (!node.contains(self)) return node.textContent ?? "";
+  let text = "";
+  for (let child = node.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === 1) text += textAround(child, self);
+    else if (child.nodeType === 3 || child.nodeType === 4) text += (child as CharacterData).data;
+  }
+  return text;
+}
+
 /** The text of `<label>`s pointing at `el` (by `for`) or wrapping it. */
 function labelText(el: Element): string {
   const parts: string[] = [];
@@ -200,11 +218,11 @@ function labelText(el: Element): string {
   if (id) {
     const root = el.getRootNode() as ParentNode;
     for (const label of Array.from(root.querySelectorAll?.("label") ?? [])) {
-      if (label.getAttribute("for") === id) parts.push(label.textContent ?? "");
+      if (label.getAttribute("for") === id) parts.push(textAround(label, el));
     }
   }
   const wrapping = el.closest("label");
-  if (wrapping && !parts.length) parts.push(wrapping.textContent ?? "");
+  if (wrapping && !parts.length) parts.push(textAround(wrapping, el));
   return parts.join(" ");
 }
 
@@ -221,7 +239,12 @@ export function accessibleName(el: Element): string {
   if (labelledBy) {
     const text = labelledBy
       .split(/\s+/)
-      .map((id) => byId(el, id)?.textContent ?? "")
+      .map((id) => {
+        const referenced = byId(el, id);
+        // A reference to itself reads its own content, as before.
+        if (referenced === el) return el.textContent ?? "";
+        return referenced ? textAround(referenced, el) : "";
+      })
       .join(" ");
     if (normalizeText(text)) return normalizeText(text);
   }
