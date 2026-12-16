@@ -406,15 +406,25 @@ registerTransferCollector("q", () => {
  *
  * The entry itself is left as it is, its GC timer included: the last
  * observer's dispose abandons the request but keeps the entry for `cacheTime`.
+ *
+ * The slot is released BEFORE `abort()`: abort listeners run synchronously
+ * inside it, and one that mounts an observer of the key must find no request
+ * to join (it starts its own), not the one being cancelled, which would then
+ * be cleared under it and leave that observer waiting with nothing to fetch.
  */
 function abandonRequest(entry: CacheEntry): void {
-  entry.controller?.abort();
+  const controller = entry.controller;
   entry.controller = null;
   entry.promise = null;
   entry.generation++;
+  controller?.abort();
 }
 
-/** Abandon an entry's in-flight work: the entry is being discarded. */
+/**
+ * Abandon an entry's in-flight work: the entry is being discarded. Callers
+ * take it out of the cache first, so an abort listener that mounts an observer
+ * of the key gets a live entry rather than this one.
+ */
 function abandonEntry(entry: CacheEntry): void {
   if (entry.gcTimer) clearTimeout(entry.gcTimer);
   entry.gcTimer = null;
@@ -709,8 +719,8 @@ export function query<T>(
         // Re-check identity: a replacement entry must never be collected by a
         // timer scheduled for its predecessor.
         if (current === entry && current.subscribers <= 0) {
-          abandonEntry(current);
           cache.delete(key);
+          abandonEntry(current);
         }
       },
       Math.min(cacheTime, MAX_TIMER_DELAY),
@@ -1196,7 +1206,11 @@ export function clearQueryCache(): void {
   const activeListeners: Array<() => void> = [];
   const activeRefetchers: Array<() => Promise<void>> = [];
   const activeCache = getActiveQueryCache();
-  for (const entry of activeCache.values()) {
+  // Emptied first: an abort listener below that mounts an observer must create
+  // a live entry, not attach to one about to be dropped.
+  const discarded = Array.from(activeCache.values());
+  activeCache.clear();
+  for (const entry of discarded) {
     if (entry.subscribers > 0) {
       for (const listener of entry.listeners) activeListeners.push(listener);
       for (const refetcher of entry.refetchers) activeRefetchers.push(refetcher);
@@ -1206,7 +1220,6 @@ export function clearQueryCache(): void {
     // report settlement, or clobber the refetch started below.
     abandonEntry(entry);
   }
-  activeCache.clear();
   notifyListeners(activeListeners, "query cache listener");
   for (const refetcher of activeRefetchers) {
     refetcher().catch((err) => {
@@ -1226,10 +1239,11 @@ export function clearQueryCache(): void {
  */
 export function __resetQueryCache(): void {
   const activeCache = getActiveQueryCache();
-  for (const entry of activeCache.values()) {
+  const discarded = Array.from(activeCache.values());
+  activeCache.clear();
+  for (const entry of discarded) {
     // Clearing discards every entry, so every request it owns is abandoned.
     // Cancel them rather than letting a stale result race the cleared cache.
     abandonEntry(entry);
   }
-  activeCache.clear();
 }

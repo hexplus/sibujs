@@ -211,18 +211,31 @@ function textAround(node: Node, self: Element): string {
   return text;
 }
 
-/** The text of `<label>`s pointing at `el` (by `for`) or wrapping it. */
+/** The elements a `<label>` can label (HTML's "labelable elements"). */
+const LABELABLE = "button, input:not([type=hidden]), meter, output, progress, select, textarea";
+
+/** Whether `label` labels `el`: by `for`, else as its first labelable descendant. */
+function labels(label: Element, el: Element, id: string | null): boolean {
+  if (label.hasAttribute("for")) return id !== null && label.getAttribute("for") === id;
+  return label.querySelector(LABELABLE) === el;
+}
+
+/**
+ * The text of every `<label>` of `el`, in document order: those pointing at it
+ * with `for`, and the one wrapping it (unless that one's `for` names another
+ * element). Each label is read once, so one that both wraps the control and
+ * points at it is not counted twice.
+ */
 function labelText(el: Element): string {
   const parts: string[] = [];
-  const id = el.getAttribute("id");
-  if (id) {
-    const root = el.getRootNode() as ParentNode;
-    for (const label of Array.from(root.querySelectorAll?.("label") ?? [])) {
-      if (label.getAttribute("for") === id) parts.push(textAround(label, el));
-    }
+  const id = el.getAttribute("id") || null;
+  // Without an id only a wrapping label can label it.
+  const candidates = id
+    ? Array.from((el.getRootNode() as ParentNode).querySelectorAll?.("label") ?? [])
+    : [el.closest("label")];
+  for (const label of candidates) {
+    if (label && labels(label, el, id)) parts.push(textAround(label, el));
   }
-  const wrapping = el.closest("label");
-  if (wrapping && !parts.length) parts.push(textAround(wrapping, el));
   return parts.join(" ");
 }
 

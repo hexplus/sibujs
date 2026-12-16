@@ -82,13 +82,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `query()`: `dispose()` did not cancel a request in flight; it was aborted
   only when the cache entry was collected, `cacheTime` later. It now is when no
   other observer of the key needs it (see Upgrade notes). The entry is still
-  collected `cacheTime` after that.
+  collected `cacheTime` after that. An observer of the key mounted from an
+  abort listener starts a request of its own (also when `clearQueryCache()`
+  or collection cancels the request) instead of joining the cancelled one.
 - `query()`: `cacheTime: Infinity` removed an unused entry at once (the timer
   delay overflowed). It now keeps the entry, as a negative `cacheTime` does.
 - `sibujs/testing`: the accessible name of a control inside its `<label>` (or
   inside an element its `aria-labelledby` names) included the control's own
   text, so a wrapped `<select>` was named by the label and all its options,
-  and a `<textarea>` by its content. The control is left out.
+  and a `<textarea>` by its content. The control is left out. A control with
+  several labels (one wrapping it, others pointing at it with `for`) is named
+  by all of them in document order; a wrapping label whose `for` names another
+  element, or that holds an earlier control, does not name it.
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
   `getByRole("button")` missed a `<button>`. `getByText` matched only an
   element whose single child is a text node, so it missed

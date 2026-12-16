@@ -22,8 +22,9 @@
  * waits on real time.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signal } from "../../src/core/signals/signal";
 import { infiniteQuery } from "../../src/data/infiniteQuery";
-import { __resetQueryCache, getQueryData, query } from "../../src/data/query";
+import { __resetQueryCache, clearQueryCache, getQueryData, query } from "../../src/data/query";
 import { findByRole, queryAllByRole, queryByRole, render, unmountAll } from "../../src/testing";
 import { accessibleName } from "../../src/testing/roles";
 
@@ -616,5 +617,156 @@ describe("Finding 3: accessible name of a control wrapped in its <label>", () =>
     expect(rendered.getByRole("combobox", { name: "Country" })).toBe(rendered.element.querySelector("select"));
     expect(queryAllByRole(c, "combobox", { name: "Country" })).toEqual([select]);
     await expect(findByRole(c, "combobox", { name: "Country" })).resolves.toBe(select);
+  });
+});
+
+// ─── Second review: reentrant abort listeners ───────────────────────────────
+//
+// An abort listener runs synchronously inside `abort()`. One that mounts an
+// observer of the same key used to find the cancelled request still holding
+// the entry (and join it, never starting its own), or the entry about to be
+// dropped from the cache (and attach to an orphan). The slot is now released,
+// and a discarded entry removed, before `abort()` runs.
+
+describe("second review: an observer mounted from an abort listener", () => {
+  it("after the last observer's dispose, starts a request of its own and gets its data", async () => {
+    const first = ignoring<string>();
+    const second = ignoring<string>();
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    const q = query("r-dispose", first.fetcher);
+    first.calls[0].signal.addEventListener("abort", () => {
+      replacement = query("r-dispose", second.fetcher);
+    });
+    q.dispose();
+    await flush();
+    expect(first.calls[0].signal.aborted).toBe(true);
+    expect(second.calls).toHaveLength(1);
+    expect(replacement?.fetching()).toBe(true);
+    second.calls[0].resolve("own");
+    await flush();
+    expect(replacement?.data()).toBe("own");
+    expect(replacement?.fetching()).toBe(false);
+    // The cancelled request settling late changes nothing.
+    first.calls[0].resolve("old");
+    await flush();
+    expect(replacement?.data()).toBe("own");
+    replacement?.dispose();
+  });
+
+  it("with a cooperative fetcher, still gets a request and data of its own", async () => {
+    const first = cooperative<string>();
+    const second = cooperative<string>();
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    const q = query("r-coop", first.fetcher);
+    first.calls[0].signal.addEventListener("abort", () => {
+      replacement = query("r-coop", second.fetcher);
+    });
+    q.dispose();
+    await flush();
+    expect(second.calls).toHaveLength(1);
+    second.calls[0].resolve("own");
+    await flush();
+    expect(replacement?.data()).toBe("own");
+    expect(replacement?.fetching()).toBe(false);
+    replacement?.dispose();
+  });
+
+  it("when the GC timer discards the entry, uses a live entry in the cache", async () => {
+    vi.useFakeTimers();
+    const first = ignoring<string>();
+    const second = ignoring<string>();
+    const [key, setKey] = signal("r-gc");
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    // A key change leaves the previous key's request running (cache warm-up):
+    // the GC timer is what abandons it.
+    const q = query(() => key(), first.fetcher, { cacheTime: 1000 });
+    first.calls[0].signal.addEventListener("abort", () => {
+      replacement = query("r-gc", second.fetcher, { cacheTime: 1000 });
+    });
+    setKey("r-gc-other");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(first.calls[0].signal.aborted).toBe(true);
+    expect(second.calls).toHaveLength(1);
+    second.calls[0].resolve("own");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(replacement?.data()).toBe("own");
+    expect(rawCache().has("r-gc")).toBe(true);
+    expect(getQueryData("r-gc")).toBe("own");
+    q.dispose();
+    replacement?.dispose();
+  });
+
+  it("during clearQueryCache(), uses a live entry in the cache", async () => {
+    const first = ignoring<string>();
+    const second = ignoring<string>();
+    let replacement: ReturnType<typeof query<string>> | undefined;
+    query("r-clear-other", () => new Promise<string>(() => {}));
+    const warm = query("r-clear", first.fetcher);
+    warm.dispose();
+    // Before the dispose microtask runs: the request is still the entry's.
+    first.calls[0].signal.addEventListener("abort", () => {
+      replacement = query("r-clear", second.fetcher);
+    });
+    clearQueryCache();
+    await flush();
+    expect(first.calls[0].signal.aborted).toBe(true);
+    expect(second.calls).toHaveLength(1);
+    second.calls[0].resolve("own");
+    await flush();
+    expect(replacement?.data()).toBe("own");
+    expect(rawCache().has("r-clear")).toBe(true);
+    expect(getQueryData("r-clear")).toBe("own");
+    replacement?.dispose();
+  });
+});
+
+// ─── Second review: every label of a control ────────────────────────────────
+
+describe("second review: a control named by several labels", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("joins a wrapping label and a `for` label, in document order", () => {
+    const c = mount('<label>Shipping <select id="country"></select></label><label for="country">country</label>');
+    const select = c.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Shipping country");
+    expect(queryByRole(c, "combobox", { name: "Shipping country" })).toBe(select);
+  });
+
+  it("follows document order when the `for` label comes first", () => {
+    const c = mount('<label for="dest">Destination</label><label>Shipping <select id="dest"></select></label>');
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Destination Shipping");
+  });
+
+  it("joins several `for` labels", () => {
+    const c = mount('<label for="q">Quantity</label><input id="q"><label for="q">(units)</label>');
+    expect(accessibleName(c.querySelector("input") as Element)).toBe("Quantity (units)");
+  });
+
+  it("reads a wrapping label that also points at the control once", () => {
+    const c = mount('<label for="once">Country <select id="once"><option>Chile</option></select></label>');
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Country");
+  });
+
+  it("a wrapping label whose `for` names another control does not label this one", () => {
+    const c = mount('<label for="other">Billing <select id="mine"></select></label><input id="other">');
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("");
+    expect(accessibleName(c.querySelector("input") as Element)).toBe("Billing");
+  });
+
+  it("a wrapping label labels only its first control", () => {
+    const c = mount('<label>Name <input id="first"> <input id="second"></label>');
+    const [first, second] = Array.from(c.querySelectorAll("input"));
+    expect(accessibleName(first)).toBe("Name");
+    expect(accessibleName(second)).toBe("");
+  });
+
+  it("a control without an id is still named by its wrapping label", () => {
+    const c = mount("<label>Country <select></select></label>");
+    expect(accessibleName(c.querySelector("select") as Element)).toBe("Country");
   });
 });
