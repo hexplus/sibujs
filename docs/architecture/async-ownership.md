@@ -36,6 +36,16 @@ Enforced in `query()`: the **cache entry** owns the in-flight promise *and* its
 `AbortController`. Query instances are observers. Disposing one, or changing its
 key, never aborts work another still needs.
 
+The final observer is the other half of the rule. When the observer being
+disposed is the entry's last one, nobody is left to need the request, so it is
+abandoned the way a cleared entry is: aborted, and its generation advanced, so
+a fetcher that ignores the signal cannot commit. The check runs a microtask
+after the dispose: an observer of the key created in the same task (a remount,
+a branch toggled back) joins the request instead of cancelling it and starting
+a duplicate. An observer that comes later starts a request of its own. A key change does not do this: the previous key's request runs
+on and warms the cache, which is collected after `cacheTime` if nobody comes
+back.
+
 ### Generation invariant
 
 > Same key, URL, or value does not imply same async generation.

@@ -6,9 +6,66 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [5.1.0] - 2026-12-16
+
+### Upgrade notes
+
+- No API removals. Some fixes change observable behavior:
+  - `query().dispose()` cancels the request in flight when the query is the
+    last observer of its key (a microtask later, so an observer of the key
+    created right after joins the request instead): the fetcher's signal
+    aborts and a late result is discarded. A query created and disposed at
+    once to warm the cache no longer does: keep it alive until `fetching()` is
+    `false`. While other observers of
+    the key remain, nothing changes.
+  - `RouterLink` renders its active classes and `aria-current` in a server
+    render too (they appeared only once the browser took over), and an
+    adopting hydration takes over the server's `<a>` instead of replacing it.
+  - `sibujs/testing`: `getByRole` / `queryByRole` / `findByRole` also match
+    native elements by their implicit role, and `getByText` / `queryByText` /
+    `findByText` also match an element's own text when it is split over
+    several text nodes or sits next to child elements. A query that found
+    something before finds the same element; one that returned `null` may now
+    find one.
 
 ### Added
+
+- `query()` returns `dataUpdatedAt()`: a reactive getter for when the data it
+  holds was written (`Date.now()` time), by a fetch, `setQueryData()` or
+  `initialData`; `0` before there is any. A failed fetch and
+  `invalidateQueries()` leave it unchanged. For data a server render
+  transferred, it is the time the server fetched or wrote it, also for an
+  entry invalidated there (the transfer carries that time when it differs
+  from the staleness time; a payload without it hydrates as before).
+- `query()`, `infiniteQuery()` and `resource()` take a `signal` option: an
+  extra `AbortSignal` that cancels the request in flight when it aborts, as an
+  `AbortError` from the fetcher would (`resource()`: as `abort()` does). The
+  fetcher's own `signal` aborts too, so no `AbortSignal.any()` is needed, and
+  the listener is removed when each request ends or is cancelled (also when
+  its fetcher never settles). A `resource()` whose signal
+  has already aborted starts no request. The request ends at the abort even
+  when the fetcher ignores its `signal`: what it resolves with later is
+  dropped (no data, no `onSuccess`, no page appended), and a newer request
+  can start at once: a `query()` of the key created as the request is
+  cancelled (right after, or from an abort listener) runs its own fetcher
+  instead of joining the cancelled request, whichever listener on the signal
+  runs first. A request cancelled after its fetcher failed, but before it
+  handled the failure, publishes no error and calls no `onError`.
+- `persisted()` takes `persistInitial: false`: nothing is written to storage
+  until the first call of the setter, even one that sets the value it already
+  has. "Follow the system theme until the user chooses" can tell the two apart.
+  A stored value that cannot be read or fails `validate` counts as nothing
+  stored. The default still writes the initial value at once.
+- `RouterLink` sets `aria-current="page"` while it is exact-active and removes
+  it otherwise. An `aria-current` prop replaces this.
+- `RouterLink` binds a getter attribute reactively (`title`, `data-*`,
+  `aria-*`), as a tag factory does. Only static values were written before;
+  a getter was dropped without a word. `href` and `on*` stay refused.
+- `sibujs/testing`: the role queries take `{ name, level }`: the accessible
+  name (a string compared after whitespace normalization, or a RegExp) and a
+  heading level. `queryAllByRole()` returns every match. The text queries take
+  `{ exact: true }` to match the whole normalized own text, as Testing Library
+  does by default.
 
 - `Suspense` takes its content as the second argument:
   `Suspense({ fallback }, () => content)`. This works for both the core
@@ -25,6 +82,61 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `sibuVitePlugin()` overwrote the `build.sourcemap` a project set (in its
+  Vite config, or with `vite build --sourcemap`) with its own default: Vite
+  merges a plugin's `config` result over the user's. It now sets
+  `build.sourcemap` only when the project left it unset.
+- `query()`: `dispose()` did not cancel a request in flight; it was aborted
+  only when the cache entry was collected, `cacheTime` later. It now is when no
+  other observer of the key needs it (see Upgrade notes). The entry is still
+  collected `cacheTime` after that. An observer of the key mounted from an
+  abort listener starts a request of its own (also when `clearQueryCache()`
+  or collection cancels the request) instead of joining the cancelled one.
+- `infiniteQuery()` and `resource()`: a request cancelled by application code
+  that runs just before its result is committed (`getNextPageParam` /
+  `getPreviousPageParam`, a custom `structuralSharing`), through `dispose()`,
+  `abort()`, `refetch()` or the `signal` option, still committed its page or
+  data and called `onSuccess`. It now commits nothing.
+- `query()`: `cacheTime: Infinity` removed an unused entry at once (the timer
+  delay overflowed). It now keeps the entry, as a negative `cacheTime` does.
+- `sibujs/testing`: the accessible name of a control inside its `<label>` (or
+  inside an element its `aria-labelledby` names) included the control's own
+  text, so a wrapped `<select>` was named by the label and all its options,
+  and a `<textarea>` by its content. The control is left out. A control with
+  several labels (one wrapping it, others pointing at it with `for`) is named
+  by all of them in document order (a detached `<label>` holding it included);
+  a wrapping label whose `for` names another element, or that holds an
+  earlier control, does not name it. Every element a `<label>` can label is
+  named by it, `<output>` and `<button>` included (a button's label comes
+  before its content), and a hidden `<input>` is not. `aria-labelledby` finds
+  the element at the top of a detached tree too.
+- `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
+  `getByRole("button")` missed a `<button>`. A `<th>` with `scope="row"` or
+  `"rowgroup"` is a `rowheader`, any other `<th>` a `columnheader`, and a row
+  header is named by its content. A `<form>` is a `form` only when it is
+  named (`aria-label`, `aria-labelledby`, `title`); an unnamed one has no
+  role. A name read from text (content, a label, an element `aria-labelledby`
+  points at) leaves out hidden descendants (`aria-hidden="true"`, `hidden`,
+  an inline `display: none` / `visibility: hidden`) and `<script>` /
+  `<style>`, so `<button><span aria-hidden="true">×</span> Close</button>` is
+  named "Close". A hidden element is still found, and an element that is
+  hidden as a whole is read whole when it names another. An `<img>` in that
+  text, or pointed at by `aria-labelledby`, gives its `aria-label` or `alt`
+  (an icon-only button or link is named by it; `alt=""` gives nothing, and
+  neither does a missing `alt`), and a `role="img"` icon in it gives its
+  name. An icon of either kind gives what its `aria-labelledby` points at,
+  then its `aria-label`, then (an `<img>`) its `alt`, then its `title`; an
+  `<img alt="">` stays decorative, `title` included. Inside an
+  `aria-labelledby` traversal no second one is followed, so references never
+  loop. Each element `aria-labelledby` points at,
+  the named element itself included, gives its `aria-label`, else its
+  content: `aria-label="Delete" aria-labelledby="del file"` reads "Delete
+  report.pdf", and a `<span role="img" aria-label="Delete">` it points at
+  gives "Delete". `getByText` matched only an
+  element whose single child is a text node, so it missed
+  `p(["Count: ", () => n()])` and a button with an icon.
+- `RouterLink` rendered its active classes in the browser only, so the server
+  markup and the page after takeover differed.
 - `routerPlugin()`: `onError` is called when a navigation fails with an
   unexpected error (failure reason `"error"`). It was declared but never
   called. A guard's refusal, a superseded navigation and a duplicate do not
@@ -37,14 +149,16 @@ This project follows [Semantic Versioning](https://semver.org/).
   own initial navigation starts, that navigation is the initial one. When the
   initial navigation is superseded, including by a navigation a guard starts,
   the one that superseded it is followed until it commits or fails. `onReady`
-  waits for that outcome, as do `routerReady()` and the pre-renderer.
+  waits for that outcome, as do `routerReady()` and the pre-renderer. It is not
+  called for a router destroyed or replaced before its initial navigation
+  settled. A plugin registered before any router exists gets a development
+  warning.
 - `renderRoute()` answers with the navigation that finished the router's start.
   When a guard started another navigation during it, the response was a 500
   with `failure: "superseded"`; it now carries that navigation's route, its
   refusal status, its redirect (`Location`, status and `redirectBy` of its
-  first hop) or its error. It is not called for a router
-  destroyed or replaced before its initial navigation settled. A plugin registered before
-  any router exists gets a development warning.
+  first hop, with the router `base`) or its error. After several supersessions
+  it is the last one's.
 - `routerPlugin()`: `onReady`, `onError` and `onNavigate` are all called on the
   plugin object, so a method can read `this`.
 - `mutation()` no longer creates two deriveds that nothing disposes, so it no
@@ -62,6 +176,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   which is what `hydrate()` passes.
 - `SSGOptions.outDir` is marked deprecated: `generateStaticSite()` never writes
   files and ignores it.
+- `QueryOptions.retry` (and `retry` of `resource()` and `infiniteQuery()`)
+  documents the default: 3 retries with exponential backoff (1 s, 2 s, 4 s), so
+  an error shows about 7 s after the first failure. `{ maxRetries: 0 }` reports
+  it at once. The default is unchanged.
 
 ## [5.0.3] - 2026-12-04
 
@@ -527,7 +645,7 @@ A `derived()` stays subscribed to its sources until `dispose()` is called, and
 nothing disposes one implicitly: not the component that created it, not its row
 or branch, not removing or disposing its nodes. The `derived()` reference, the
 reactivity architecture notes and the best-practices guide now state this as the
-contract, with `onCleanup(d.dispose, node)` and `lifecycleScope().register()` as
+contract, with `onCleanup(d.dispose, node)` and `lifecycleScope().own()` as
 the ways to tie a short-lived derived to its owner. New tests pin it for keyed
 row removal, nested scopes and `when()` branches, double disposal, and
 long-lived deriveds.

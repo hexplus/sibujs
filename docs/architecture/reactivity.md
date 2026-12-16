@@ -57,7 +57,7 @@ lives exactly as long as its owner says:
 
 - **Short-lived** (a row, a branch, a component instance): tie it to that
   lifetime when you create it, with `onCleanup(d.dispose, node)`, or create it
-  through `lifecycleScope().register(() => { const d = derived(…); return
+  through `lifecycleScope().own(() => { const d = derived(…); return
   d.dispose; })`.
 - **Long-lived** (app-wide state): create it once, outside any component, and
   never dispose it, or dispose it when the feature it serves shuts down.

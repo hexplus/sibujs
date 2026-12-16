@@ -8,25 +8,26 @@
 // getter satisfies a predicate.
 
 import { effect } from "../core/signals/effect";
+import { type ByRoleOptions, type ByTextOptions, findAllByRoleMatch, findByTextMatch } from "./roles";
+
+export type { ByRoleOptions, ByTextOptions } from "./roles";
+export { accessibleName, implicitRole, normalizeText, roleOf } from "./roles";
 
 // ─── non-throwing queries ────────────────────────────────────────────────
 
 /**
- * Find an element by its exact or substring text content. Returns
- * `null` if no match is found — unlike `getByText`, does not throw.
+ * The first element (`container` itself, then its descendants in document
+ * order) whose text matches `text`, or `null`.
+ *
+ * By default the text is a substring: first of an element whose only child is
+ * a text node, then (if none) of an element's own text, its direct text nodes
+ * joined with whitespace normalized, so `p(["Count: ", () => n()])` and
+ * `button([icon, "Save"])` are found. `{ exact: true }` matches the whole
+ * normalized own text instead, as Testing Library does by default. Text split
+ * across child elements (`p(["a ", b("c")])`) is not joined.
  */
-export function queryByText(container: HTMLElement, text: string): HTMLElement | null {
-  const walk = (node: HTMLElement): HTMLElement | null => {
-    if (node.childNodes.length === 1 && node.childNodes[0].nodeType === 3) {
-      if (node.textContent?.includes(text)) return node;
-    }
-    for (const child of Array.from(node.children)) {
-      const found = walk(child as HTMLElement);
-      if (found) return found;
-    }
-    return null;
-  };
-  return walk(container);
+export function queryByText(container: HTMLElement, text: string, options?: ByTextOptions): HTMLElement | null {
+  return findByTextMatch(container, text, options);
 }
 
 /**
@@ -55,8 +56,32 @@ export function queryByTestId(container: HTMLElement, testId: string): HTMLEleme
   return queryByAttribute(container, "data-testid", testId);
 }
 
-export function queryByRole(container: HTMLElement, role: string): HTMLElement | null {
-  return queryByAttribute(container, "role", role);
+/**
+ * The first descendant of `container` with `role`, or `null`.
+ *
+ * The role is the explicit `role` attribute or, without one, the element's
+ * implicit role: `button` (`<button>`, input buttons), `link` (`a[href]`),
+ * `heading` (`h1`–`h6`), `textbox`, `searchbox`, `checkbox`, `radio`,
+ * `combobox` (`<select>`, an input with `list`), `listbox`, `option`, `list`,
+ * `listitem`, `navigation`, `main`, `complementary`, `dialog`, `status`
+ * (`<output>`), `img` (not `alt=""`), `progressbar`, `slider`, `spinbutton`,
+ * `separator`, `group`, `article`, `form` (a named `<form>`), `table`,
+ * `row`, `cell`, `columnheader` and `rowheader` (`<th>`, by its `scope`).
+ * `alert` and the other roles with no native element match the attribute
+ * only.
+ *
+ * `{ name }` filters by accessible name (a string compared after whitespace
+ * normalization, or a RegExp); `{ level }` by heading level. An element whose
+ * `role` attribute is exactly `role` is preferred over an implicit match, so
+ * earlier results stay the same. Hidden elements are not excluded.
+ */
+export function queryByRole(container: HTMLElement, role: string, options?: ByRoleOptions): HTMLElement | null {
+  return findAllByRoleMatch(container, role, options)[0] ?? null;
+}
+
+/** Every descendant of `container` with `role`, in the order {@link queryByRole} prefers. */
+export function queryAllByRole(container: HTMLElement, role: string, options?: ByRoleOptions): HTMLElement[] {
+  return findAllByRoleMatch(container, role, options);
 }
 
 export function queryByLabel(container: HTMLElement, labelText: string): HTMLElement | null {
@@ -119,14 +144,24 @@ export interface FindOptions {
   interval?: number;
 }
 
+/** `findByText` options: the text match and the polling. */
+export interface FindByTextOptions extends FindOptions, ByTextOptions {}
+
+/** `findByRole` options: the role filters and the polling. */
+export interface FindByRoleOptions extends FindOptions, ByRoleOptions {}
+
 /**
  * Resolve with the first element whose text matches, polling until
  * `timeout` ms elapse. Useful for async content (data fetching,
  * transitions, etc.) that appears after the initial render.
  */
-export function findByText(container: HTMLElement, text: string, options: FindOptions = {}): Promise<HTMLElement> {
+export function findByText(
+  container: HTMLElement,
+  text: string,
+  options: FindByTextOptions = {},
+): Promise<HTMLElement> {
   return pollUntil(
-    () => queryByText(container, text),
+    () => queryByText(container, text, options),
     options.timeout ?? 1000,
     options.interval ?? 50,
     `findByText: no element with text "${text}" after ${options.timeout ?? 1000}ms`,
@@ -142,12 +177,16 @@ export function findByTestId(container: HTMLElement, testId: string, options: Fi
   );
 }
 
-export function findByRole(container: HTMLElement, role: string, options: FindOptions = {}): Promise<HTMLElement> {
+export function findByRole(
+  container: HTMLElement,
+  role: string,
+  options: FindByRoleOptions = {},
+): Promise<HTMLElement> {
   return pollUntil(
-    () => queryByRole(container, role),
+    () => queryByRole(container, role, options),
     options.timeout ?? 1000,
     options.interval ?? 50,
-    `findByRole: no element with role="${role}" after ${options.timeout ?? 1000}ms`,
+    `findByRole: no element with role="${role}"${options.name !== undefined ? ` and name ${String(options.name)}` : ""} after ${options.timeout ?? 1000}ms`,
   );
 }
 

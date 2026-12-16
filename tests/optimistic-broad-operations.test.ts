@@ -191,14 +191,17 @@ describe(`optimisticList broad operations over ${N} rows`, () => {
 
     // Best of several runs per size: a single GC pause or scheduler hiccup on a
     // shared CI host inflated one sample past the bound (10.4× on Node 22.3).
-    const best = async (rows: number, samples: number) => {
-      let min = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < samples; i++) min = Math.min(min, await run(rows));
-      return min;
-    };
+    // The two sizes are sampled alternately, not one block after the other: a
+    // busy stretch (the full suite's other workers) that fell on the large
+    // block alone inflated the ratio to 12.8×. Interleaved, both sizes see the
+    // same load.
     const measure = async () => {
-      const small = await best(5_000, 5);
-      const large = await best(20_000, 5);
+      let small = Number.POSITIVE_INFINITY;
+      let large = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < 5; i++) {
+        small = Math.min(small, await run(5_000));
+        large = Math.min(large, await run(20_000));
+      }
       return { small, large, ratio: large / Math.max(small, 0.05) };
     };
 

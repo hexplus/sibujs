@@ -3,7 +3,7 @@ import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
-import { isAbortError } from "./abort";
+import { createAbortError, isAbortError, linkSignal, untilAborted } from "./abort";
 import { runCallback } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -37,8 +37,20 @@ export interface InfiniteQueryOptions<TData, TPageParam = number> {
    * restarts pagination at once; only the fetch waits until it turns `true`.
    */
   enabled?: boolean | (() => boolean);
-  /** Retry options */
+  /**
+   * Retry options. On by default: 3 retries with exponential backoff (1 s,
+   * 2 s, 4 s), as for `query()`; `{ maxRetries: 0 }` reports the first failure
+   * at once.
+   */
   retry?: RetryOptions;
+  /**
+   * An extra cancellation signal for this query's page requests. When it
+   * aborts, the page request in flight is cancelled as an `AbortError` from
+   * the fetcher would cancel it: the fetching flags come down, the pages stay
+   * as they were, and `error()` stays `undefined` (a request clears it when it
+   * starts). A signal already aborted cancels each request as it starts. The listener is removed when each request ends.
+   */
+  signal?: AbortSignal;
   /** Called on successful page fetch */
   onSuccess?: (data: TData[]) => void;
   /** Called on fetch error */
@@ -88,6 +100,7 @@ export function infiniteQuery<TData, TPageParam = number>(
     retry: retryOptions,
     onSuccess,
     onError,
+    signal: extraSignal,
   } = options;
 
   const resolveKey = typeof key === "function" ? key : () => key;
@@ -129,8 +142,9 @@ export function infiniteQuery<TData, TPageParam = number>(
     // Take over first, then abort the previous request: its abort listeners run
     // at once, and may dispose this, join this fetch or start a newer one.
     const previous = abortController;
-    abortController = new AbortController();
-    const signal = abortController.signal;
+    const controller = new AbortController();
+    abortController = controller;
+    const signal = controller.signal;
     const myRun = ++runId;
     const stale = (): boolean => disposed || myRun !== runId;
     let settle!: (next?: Promise<void>) => void;
@@ -141,6 +155,7 @@ export function infiniteQuery<TData, TPageParam = number>(
 
     void (async () => {
       let next: Promise<void> | undefined;
+      let unlink: (() => void) | undefined;
       try {
         // Untracked, as the fetcher is below: a signal an abort listener reads
         // is not part of the key either.
@@ -153,21 +168,28 @@ export function infiniteQuery<TData, TPageParam = number>(
             setError(undefined);
           });
         }
+        // The caller's extra signal, for this request only.
+        if (extraSignal && !stale()) unlink = linkSignal(extraSignal, () => controller.abort(extraSignal.reason));
         // The readers of what was just published may do the same, and so may the
         // fetcher. Untracked: a signal the fetcher reads before its first `await`
         // is not part of the key. Tracked, its change dropped every page and
         // started over.
-        const request = stale()
+        const retried = stale()
           ? null
           : untracked(() => withRetry(() => fetcher({ signal, pageParam }), retryOptions, undefined, signal));
-        if (stale() || request === null) {
-          request?.catch(() => {});
+        if (stale() || retried === null) {
+          retried?.catch(() => {});
           next = running();
           return;
         }
-        const page = await request;
+        // Cancelled by the extra signal, the request ends at the abort, whatever
+        // the fetcher does with its signal (see `untilAborted`). Every other
+        // cancellation makes the run stale, which the check below catches.
+        const page = await (extraSignal ? untilAborted(retried, signal) : retried);
 
         if (stale()) return;
+        // Aborted after the page arrived but before this resumed: still cancelled.
+        if (signal.aborted) throw createAbortError();
 
         const currentPages = pages();
         let newPages: TData[] = direction === "prev" ? [page, ...currentPages] : [...currentPages, page];
@@ -183,6 +205,11 @@ export function infiniteQuery<TData, TPageParam = number>(
         // hasNextPage, and the first page governs hasPreviousPage.
         const nextParam = getNextPageParam(newPages[newPages.length - 1], newPages);
         const prevParam = getPreviousPageParam?.(newPages[0], newPages);
+        // Both are application code, and may have cancelled this request (the
+        // caller's signal, `dispose()`, a `refetch()`): checked again, as
+        // above, right before anything is committed.
+        if (stale()) return;
+        if (signal.aborted) throw createAbortError();
 
         batch(() => {
           setPages(newPages);
@@ -202,7 +229,9 @@ export function infiniteQuery<TData, TPageParam = number>(
         // A stale run owns nothing — a newer run's flags are not its to touch.
         if (stale()) return;
 
-        if (isAbortError(err)) {
+        // Cancelled after the fetcher failed but before this ran: a
+        // cancellation too, as on the success path.
+        if (isAbortError(err) || signal.aborted) {
           // The CURRENT run was aborted. An abort is not an application error,
           // so no error state is set — but the fetching flags this run raised
           // must still come down, or the query reports fetching forever.
@@ -225,6 +254,7 @@ export function infiniteQuery<TData, TPageParam = number>(
         // be an unhandled rejection.
         runCallback("infiniteQuery onError", () => onError?.(errorObj));
       } finally {
+        unlink?.();
         // Only its own slot: a newer fetch may have taken it.
         if (inFlight === operation) inFlight = null;
         settle(next);

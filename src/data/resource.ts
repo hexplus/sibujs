@@ -4,7 +4,7 @@ import { isSSR, requestSlot, trackPending } from "../core/ssr-context";
 import { batch } from "../reactivity/batch";
 import { untracked } from "../reactivity/track";
 import { registerTransferCollector, takeTransferred } from "../utils/transfer";
-import { isAbortError } from "./abort";
+import { isAbortError, linkSignal, untilAborted } from "./abort";
 import { runCallback, runSelect } from "./callbacks";
 import type { RetryOptions } from "./retry";
 import { withRetry } from "./retry";
@@ -54,8 +54,22 @@ export function withholdTransfer(key: string): void {
 export interface ResourceOptions<T> {
   /** Initial data value before first fetch. Default: undefined */
   initialValue?: T;
-  /** Retry options for failed fetches */
+  /**
+   * Retry options for failed fetches. On by default: 3 retries with
+   * exponential backoff (1 s, 2 s, 4 s), as for `query()`; `{ maxRetries: 0 }`
+   * reports the first failure at once.
+   */
   retry?: RetryOptions;
+  /**
+   * An extra cancellation signal for this resource's requests. When it aborts,
+   * the request in flight is cancelled as `abort()` cancels it: the fetcher's
+   * own signal aborts, `loading` clears, `onSettled` runs, and a late result
+   * is discarded; the fetcher's signal carries the same `reason`. A signal
+   * already aborted starts no request: `refetch()` resolves at once and
+   * `loading`, `onStart` and `onSettled` are left alone. The listener is
+   * removed when each request ends.
+   */
+  signal?: AbortSignal;
   /**
    * Whether to fetch immediately on creation. Default: true. With a source,
    * `false` skips only the fetch for the source's first value; each later
@@ -192,16 +206,24 @@ export function resource<T, S = void>(
    * not subscribe it.
    */
   function commitData(next: T, explicit: boolean): T {
+    return writeData(share(next, explicit));
+  }
+
+  /** `next` reconciled with the data held. Runs a custom `structuralSharing`: application code. */
+  function share(next: T, explicit: boolean): T {
     const sharing = options.structuralSharing ?? true;
     const shared = untracked(() =>
       runSelect("resource structuralSharing", () => applyStructuralSharing(sharing, currentData, next, explicit)),
     );
-    currentData = shared.ok ? shared.value : next;
-    const committed = currentData;
+    return shared.ok ? shared.value : next;
+  }
+
+  function writeData(value: T): T {
+    currentData = value;
     // Wrapped: a function value is stored, not run as an updater.
-    setData(() => committed);
-    if (onServer && options.key !== undefined) transferSlot()?.set(options.key, currentData);
-    return committed as T;
+    setData(() => value);
+    if (onServer && options.key !== undefined) transferSlot()?.set(options.key, value);
+    return value;
   }
 
   let abortController: AbortController | null = null;
@@ -212,7 +234,9 @@ export function resource<T, S = void>(
   let replacement: Promise<void> | null = null;
 
   async function doFetch(sourceValue: S): Promise<void> {
-    if (disposed) return;
+    // An extra signal that has already aborted starts nothing: no `loading`,
+    // no `onStart`, no `onSettled` (one that refetches would otherwise loop).
+    if (disposed || options.signal?.aborted) return;
 
     // Take over first, then abort the previous request: its abort listeners run
     // at once, and may dispose this, abort it or start a newer request.
@@ -242,6 +266,17 @@ export function resource<T, S = void>(
     if (disposed) return;
     if (version !== fetchVersion) return replacement ?? undefined;
 
+    // The caller's extra signal, for this request only: it cancels it as
+    // `abort()` does, if it is still the current one.
+    const ownController = abortController;
+    const unlink = options.signal
+      ? linkSignal(options.signal, () => {
+          if (abortController === ownController) abort(options.signal?.reason);
+        })
+      : undefined;
+    if (disposed) return;
+    if (version !== fetchVersion) return replacement ?? undefined;
+
     try {
       const request = withRetry(() => fetcher(sourceValue, { signal, prev }), options.retry, undefined, signal);
       // So may the fetcher, before it returns: then this request is abandoned.
@@ -249,14 +284,23 @@ export function resource<T, S = void>(
         request.catch(() => {});
         return disposed ? undefined : (replacement ?? undefined);
       }
-      const result = await request;
+      // With the caller's signal linked, the request ends when it is cancelled
+      // (`dispose()`, `abort()`, a newer fetch), whatever the fetcher does: the
+      // `finally` below then removes the listener from that long-lived signal
+      // at once, rather than when (or if) the fetcher settles.
+      const result = await (options.signal ? untilAborted(request, signal) : request);
 
       // Guard against stale responses
       if (version !== fetchVersion || disposed) return;
 
-      let committed: T = result;
+      // A custom `structuralSharing` is application code, and may have
+      // cancelled this request (`abort()`, `dispose()`, the caller's signal):
+      // checked again right before anything is written.
+      const shared = share(result, false);
+      if (version !== fetchVersion || disposed) return;
+      let committed: T = shared;
       batch(() => {
-        committed = commitData(result, false);
+        committed = writeData(shared);
         setLoading(false);
       });
       // Isolated: the fetch succeeded and the data is committed. A throwing
@@ -277,6 +321,7 @@ export function resource<T, S = void>(
       });
       runCallback("resource onError", () => options.onError?.(errorObj));
     } finally {
+      unlink?.();
       // `dispose()` aborts but does not bump `fetchVersion`, so the version check
       // alone would still run onSettled when the aborted (or abort-ignoring)
       // request settles — application code against a torn-down owner.
@@ -325,6 +370,23 @@ export function resource<T, S = void>(
     run(undefined as S);
   }
 
+  // A declaration, not a property: `options.signal` may call it while the first
+  // fetch starts, before the returned object exists.
+  function abort(reason?: unknown): void {
+    const controller = abortController;
+    if (disposed || !controller) return;
+    // Invalidate first, so a fetcher that ignores the signal cannot commit
+    // later and a refetch started by an abort listener stays current.
+    abortController = null;
+    replacement = null;
+    fetchVersion++;
+    setLoading(false);
+    // The caller's signal's reason, so the fetcher can tell why.
+    controller.abort(reason);
+    // A loading observer or abort listener may have disposed this resource.
+    if (!disposed) runCallback("resource onSettled", () => options.onSettled?.());
+  }
+
   return {
     data,
     loading,
@@ -338,19 +400,7 @@ export function resource<T, S = void>(
       const newValue = typeof value === "function" ? (value as (prev: T | undefined) => T)(currentData) : value;
       commitData(newValue, true);
     },
-    abort: () => {
-      const controller = abortController;
-      if (disposed || !controller) return;
-      // Invalidate first, so a fetcher that ignores the signal cannot commit
-      // later and a refetch started by an abort listener stays current.
-      abortController = null;
-      replacement = null;
-      fetchVersion++;
-      setLoading(false);
-      controller.abort();
-      // A loading observer or abort listener may have disposed this resource.
-      if (!disposed) runCallback("resource onSettled", () => options.onSettled?.());
-    },
+    abort: () => abort(),
     dispose: () => {
       disposed = true;
       abortController?.abort();
