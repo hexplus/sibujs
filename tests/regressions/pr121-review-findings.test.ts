@@ -27,7 +27,7 @@ import { infiniteQuery } from "../../src/data/infiniteQuery";
 import { __resetQueryCache, clearQueryCache, getQueryData, query } from "../../src/data/query";
 import { resource } from "../../src/data/resource";
 import { findByRole, queryAllByRole, queryByRole, render, unmountAll } from "../../src/testing";
-import { accessibleName } from "../../src/testing/roles";
+import { accessibleName, roleOf } from "../../src/testing/roles";
 
 interface RawEntry {
   data: unknown;
@@ -944,5 +944,522 @@ describe("third review: controls inside a detached <label>", () => {
     const label = detachedLabel('Country <select id="once"></select>');
     label.setAttribute("for", "once");
     expect(accessibleName(label.querySelector("select") as Element)).toBe("Country");
+  });
+});
+
+// ─── Fourth review: a request cancelled through `signal` is not joined ──────
+//
+// The caller's `signal` aborted the request's controller while `entry.promise`
+// still held the cancelled request, until its `catch` ran a few microtasks
+// later. An observer of the key created in between (from an abort listener, or
+// right after `abort()` returned) joined that request instead of starting its
+// own, and was left with no data. The slot is now released before the abort,
+// as the other cancellation paths already did.
+
+describe("fourth review: an observer created as a request is cancelled through `signal`", () => {
+  it("4.1.1 created right after abort(), with no microtask between, runs its own fetcher and gets its data", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const first = query("q4-1", a.fetcher, { signal: extra.signal });
+    extra.abort();
+    const second = query("q4-1", b.fetcher, { signal: new AbortController().signal });
+    expect(b.calls).toHaveLength(1);
+    expect(b.calls[0].signal.aborted).toBe(false);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(second.data()).toBe("B");
+    expect(second.fetching()).toBe(false);
+    expect(second.loading()).toBe(false);
+    expect(getQueryData("q4-1")).toBe("B");
+    first.dispose();
+    second.dispose();
+  });
+
+  it("4.1.2 created inside an abort listener of the cancelled request, starts a request of its own", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    let second: ReturnType<typeof query<string>> | undefined;
+    const first = query("q4-2", a.fetcher, { signal: extra.signal });
+    a.calls[0].signal.addEventListener("abort", () => {
+      second = query("q4-2", b.fetcher, { signal: new AbortController().signal });
+    });
+    extra.abort();
+    expect(a.calls[0].signal.aborted).toBe(true);
+    expect(b.calls).toHaveLength(1);
+    expect(second?.fetching()).toBe(true);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(second?.data()).toBe("B");
+    expect(second?.fetching()).toBe(false);
+    first.dispose();
+    second?.dispose();
+  });
+
+  it("4.1.3 the cancelled request resolving after the replacement commits nothing and calls no callback", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const onSuccessA = vi.fn();
+    const onSuccessB = vi.fn();
+    const onErrorA = vi.fn();
+    const first = query("q4-3", a.fetcher, { signal: extra.signal, onSuccess: onSuccessA, onError: onErrorA });
+    extra.abort();
+    const second = query("q4-3", b.fetcher, { onSuccess: onSuccessB });
+    b.calls[0].resolve("new");
+    await flush();
+    a.calls[0].resolve("old");
+    await flush();
+    expect(second.data()).toBe("new");
+    expect(first.data()).toBe("new");
+    expect(getQueryData("q4-3")).toBe("new");
+    expect(onSuccessB).toHaveBeenCalledTimes(1);
+    expect(onSuccessB).toHaveBeenCalledWith("new");
+    expect(onSuccessA).not.toHaveBeenCalled();
+    expect(onErrorA).not.toHaveBeenCalled();
+    first.dispose();
+    second.dispose();
+  });
+
+  it("4.1.4 the cancelled request's cleanup leaves the replacement's request, controller and fetching state alone", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const first = query("q4-4", a.fetcher, { signal: extra.signal });
+    extra.abort();
+    const second = query("q4-4", b.fetcher);
+    const replacement = rawCache().get("q4-4")?.promise;
+    expect(replacement).not.toBeNull();
+    // The cancelled request's catch and finally run now.
+    await flush();
+    expect(rawCache().get("q4-4")?.promise).toBe(replacement);
+    expect(b.calls[0].signal.aborted).toBe(false);
+    expect(second.fetching()).toBe(true);
+    expect(first.fetching()).toBe(true);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(second.data()).toBe("B");
+    expect(second.fetching()).toBe(false);
+    expect(first.fetching()).toBe(false);
+    expect(rawCache().get("q4-4")?.promise).toBeNull();
+    first.dispose();
+    second.dispose();
+  });
+
+  it("4.1.5 observers whose signals are live still share one request", async () => {
+    const one = new AbortController();
+    const two = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const onSuccess = vi.fn();
+    const first = query("q4-5", fetcher, { signal: one.signal, onSuccess });
+    const second = query("q4-5", fetcher, { signal: two.signal, onSuccess });
+    const third = query("q4-5", fetcher);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    calls[0].resolve("shared");
+    await flush();
+    expect([first.data(), second.data(), third.data()]).toEqual(["shared", "shared", "shared"]);
+    expect([first.fetching(), second.fetching(), third.fetching()]).toEqual([false, false, false]);
+    expect(onSuccess).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    first.dispose();
+    second.dispose();
+    third.dispose();
+  });
+
+  it("4.1.6 after consecutive cancellations only the last request commits, whatever order they resolve in", async () => {
+    const extraA = new AbortController();
+    const extraB = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const c = ignoring<string>();
+    const onSuccess = vi.fn();
+    const qa = query("q4-6", a.fetcher, { signal: extraA.signal, onSuccess });
+    extraA.abort();
+    const qb = query("q4-6", b.fetcher, { signal: extraB.signal, onSuccess });
+    extraB.abort();
+    const qc = query("q4-6", c.fetcher, { onSuccess });
+    expect([a.calls.length, b.calls.length, c.calls.length]).toEqual([1, 1, 1]);
+    b.calls[0].resolve("B");
+    await flush();
+    expect(getQueryData("q4-6")).toBeUndefined();
+    expect(qc.fetching()).toBe(true);
+    c.calls[0].resolve("C");
+    await flush();
+    a.calls[0].resolve("A");
+    await flush();
+    expect(getQueryData("q4-6")).toBe("C");
+    expect([qa.data(), qb.data(), qc.data()]).toEqual(["C", "C", "C"]);
+    expect(onSuccess).toHaveBeenCalledTimes(1);
+    expect(onSuccess).toHaveBeenCalledWith("C");
+    expect(qc.fetching()).toBe(false);
+    qa.dispose();
+    qb.dispose();
+    qc.dispose();
+  });
+
+  it("4.1.7 a cancelled background refetch keeps the cached data while a replacement refetch commits", async () => {
+    const extra = new AbortController();
+    const a = ignoring<string>();
+    const b = ignoring<string>();
+    const first = query("q4-7", a.fetcher, { signal: extra.signal });
+    a.calls[0].resolve("v1");
+    await flush();
+    const writtenAt = first.dataUpdatedAt();
+    first.refetch();
+    expect(a.calls).toHaveLength(2);
+    extra.abort();
+    // Stale data (staleTime 0): a new observer refetches at once.
+    const second = query("q4-7", b.fetcher);
+    expect(b.calls).toHaveLength(1);
+    expect(second.data()).toBe("v1");
+    await flush();
+    expect(getQueryData("q4-7")).toBe("v1");
+    expect(first.dataUpdatedAt()).toBe(writtenAt);
+    expect(second.fetching()).toBe(true);
+    b.calls[0].resolve("v2");
+    a.calls[1].resolve("cancelled");
+    await flush();
+    expect(second.data()).toBe("v2");
+    expect(first.data()).toBe("v2");
+    expect(getQueryData("q4-7")).toBe("v2");
+    first.dispose();
+    second.dispose();
+  });
+
+  it("4.1.8 cancelled during the retry delay, the retry sequence is not joined and is not retried", async () => {
+    vi.useFakeTimers();
+    const extra = new AbortController();
+    const failing = vi.fn(() => Promise.reject(new Error("down")));
+    const replacementFetcher = vi.fn(() => Promise.resolve("fresh"));
+    const onError = vi.fn();
+    const first = query("q4-8", failing, {
+      signal: extra.signal,
+      onError,
+      retry: { maxRetries: 3, baseDelay: 1000, jitter: 0 },
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failing).toHaveBeenCalledTimes(1);
+    extra.abort();
+    const second = query("q4-8", replacementFetcher, { retry: { maxRetries: 3, baseDelay: 1000, jitter: 0 } });
+    expect(replacementFetcher).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(second.data()).toBe("fresh");
+    expect(second.fetching()).toBe(false);
+    expect(second.error()).toBeUndefined();
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(onError).not.toHaveBeenCalled();
+    first.dispose();
+    second.dispose();
+  });
+
+  it("4.1.9 with nothing replacing it, the cancelled request still ends and reports as before", async () => {
+    const extra = new AbortController();
+    const { calls, fetcher } = ignoring<string>();
+    const onSettledOwner = vi.fn();
+    const onSettledJoined = vi.fn();
+    const owner = query("q4-9", fetcher, { signal: extra.signal, onSettled: onSettledOwner });
+    const joined = query("q4-9", fetcher, { onSettled: onSettledJoined });
+    extra.abort();
+    expect(rawCache().get("q4-9")?.promise).toBeNull();
+    await flush();
+    expect(owner.fetching()).toBe(false);
+    expect(joined.fetching()).toBe(false);
+    expect(onSettledOwner).toHaveBeenCalledTimes(1);
+    expect(onSettledJoined).toHaveBeenCalledTimes(1);
+    calls[0].resolve("late");
+    await flush();
+    expect(getQueryData("q4-9")).toBeUndefined();
+    owner.dispose();
+    joined.dispose();
+  });
+});
+
+// ─── Fourth review: aria-labelledby pointing at a detached root ─────────────
+
+describe("fourth review: aria-labelledby references in detached and connected trees", () => {
+  const detached = (html: string, id?: string): HTMLDivElement => {
+    const root = document.createElement("div");
+    if (id) root.id = id;
+    root.innerHTML = html;
+    return root;
+  };
+
+  it("4.2.1 a detached root that owns the referenced id names the control, without the control's own text", () => {
+    const root = detached('\n  Country\n  <select aria-labelledby="name"><option>Peru</option></select>\n', "name");
+    const select = root.querySelector("select") as HTMLSelectElement;
+    expect(accessibleName(select)).toBe("Country");
+    expect(queryByRole(root, "combobox", { name: "Country" })).toBe(select);
+  });
+
+  it("4.2.2 a detached descendant that owns the id still names it", () => {
+    const root = detached(
+      '<div><span id="name">Country</span><select aria-labelledby="name"><option>Peru</option></select></div>',
+    );
+    expect(queryByRole(root, "combobox", { name: "Country" })).toBe(root.querySelector("select"));
+  });
+
+  it("4.2.3 a connected tree resolves the same names as before", () => {
+    const root = detached(
+      '<div id="wrap">Country <select aria-labelledby="wrap"><option>Peru</option></select></div>' +
+        '<span id="lbl">Region</span><select aria-labelledby="lbl"><option>Lima</option></select>',
+    );
+    document.body.appendChild(root);
+    const [first, second] = Array.from(root.querySelectorAll("select"));
+    expect(accessibleName(first)).toBe("Country");
+    expect(accessibleName(second)).toBe("Region");
+    expect(queryByRole(root, "combobox", { name: "Region" })).toBe(second);
+  });
+
+  it("4.2.4 several references are read in the attribute's order, whitespace normalized", () => {
+    const root = detached(
+      '<span id="b">  Country\n </span><select aria-labelledby="  a\tb  "><option>Peru</option></select><span id="a">Shipping</span>',
+    );
+    expect(accessibleName(root.querySelector("select") as Element)).toBe("Shipping Country");
+    // The root among them, in its place in the order.
+    const owned = detached('<span id="c">Ship to</span><select aria-labelledby="c own"></select>', "own");
+    owned.append("Peru");
+    expect(accessibleName(owned.querySelector("select") as Element)).toBe("Ship to Ship to Peru");
+  });
+
+  it("4.2.5 a missing reference does not throw and falls back to the next source", () => {
+    const root = detached('<label>Country <select aria-labelledby="nowhere"><option>Peru</option></select></label>');
+    const select = root.querySelector("select") as HTMLSelectElement;
+    expect(() => accessibleName(select)).not.toThrow();
+    expect(accessibleName(select)).toBe("Country");
+    const blank = detached('<select aria-labelledby="  "><option>Peru</option></select>');
+    expect(accessibleName(blank.querySelector("select") as Element)).toBe("");
+  });
+
+  it("4.2.5 an empty token never resolves to a root without an id", () => {
+    const root = detached('Outer <select aria-labelledby=" missing "><option>Peru</option></select>');
+    expect(accessibleName(root.querySelector("select") as Element)).toBe("");
+  });
+
+  it("4.2.6 ids with colons, periods, brackets and a leading digit are compared exactly", () => {
+    for (const id of [":r1:", "a.b", "list[0]", "1st", 'q"x']) {
+      const root = detached("<select><option>Peru</option></select><span>Decoy</span>", id);
+      root.insertBefore(document.createTextNode("Country "), root.firstChild);
+      const select = root.querySelector("select") as HTMLSelectElement;
+      select.setAttribute("aria-labelledby", id);
+      (root.lastElementChild as Element).id = `${id}x`;
+      expect(accessibleName(select)).toBe("Country Decoy");
+      document.body.appendChild(root);
+      expect(accessibleName(select)).toBe("Country Decoy");
+      root.remove();
+    }
+    const nested = detached(
+      '<span id="a.b">Exact</span><span id="ab">Wrong</span><select aria-labelledby="a.b"></select>',
+    );
+    expect(accessibleName(nested.querySelector("select") as Element)).toBe("Exact");
+  });
+
+  it("4.2.7 a detached tree resolves only its own ids", () => {
+    const one = detached('<span id="n">One</span><select aria-labelledby="n"></select>');
+    const two = detached('<span id="n">Two</span><select aria-labelledby="n"></select>');
+    const rootOwned = detached('<select aria-labelledby="n"></select>', "n");
+    rootOwned.insertBefore(document.createTextNode("Three"), rootOwned.firstChild);
+    document.body.appendChild(detached('<span id="n">Connected</span>'));
+    expect(accessibleName(one.querySelector("select") as Element)).toBe("One");
+    expect(accessibleName(two.querySelector("select") as Element)).toBe("Two");
+    expect(accessibleName(rootOwned.querySelector("select") as Element)).toBe("Three");
+  });
+
+  it("4.2.7 a DocumentFragment and a shadow root are each their own scope", () => {
+    const fragment = document.createDocumentFragment();
+    const holder = document.createElement("div");
+    holder.innerHTML = '<span id="n">Fragment</span><select aria-labelledby="n"></select>';
+    fragment.append(...Array.from(holder.childNodes));
+    expect(accessibleName(fragment.querySelector("select") as Element)).toBe("Fragment");
+
+    const host = document.createElement("div");
+    host.innerHTML = '<span id="n">Light</span>';
+    document.body.appendChild(host);
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = '<span id="n">Shadow</span><select aria-labelledby="n"></select>';
+    expect(accessibleName(shadow.querySelector("select") as Element)).toBe("Shadow");
+  });
+
+  it("4.2.8 self and circular references end, and read text rather than recurse", () => {
+    const root = detached(
+      '<button id="x" aria-labelledby="y x">Save</button><span id="y" aria-labelledby="x">Draft</span>',
+      "outer",
+    );
+    const button = root.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe("Draft Save");
+    const alone = document.createElement("button");
+    alone.id = "self";
+    alone.setAttribute("aria-labelledby", "self");
+    alone.textContent = "Alone";
+    expect(accessibleName(alone)).toBe("Alone");
+    const looped = detached('<select aria-labelledby="loop"></select>', "loop");
+    looped.setAttribute("aria-labelledby", "loop");
+    looped.insertBefore(document.createTextNode("Loop"), looped.firstChild);
+    expect(accessibleName(looped.querySelector("select") as Element)).toBe("Loop");
+  });
+
+  it("4.2.9 naming leaves the DOM, its attributes and the form values as they were", () => {
+    const root = detached(
+      '\n  Country\n  <select aria-labelledby="name"><option>Peru</option><option>Chile</option></select>\n  <input aria-labelledby="name" value="typed">',
+      "name",
+    );
+    const select = root.querySelector("select") as HTMLSelectElement;
+    const input = root.querySelector("input") as HTMLInputElement;
+    select.selectedIndex = 1;
+    input.value = "edited";
+    const html = root.outerHTML;
+    const nodes = Array.from(root.querySelectorAll("*"));
+    for (let i = 0; i < 3; i++) {
+      accessibleName(select);
+      accessibleName(input);
+      queryAllByRole(root, "combobox", { name: /Country/ });
+    }
+    expect(root.outerHTML).toBe(html);
+    expect(Array.from(root.querySelectorAll("*"))).toEqual(nodes);
+    expect(root.id).toBe("name");
+    expect(select.selectedIndex).toBe(1);
+    expect(select.value).toBe("Chile");
+    expect(input.value).toBe("edited");
+  });
+});
+
+// ─── Fourth review: every labelable element is named by its <label> ─────────
+//
+// The label lookup knew all of HTML's labelable elements, but accessibleName()
+// asked it only for input, select, textarea, meter and progress: an <output>
+// or a <button> with a <label> was not named by it, and a hidden input was.
+
+describe("fourth review: labels name every labelable element, and only those", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  it("4.3.1 an output is named by its `for` label", () => {
+    const c = mount('<label for="total">Total</label><output id="total">42</output>');
+    const output = c.querySelector("output") as HTMLOutputElement;
+    expect(accessibleName(output)).toBe("Total");
+    expect(queryByRole(c, "status", { name: "Total" })).toBe(output);
+  });
+
+  it("4.3.2 an output is named by its wrapping label, without its own value", () => {
+    const c = mount("<label>\n  Total\n  <output>42</output>\n</label>");
+    const output = c.querySelector("output") as HTMLOutputElement;
+    expect(accessibleName(output)).toBe("Total");
+    expect(queryByRole(c, "status", { name: "Total" })).toBe(output);
+    expect(queryByRole(c, "status", { name: /42/ })).toBeNull();
+  });
+
+  it("4.3.3 an empty button is named by its `for` label", () => {
+    const c = mount('<label for="save">Save document</label><button id="save"></button>');
+    expect(queryByRole(c, "button", { name: "Save document" })).toBe(c.querySelector("button"));
+  });
+
+  it("4.3.4 a button without a label is still named by its content", () => {
+    const c = mount("<button>Save document</button>");
+    expect(queryByRole(c, "button", { name: "Save document" })).toBe(c.querySelector("button"));
+  });
+
+  it("4.3.5 a button's label comes before its content (HTML-AAM)", () => {
+    const c = mount('<label for="save">Save document</label><button id="save">Save</button>');
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe("Save document");
+    expect(queryByRole(c, "button", { name: "Save" })).toBeNull();
+    const wrapped = mount("<label>Upload <button>Browse</button></label>");
+    expect(accessibleName(wrapped.querySelector("button") as Element)).toBe("Upload");
+  });
+
+  it("4.3.6 aria-label and aria-labelledby still come before the label", () => {
+    const c = mount(
+      '<label for="t1">Total</label><output id="t1" aria-label="Order total">42</output>' +
+        '<span id="sum">Grand total</span><label for="t2">Total</label><output id="t2" aria-labelledby="sum">42</output>' +
+        '<label for="b1">Label</label><button id="b1" aria-label="Aria">Content</button>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("output"));
+    expect(accessibleName(first)).toBe("Order total");
+    expect(accessibleName(second)).toBe("Grand total");
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Aria");
+  });
+
+  it("4.3.7 a wrapping label and a `for` label are joined once each, in document order", () => {
+    const c = mount(
+      '<label>Order <output id="o"></output></label><label for="o">total</label>' +
+        '<label for="b">Send</label><label for="b">Save <button id="b">Go</button></label>',
+    );
+    expect(accessibleName(c.querySelector("output") as Element)).toBe("Order total");
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Send Save");
+  });
+
+  const cases: [string, string, string][] = [
+    ["input", '<input id="x">', "textbox"],
+    ["select", '<select id="x"><option>One</option></select>', "combobox"],
+    ["textarea", '<textarea id="x">Body</textarea>', "textbox"],
+    ["meter", '<meter id="x" value="1"></meter>', "meter"],
+    ["progress", '<progress id="x" value="1"></progress>', "progressbar"],
+    ["output", '<output id="x">42</output>', "status"],
+    ["button", '<button id="x">Content</button>', "button"],
+  ];
+
+  it.each(cases)("4.3.8 %s: named by a `for` label and by a wrapping label", (_tag, html, role) => {
+    const explicit = mount(`<label for="x">Field</label>${html}`);
+    const wrapped = mount(`<label>Field ${html.replace(' id="x"', "")}</label>`);
+    const one = explicit.querySelector("#x") as Element;
+    const two = wrapped.querySelector("label > *") as Element;
+    expect(accessibleName(one)).toBe("Field");
+    expect(accessibleName(two)).toBe("Field");
+    // A role this library assigns: found by the name too.
+    if (roleOf(one) === role) {
+      expect(queryByRole(explicit, role, { name: "Field" })).toBe(one);
+      expect(queryByRole(wrapped, role, { name: "Field" })).toBe(two);
+    }
+  });
+
+  it("4.3.9 a hidden input takes no label, and is not a wrapping label's control", () => {
+    const c = mount(
+      '<label for="h">Secret</label><input type="hidden" id="h" value="token">' +
+        '<label>Name <input type="hidden" value="t"><input id="shown"></label>',
+    );
+    const [hidden, nested, shown] = Array.from(c.querySelectorAll("input"));
+    expect(accessibleName(hidden)).toBe("");
+    expect(accessibleName(nested)).toBe("");
+    expect(accessibleName(shown)).toBe("Name");
+  });
+
+  it("4.3.10 detached trees name labelable elements the same way", () => {
+    const root = document.createElement("div");
+    root.innerHTML =
+      '<label for="total">Total</label><output id="total">42</output>' +
+      '<label>Upload <button>Browse</button></label><label for="h">Secret</label><input type="hidden" id="h">';
+    expect(accessibleName(root.querySelector("output") as Element)).toBe("Total");
+    expect(accessibleName(root.querySelector("button") as Element)).toBe("Upload");
+    expect(accessibleName(root.querySelector("input") as Element)).toBe("");
+    expect(queryByRole(root, "status", { name: "Total" })).toBe(root.querySelector("output"));
+    const label = document.createElement("label");
+    label.innerHTML = 'Total <output id="t">42</output>';
+    expect(queryByRole(label, "status", { name: "Total" })).toBe(label.querySelector("output"));
+  });
+
+  it("4.3.5 an input button's label comes before its value (HTML-AAM), which still names it alone", () => {
+    const c = mount(
+      '<label for="go">Pay now</label><input type="submit" id="go" value="Go">' +
+        '<label>Reset form <input type="reset" value="Clear"></label>' +
+        '<input type="button" value="Plain"><input type="image" id="img" alt="Map"><label for="img">Ignored</label>',
+    );
+    const [submit, reset, plain, image] = Array.from(c.querySelectorAll("input"));
+    expect(accessibleName(submit)).toBe("Pay now");
+    expect(accessibleName(reset)).toBe("Reset form");
+    expect(accessibleName(plain)).toBe("Plain");
+    // An image button keeps its `alt` first, as before.
+    expect(accessibleName(image)).toBe("Map");
+  });
+
+  it("4.3.x an element that is not labelable keeps its own naming", () => {
+    const c = mount(
+      '<label for="d">Ignored</label><div id="d" role="button">Content</div><label for="a">Ignored</label><a id="a" href="#">Link</a>',
+    );
+    expect(accessibleName(c.querySelector("div") as Element)).toBe("Content");
+    expect(accessibleName(c.querySelector("a") as Element)).toBe("Link");
   });
 });

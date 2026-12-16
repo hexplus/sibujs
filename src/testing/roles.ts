@@ -184,9 +184,17 @@ const NAME_FROM_CONTENT = new Set([
   "tooltip",
 ]);
 
+/**
+ * The element with `id` in `el`'s tree: its document, shadow root or fragment,
+ * or, in a detached subtree, the topmost element, which is checked first
+ * because `querySelectorAll` does not return the element it is called on.
+ * Compared exactly, never through a selector, so any id is safe.
+ */
 function byId(el: Element, id: string): Element | null {
+  if (!id) return null;
   const root = el.getRootNode() as Document | ShadowRoot | Element;
   if ("getElementById" in root && typeof root.getElementById === "function") return root.getElementById(id);
+  if (root.nodeType === 1 && (root as Element).id === id) return root as Element;
   for (const candidate of Array.from((root as ParentNode).querySelectorAll("[id]"))) {
     if (candidate.id === id) return candidate;
   }
@@ -211,7 +219,10 @@ function textAround(node: Node, self: Element): string {
   return text;
 }
 
-/** The elements a `<label>` can label (HTML's "labelable elements"). */
+/**
+ * The elements a `<label>` can label (HTML's "labelable elements"). Both the
+ * label lookup and `accessibleName()` go by this one list.
+ */
 const LABELABLE = "button, input:not([type=hidden]), meter, output, progress, select, textarea";
 
 /** Whether `label` labels `el`: by `for`, else as its first labelable descendant. */
@@ -250,11 +261,14 @@ function labelText(el: Element): string {
 
 /**
  * The element's accessible name, normalized: `aria-labelledby` (the referenced
- * elements' text), then `aria-label`, then a `<label>` for a form control, the
- * `alt` of an `img` / `input type="image"`, the `value` of an input button,
- * then the text content for roles named by their content (button, link,
- * heading, checkbox, option, listitem, cell, tab, menuitem, …), then `title`,
- * then a form control's `placeholder`.
+ * elements' text), then `aria-label`, then, for an element a `<label>` can
+ * label (`button`, `input` but a hidden one, `meter`, `output`, `progress`,
+ * `select`, `textarea`), the `alt` of an `input type="image"`, its labels, and
+ * the `value` of an input button; then the `alt` of an `img`, the text content
+ * for roles named by their content (button, link, heading, checkbox, option,
+ * listitem, cell, tab, menuitem, …), then `title`, then a form control's
+ * `placeholder`. Labels come before a `<button>`'s content and an input
+ * button's `value`, as HTML-AAM orders them.
  */
 export function accessibleName(el: Element): string {
   const labelledBy = el.getAttribute("aria-labelledby");
@@ -273,19 +287,19 @@ export function accessibleName(el: Element): string {
   const ariaLabel = el.getAttribute("aria-label");
   if (ariaLabel && normalizeText(ariaLabel)) return normalizeText(ariaLabel);
   const tag = el.tagName.toLowerCase();
-  const isControl = tag === "input" || tag === "select" || tag === "textarea" || tag === "meter" || tag === "progress";
-  if (isControl) {
+  if (el.matches(LABELABLE)) {
     const type = (el.getAttribute("type") ?? "").toLowerCase();
     if (tag === "input" && type === "image") {
       const alt = el.getAttribute("alt");
       if (alt && normalizeText(alt)) return normalizeText(alt);
     }
+    const label = normalizeText(labelText(el));
+    if (label) return label;
+    // An input button's `value` comes after its labels (HTML-AAM).
     if (tag === "input" && (type === "button" || type === "submit" || type === "reset")) {
       const value = el.getAttribute("value");
       if (value && normalizeText(value)) return normalizeText(value);
     }
-    const label = normalizeText(labelText(el));
-    if (label) return label;
   }
   if (tag === "img" || tag === "area") {
     const alt = el.getAttribute("alt");
@@ -298,7 +312,8 @@ export function accessibleName(el: Element): string {
   }
   const title = el.getAttribute("title");
   if (title && normalizeText(title)) return normalizeText(title);
-  if (isControl) {
+  // The form controls this always covered (unchanged by the label rule above).
+  if (tag === "input" || tag === "select" || tag === "textarea" || tag === "meter" || tag === "progress") {
     const placeholder = el.getAttribute("placeholder");
     if (placeholder && normalizeText(placeholder)) return normalizeText(placeholder);
   }

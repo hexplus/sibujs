@@ -44,7 +44,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   has already aborted starts no request. The request ends at the abort even
   when the fetcher ignores its `signal`: what it resolves with later is
   dropped (no data, no `onSuccess`, no page appended), and a newer request
-  can start at once.
+  can start at once: a `query()` of the key created as the request is
+  cancelled (right after, or from an abort listener) runs its own fetcher
+  instead of joining the cancelled request.
 - `persisted()` takes `persistInitial: false`: nothing is written to storage
   until the first call of the setter, even one that sets the value it already
   has. "Follow the system theme until the user chooses" can tell the two apart.
@@ -95,7 +97,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   several labels (one wrapping it, others pointing at it with `for`) is named
   by all of them in document order (a detached `<label>` holding it included);
   a wrapping label whose `for` names another element, or that holds an
-  earlier control, does not name it.
+  earlier control, does not name it. Every element a `<label>` can label is
+  named by it, `<output>` and `<button>` included (a button's label comes
+  before its content), and a hidden `<input>` is not. `aria-labelledby` finds
+  the element at the top of a detached tree too.
 - `sibujs/testing`: `getByRole` matched only an explicit `role` attribute, so
   `getByRole("button")` missed a `<button>`. `getByText` matched only an
   element whose single child is a text node, so it missed

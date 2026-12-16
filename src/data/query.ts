@@ -262,6 +262,11 @@ interface CacheEntry {
    * application can observe, and resolved (never rejected) with its `Outcome`
    * once the result is in the entry. Not the fetcher's own promise: that one
    * settles before the result is in, and does not exist while the fetcher starts.
+   *
+   * Set only while that request can still deliver: every path that cancels it
+   * (`abandonRequest`, the caller's `signal`) clears this BEFORE aborting, so an
+   * observer created from an abort listener, or just after the abort, starts a
+   * request of its own instead of joining the cancelled one.
    */
   promise: Promise<unknown> | null;
   listeners: Set<() => void>;
@@ -270,8 +275,9 @@ interface CacheEntry {
    * Cancellation for the in-flight request, owned by the ENTRY rather than by
    * whichever query instance happened to start it. Query instances are
    * observers: one losing interest must never cancel work another still needs
-   * (QRY-001). Aborted only when the entry itself is abandoned — garbage
-   * collected or cleared.
+   * (QRY-001). Aborted when the request is abandoned (the entry collected or
+   * cleared, its last observer disposed) or by the `signal` option of the
+   * observer that started it.
    */
   controller: AbortController | null;
   /**
@@ -829,8 +835,20 @@ export function query<T>(
       }
 
       // The caller's extra signal (`options.signal`), for this request only.
+      // The slot is released before the abort, as `abandonRequest` does: abort
+      // listeners run inside `abort()`, and the request's `catch` only a few
+      // microtasks later. An observer of the key created in between must start
+      // its own request, not join this one. The generation is kept, so with
+      // nothing newer started this request still reports its abort; a newer
+      // request advances it, and this one then leaves the entry alone.
       if (extraSignal && entry.generation === generation) {
-        unlink = linkSignal(extraSignal, () => controller.abort(extraSignal.reason));
+        unlink = linkSignal(extraSignal, () => {
+          if (entry.controller === controller) {
+            entry.controller = null;
+            entry.promise = null;
+          }
+          controller.abort(extraSignal.reason);
+        });
       }
       const retried =
         entry.generation === generation
