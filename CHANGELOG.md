@@ -124,7 +124,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   text, or pointed at by `aria-labelledby`, gives its `aria-label` or `alt`
   (an icon-only button or link is named by it; `alt=""` gives nothing, and
   neither does a missing `alt`), and a `role="img"` icon in it gives its
-  `aria-label`. Each element `aria-labelledby` points at,
+  name. An icon of either kind gives what its `aria-labelledby` points at,
+  then its `aria-label`; inside an `aria-labelledby` traversal no second one
+  is followed, so references never loop. Each element `aria-labelledby` points at,
   the named element itself included, gives its `aria-label`, else its
   content: `aria-label="Delete" aria-labelledby="del file"` reads "Delete
   report.pdf", and a `<span role="img" aria-label="Delete">` it points at

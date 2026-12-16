@@ -2645,3 +2645,98 @@ describe('eleventh review: role="img" descendants give their aria-label', () => 
     expect(root.innerHTML).toBe(html);
   });
 });
+
+// ─── Twelfth review: an icon named through aria-labelledby ──────────────────
+//
+// An icon inside a name gave its `aria-label` only: one named through
+// `aria-labelledby` gave nothing, and one with both gave the `aria-label`.
+// An icon (`role="img"`, or an `<img>`) now gives what its `aria-labelledby`
+// points at, then its `aria-label` (then an `<img>`'s `alt`). Inside an
+// `aria-labelledby` traversal no second one is followed, so every chain ends.
+
+describe("twelfth review: icons in a name follow their aria-labelledby", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  const cases: [string, string, string][] = [
+    [
+      "12.1 the reviewer's case",
+      '<span id="action">Delete</span><button><span role="img" aria-labelledby="action"></span></button>',
+      "Delete",
+    ],
+    [
+      "12.2 aria-labelledby comes before aria-label",
+      '<span id="action">Delete</span><button><span role="img" aria-label="Remove" aria-labelledby="action"></span></button>',
+      "Delete",
+    ],
+    [
+      "12.3 a reference that gives nothing falls back to aria-label",
+      '<span id="blank"> </span><button><span role="img" aria-label="Remove" aria-labelledby="missing blank"></span></button>',
+      "Remove",
+    ],
+    [
+      "12.4 several references in order, then the text after the icon",
+      '<span id="a">Delete</span><span id="b" aria-label="the"></span><button><span role="img" aria-labelledby="a b">x</span> file</button>',
+      "Delete the file",
+    ],
+    [
+      "12.5 a native image too: aria-labelledby, then aria-label, then alt",
+      '<span id="t">Download</span><button><img alt="Save" aria-label="Save document" aria-labelledby="t"></button>',
+      "Download",
+    ],
+    [
+      "12.6 a hidden icon is still left out",
+      '<span id="t">Bin</span><button><span role="img" aria-hidden="true" aria-labelledby="t"></span>Close</button>',
+      "Close",
+    ],
+    [
+      "12.7 an icon pointing at the container that holds it: the container's text, without the control",
+      '<div id="c">Trash <button><span role="img" aria-labelledby="c"></span></button></div>',
+      "Trash",
+    ],
+    [
+      "12.8 icons pointing at each other end",
+      '<button><span role="img" id="i1" aria-labelledby="i2" aria-label="One"></span>' +
+        '<span role="img" id="i2" aria-labelledby="i1" aria-label="Two"></span></button>',
+      "Two One",
+    ],
+  ];
+
+  it.each(cases)("%s", (_title, html, name) => {
+    const c = mount(html);
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(accessibleName(button)).toBe(name);
+    expect(queryByRole(c, "button", { name })).toBe(button);
+  });
+
+  it("12.9 an icon pointing at its own button ends too", () => {
+    const c = mount('<button id="b"><span role="img" aria-labelledby="b" aria-label="Bin"></span> Save</button>');
+    // The icon reads the button, in which it gives its aria-label: no loop.
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Bin Save Save");
+  });
+
+  it("12.10 in a label, the icon's reference is followed; inside a referenced element, it is not", () => {
+    const c = mount(
+      '<span id="x">Country</span><label><span role="img" aria-labelledby="x"></span><select><option>Peru</option></select></label>' +
+        '<span id="d"><span role="img" aria-labelledby="x" aria-label="Bin"></span> report</span><button aria-labelledby="d"></button>',
+    );
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(c.querySelector("select"));
+    // Already inside an aria-labelledby traversal: the icon's own is not followed.
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("Bin report");
+  });
+
+  it("12.11 detached trees resolve the icon's reference in their own tree, and the DOM is not changed", () => {
+    const one = document.createElement("div");
+    one.innerHTML = '<span id="t">One</span><button><span role="img" aria-labelledby="t"></span></button>';
+    const two = document.createElement("div");
+    two.innerHTML = '<span id="t">Two</span><button><span role="img" aria-labelledby="t"></span></button>';
+    const html = one.innerHTML;
+    expect(queryByRole(one, "button", { name: "One" })).toBe(one.querySelector("button"));
+    expect(queryByRole(two, "button", { name: "Two" })).toBe(two.querySelector("button"));
+    expect(one.innerHTML).toBe(html);
+  });
+});

@@ -232,40 +232,64 @@ function isHidden(el: Element): boolean {
  *    `<button><span aria-hidden="true">×</span> Close</button>` is not read.
  *    A `node` that is hidden itself (one `aria-labelledby` points at, say) is
  *    read whole, as the accessible name computation does.
- * An `<img>`, there or as `node` itself, gives its text alternative
- * (`imageText`), and a `role="img"` descendant (an icon) its `aria-label`
- * when it has one. Reads only.
+ * An `<img>`, there or as `node` itself, and a `role="img"` descendant (an
+ * icon) give their own name (`iconName`). `inReference`: this is read for an
+ * `aria-labelledby`, so no icon's `aria-labelledby` is followed again, which
+ * is what makes every chain of references end. Reads only.
  */
-function nameText(node: Node, self: Element | null): string {
-  if (node.nodeType === 1 && (node as Element).localName === "img") return imageText(node as Element);
-  return collectText(node, self, !(node.nodeType === 1 && isHidden(node as Element)));
+function nameText(node: Node, self: Element | null, inReference = false): string {
+  if (node.nodeType === 1 && (node as Element).localName === "img") {
+    return ` ${iconName(node as Element, self, inReference) || ((node as Element).getAttribute("alt") ?? "")} `;
+  }
+  return collectText(node, self, !(node.nodeType === 1 && isHidden(node as Element)), inReference);
 }
 
 /**
- * An `<img>`'s part of a name read from text: its `aria-label`, else its `alt`
- * (the accessible name computation's order). `alt=""` marks it decorative and
- * gives nothing, and so does a missing `alt`: never its `src`. Spaced as a word
- * of its own, so adjacent images do not run together.
+ * An icon's (`<img>`, `role="img"`) own name: what its `aria-labelledby`
+ * points at (unless already inside a reference), else its `aria-label`;
+ * `""` if neither gives one. An `<img>` then falls back to its `alt`
+ * (`alt=""` is decorative, and no `alt` gives nothing: never the `src`).
  */
-function imageText(img: Element): string {
-  const label = normalizeText(img.getAttribute("aria-label") ?? "");
-  return ` ${label || (img.getAttribute("alt") ?? "")} `;
+function iconName(icon: Element, self: Element | null, inReference: boolean): string {
+  const ids = inReference ? null : icon.getAttribute("aria-labelledby");
+  return (ids ? referencedText(icon, ids, self) : "") || normalizeText(icon.getAttribute("aria-label") ?? "");
 }
 
-function collectText(node: Node, self: Element | null, skipHidden: boolean): string {
+/**
+ * The text of the elements `ids` names, looked up in `from`'s tree, in order,
+ * normalized. Each gives its own `aria-label`, else its content (without
+ * `self`, the element being named, unless it is that element), and no
+ * `aria-labelledby` is followed again: the accessible name computation's order
+ * for a referenced node.
+ */
+function referencedText(from: Element, ids: string, self: Element | null): string {
+  return normalizeText(
+    ids
+      .split(/\s+/)
+      .map((id) => {
+        const referenced = byId(from, id);
+        if (!referenced) return "";
+        const label = normalizeText(referenced.getAttribute("aria-label") ?? "");
+        return label || nameText(referenced, referenced === self ? null : self, true);
+      })
+      .join(" "),
+  );
+}
+
+function collectText(node: Node, self: Element | null, skipHidden: boolean, inReference: boolean): string {
   let text = "";
   for (let child = node.firstChild; child; child = child.nextSibling) {
     if (child.nodeType === 1) {
       const el = child as Element;
       if (el === self) text += " ";
       else if (SKIPPED_TEXT_TAGS.has(el.tagName.toUpperCase()) || (skipHidden && isHidden(el))) continue;
-      else if (el.localName === "img") text += imageText(el);
+      else if (el.localName === "img") text += ` ${iconName(el, self, inReference) || (el.getAttribute("alt") ?? "")} `;
       else {
-        // An ARIA image (an icon) named by `aria-label` gives that name, as a
-        // word of its own, not its content. Explicit role only: an implicit
-        // one could ask for a name again (a `<form>`'s role does).
-        const label = explicitRole(el) === "img" ? normalizeText(el.getAttribute("aria-label") ?? "") : "";
-        text += label ? ` ${label} ` : collectText(el, self, skipHidden);
+        // An ARIA image (an icon) with a name gives it, as a word of its own,
+        // not its content. Explicit role only: an implicit one could ask for a
+        // name again (a `<form>`'s role does).
+        const name = explicitRole(el) === "img" ? iconName(el, self, inReference) : "";
+        text += name ? ` ${name} ` : collectText(el, self, skipHidden, inReference);
       }
     } else if (child.nodeType === 3 || child.nodeType === 4) {
       text += (child as CharacterData).data;
@@ -317,24 +341,8 @@ function labelText(el: Element): string {
 /** The name `aria-labelledby`, then `aria-label`, give `el`, normalized; `""` if none. */
 function ariaName(el: Element): string {
   const labelledBy = el.getAttribute("aria-labelledby");
-  if (labelledBy) {
-    const text = normalizeText(
-      labelledBy
-        .split(/\s+/)
-        .map((id) => {
-          const referenced = byId(el, id);
-          if (!referenced) return "";
-          // Its own `aria-label`, else its content (all of it for a reference to
-          // `el` itself, else without `el`), and no `aria-labelledby` followed
-          // again: the accessible name computation's order for a referenced node.
-          const label = normalizeText(referenced.getAttribute("aria-label") ?? "");
-          return label || nameText(referenced, referenced === el ? null : el);
-        })
-        .join(" "),
-    );
-    if (text) return text;
-  }
-  return normalizeText(el.getAttribute("aria-label") ?? "");
+  const text = labelledBy ? referencedText(el, labelledBy, el) : "";
+  return text || normalizeText(el.getAttribute("aria-label") ?? "");
 }
 
 /**
