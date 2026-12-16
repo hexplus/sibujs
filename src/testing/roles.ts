@@ -228,10 +228,23 @@ function isHidden(el: Element): boolean {
  *    `<button><span aria-hidden="true">×</span> Close</button>` is not read.
  *    A `node` that is hidden itself (one `aria-labelledby` points at, say) is
  *    read whole, as the accessible name computation does.
- * Reads only.
+ * An `<img>`, there or as `node` itself, gives its text alternative
+ * (`imageText`). Reads only.
  */
 function nameText(node: Node, self: Element | null): string {
+  if (node.nodeType === 1 && (node as Element).localName === "img") return imageText(node as Element);
   return collectText(node, self, !(node.nodeType === 1 && isHidden(node as Element)));
+}
+
+/**
+ * An `<img>`'s part of a name read from text: its `aria-label`, else its `alt`
+ * (the accessible name computation's order). `alt=""` marks it decorative and
+ * gives nothing, and so does a missing `alt`: never its `src`. Spaced as a word
+ * of its own, so adjacent images do not run together.
+ */
+function imageText(img: Element): string {
+  const label = normalizeText(img.getAttribute("aria-label") ?? "");
+  return ` ${label || (img.getAttribute("alt") ?? "")} `;
 }
 
 function collectText(node: Node, self: Element | null, skipHidden: boolean): string {
@@ -241,6 +254,7 @@ function collectText(node: Node, self: Element | null, skipHidden: boolean): str
       const el = child as Element;
       if (el === self) text += " ";
       else if (SKIPPED_TEXT_TAGS.has(el.tagName.toUpperCase()) || (skipHidden && isHidden(el))) continue;
+      else if (el.localName === "img") text += imageText(el);
       else text += collectText(el, self, skipHidden);
     } else if (child.nodeType === 3 || child.nodeType === 4) {
       text += (child as CharacterData).data;

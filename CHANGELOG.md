@@ -120,7 +120,10 @@ This project follows [Semantic Versioning](https://semver.org/).
   an inline `display: none` / `visibility: hidden`) and `<script>` /
   `<style>`, so `<button><span aria-hidden="true">×</span> Close</button>` is
   named "Close". A hidden element is still found, and an element that is
-  hidden as a whole is read whole when it names another. `getByText` matched only an
+  hidden as a whole is read whole when it names another. An `<img>` in that
+  text, or pointed at by `aria-labelledby`, gives its `aria-label` or `alt`
+  (an icon-only button or link is named by it; `alt=""` gives nothing, and
+  neither does a missing `alt`). `getByText` matched only an
   element whose single child is a text node, so it missed
   `p(["Count: ", () => n()])` and a button with an icon.
 - `RouterLink` rendered its active classes in the browser only, so the server

@@ -2223,3 +2223,186 @@ describe("seventh review: a <form> has the form role only when it has a name", (
     expect(queryByRole(c, "form")).toBeNull();
   });
 });
+
+// ─── Eighth review: images in names ─────────────────────────────────────────
+//
+// Names read from text walked text nodes only, and an <img> has none: a button
+// or link holding only an icon had no name, and neither did an element named
+// by `aria-labelledby` pointing at an image. An <img> now gives its text
+// alternative: its `aria-label`, else its `alt` (`alt=""` is decorative and
+// gives nothing; no `alt` gives nothing, never the `src`).
+
+describe("eighth review: images give their text alternative to names", () => {
+  const mount = (html: string): HTMLElement => {
+    const container = document.createElement("div");
+    container.innerHTML = html;
+    document.body.appendChild(container);
+    return container;
+  };
+
+  const content: [string, string, string, string][] = [
+    ["8.1 image-only button", '<button>\n  <img src="save.svg" alt="Save">\n</button>', "button", "Save"],
+    ["8.2 image-only link", '<a href="/home">\n  <img src="home.svg" alt="Home">\n</a>', "link", "Home"],
+    [
+      "8.3 image then text",
+      '<button>\n  <img src="save.svg" alt="Save">\n  document\n</button>',
+      "button",
+      "Save document",
+    ],
+    [
+      "8.4 nested image",
+      '<button><span><strong><img src="download.svg" alt="Download"></strong></span></button>',
+      "button",
+      "Download",
+    ],
+    [
+      "8.5 several images",
+      '<button>\n  <img src="save.svg" alt="Save">\n  <img src="document.svg" alt="document">\n</button>',
+      "button",
+      "Save document",
+    ],
+    [
+      "8.5 adjacent images stay separate words",
+      '<button><img alt="Save"><img alt="document"></button>',
+      "button",
+      "Save document",
+    ],
+    ["8.6 decorative image", '<button>\n  <img src="decoration.svg" alt="">\n  Save\n</button>', "button", "Save"],
+    ["8.7 image without alt", '<button>\n  <img src="internal-save-icon.svg">\n  Save\n</button>', "button", "Save"],
+    [
+      "8.8 hidden image",
+      '<button>\n  <img src="close.svg" alt="Decorative icon" aria-hidden="true">\n  Close\n</button>',
+      "button",
+      "Close",
+    ],
+    [
+      "8.9 image in a hidden ancestor",
+      '<button>\n  <span aria-hidden="true"><img src="icon.svg" alt="Hidden text"></span>\n  Submit\n</button>',
+      "button",
+      "Submit",
+    ],
+    [
+      "8.10 aria-label on the button wins",
+      '<button aria-label="Save document"><img src="save.svg" alt="Save"></button>',
+      "button",
+      "Save document",
+    ],
+    [
+      "8.17 an embedded image's aria-label comes before its alt",
+      '<button><img src="save.svg" alt="Save" aria-label="Save document"></button>',
+      "button",
+      "Save document",
+    ],
+  ];
+
+  it.each(content)("%s", (_title, html, role, name) => {
+    const c = mount(html);
+    const el = c.firstElementChild as HTMLElement;
+    expect(accessibleName(el)).toBe(name);
+    expect(queryByRole(c, role, { name })).toBe(el);
+    expect(queryAllByRole(c, role, { name: new RegExp(`^${name}$`) })).toEqual([el]);
+    expect(render(() => el.cloneNode(true) as HTMLElement).getByRole(role, { name })).not.toBeNull();
+  });
+
+  it("8.7 no src, file name or other attribute reaches a name", () => {
+    const c = mount('<button><img src="/assets/internal-save-icon.svg" data-x="secret" width="16"></button>');
+    expect(accessibleName(c.querySelector("button") as Element)).toBe("");
+  });
+
+  it("8.11 / 8.15 aria-labelledby pointing at an image, alone or with other references, in order", () => {
+    const c = mount(
+      '<img id="save-icon" src="save.svg" alt="Save document"><button id="one" aria-labelledby="save-icon"></button>' +
+        '<img id="action" src="save.svg" alt="Save"><span id="target">document</span>' +
+        '<button id="two" aria-labelledby="action target"></button><button id="three" aria-labelledby="target action"></button>',
+    );
+    expect(queryByRole(c, "button", { name: "Save document" })).toBe(c.querySelector("#one"));
+    expect(accessibleName(c.querySelector("#two") as Element)).toBe("Save document");
+    expect(accessibleName(c.querySelector("#three") as Element)).toBe("document Save");
+  });
+
+  it("8.11 a referenced image that is hidden still gives its alt; a decorative one gives nothing", () => {
+    const c = mount(
+      '<img id="h" hidden alt="Hidden icon"><button id="a" aria-labelledby="h"></button>' +
+        '<img id="d" alt=""><button id="b" aria-labelledby="d">Fallback</button>',
+    );
+    expect(accessibleName(c.querySelector("#a") as Element)).toBe("Hidden icon");
+    expect(accessibleName(c.querySelector("#b") as Element)).toBe("Fallback");
+  });
+
+  it("8.12 aria-labelledby pointing at a container with an image", () => {
+    const c = mount(
+      '<span id="description">\n  <img src="download.svg" alt="Download">\n  report\n</span><button aria-labelledby="description"></button>',
+    );
+    expect(queryByRole(c, "button", { name: "Download report" })).toBe(c.querySelector("button"));
+  });
+
+  it("8.13 / 8.14 a form named by an image is a form; by a decorative image it is not", () => {
+    const c = mount(
+      '<form id="named" aria-labelledby="logo"><img id="logo" src="orders.svg" alt="Orders"></form>' +
+        '<form id="decorative" aria-labelledby="deco"><img id="deco" src="decorative.svg" alt=""></form>',
+    );
+    expect(queryByRole(c, "form", { name: "Orders" })).toBe(c.querySelector("#named"));
+    expect(queryAllByRole(c, "form")).toEqual([c.querySelector("#named")]);
+    expect(roleOf(c.querySelector("#decorative") as Element)).toBeNull();
+    expect(render(() => c.querySelector("#named")?.cloneNode(true) as HTMLElement).element.getAttribute("id")).toBe(
+      "named",
+    );
+  });
+
+  it("8.16 an image in a label names its control, without the options", () => {
+    const c = mount(
+      '<label for="country"><img src="country.svg" alt="Country"></label><select id="country"><option>Peru</option></select>' +
+        '<label><img alt="City"> <select><option>Lima</option></select></label>',
+    );
+    const [first, second] = Array.from(c.querySelectorAll("select"));
+    expect(queryByRole(c, "combobox", { name: "Country" })).toBe(first);
+    expect(accessibleName(second)).toBe("City");
+    expect(queryByRole(c, "combobox", { name: /Peru|Lima/ })).toBeNull();
+  });
+
+  it("8.18 detached trees: an image-only button, and references scoped to their own tree", () => {
+    const one = document.createElement("div");
+    one.innerHTML =
+      '<button><img alt="Save"></button><img id="icon" alt="One"><button aria-labelledby="icon"></button>';
+    const two = document.createElement("div");
+    two.innerHTML = '<img id="icon" alt="Two"><button aria-labelledby="icon"></button>';
+    const root = document.createElement("img");
+    root.id = "root";
+    root.alt = "Root";
+    expect(queryByRole(one, "button", { name: "Save" })).toBe(one.querySelector("button"));
+    expect(queryByRole(one, "button", { name: "One" })).toBe(one.querySelectorAll("button")[1]);
+    expect(queryByRole(two, "button", { name: "Two" })).toBe(two.querySelector("button"));
+    expect(queryByRole(two, "button", { name: "One" })).toBeNull();
+    // An image that is its own detached root, pointing at itself.
+    root.setAttribute("aria-labelledby", "root");
+    expect(accessibleName(root)).toBe("Root");
+  });
+
+  it("8.19 a changed alt is read on the next query", () => {
+    const c = mount('<button><img alt="Save"></button>');
+    const button = c.querySelector("button") as HTMLButtonElement;
+    expect(queryByRole(c, "button", { name: "Save" })).toBe(button);
+    (c.querySelector("img") as HTMLImageElement).setAttribute("alt", "Update");
+    expect(queryByRole(c, "button", { name: "Update" })).toBe(button);
+    expect(queryByRole(c, "button", { name: "Save" })).toBeNull();
+  });
+
+  it("8.20 naming leaves the DOM, the images and their attributes as they were", () => {
+    const c = mount(
+      '<button><img src="a.svg" alt="Save" aria-label="Save document"> now</button>' +
+        '<span id="r"><img src="b.svg" alt="Down"></span><a href="#" aria-labelledby="r"></a>',
+    );
+    const html = c.innerHTML;
+    const nodes = Array.from(c.querySelectorAll("*"));
+    const images = Array.from(c.querySelectorAll("img"));
+    for (let i = 0; i < 3; i++) {
+      queryAllByRole(c, "button", { name: /Save/ });
+      queryAllByRole(c, "link", { name: "Down" });
+    }
+    expect(c.innerHTML).toBe(html);
+    expect(Array.from(c.querySelectorAll("*"))).toEqual(nodes);
+    expect(images.every((img) => img.isConnected)).toBe(true);
+    expect(images.map((img) => img.getAttribute("alt"))).toEqual(["Save", "Down"]);
+    expect(c.childNodes).toHaveLength(3);
+  });
+});
