@@ -91,6 +91,9 @@ export * from "./src/core/signals/asyncDerived";
 export * from "./src/core/signals/derived";
 export * from "./src/core/signals/effect";
 export * from "./src/core/signals/lifecycleScope";
+// Owner-scoped disposal: `owned(query(...))` ends with the row, branch or route
+// instance it was created in. The row bookkeeping `each()` uses stays internal.
+export { owned, type Releasable } from "./src/core/signals/owned";
 export * from "./src/core/signals/ref";
 // Signals — state & reactivity. `signal.ts` also carries `external()`: reactive
 // integration with state SibuJS does not own (domain engines, media elements,

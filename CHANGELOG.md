@@ -6,6 +6,53 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [5.2.0] - Unreleased
+
+### Upgrade notes
+
+- No API removals. Some fixes change observable behavior:
+  - A guard (or a `redirect` record) that redirects while the router resolves
+    the URL the browser is already on (the first page load, Back / Forward, a
+    hash change) replaces that history entry with the target. Before, the page
+    showed the target while the address bar, a reload and a copied link kept
+    the guarded URL. Nothing is pushed: `history.length` is unchanged, and
+    `history.state` (with the scroll position key) is kept. An app that called
+    `history.replaceState()` itself after `routerReady()` to correct the
+    address bar can delete that code.
+  - `lifecycleScope()` called in an `each()` row's render ends when the row is
+    removed or the list is disposed, so what it owns stops with the row,
+    including registrations made after an `await`. It used to live until the
+    list's own owner ended.
+  - The dev warning "Multiple instances of the reactive runtime" stays silent
+    under Vitest and Jest when the second copy is the same version, as after
+    `vi.resetModules()` / `jest.resetModules()`. A different version, or a
+    second copy outside a test runner, still warns.
+
+### Added
+
+- `owned(resource)` ties a stop function (what `effect()` and `watch()`
+  return) or anything with `dispose()` (`query()`, `infiniteQuery()`,
+  `resource()`, `mutation()`, `asyncDerived()`, `derived()`) to the lifecycle
+  it is created in, and returns it: `owned(query(key, fetcher))`. It is
+  released when that lifecycle ends: the `each()` row (removed, or the list
+  disposed), the `when()` / `match()` branch, the route instance, or
+  `Suspense` content. Outside any (module level, an event handler, after an
+  `await`, an effect re-run) it changes nothing; inside a `lifecycleScope()`'s
+  `own()` it binds to the captured lifecycle. A `derived()` getter is released
+  through its `dispose()`. A server render releases it with the render, and
+  the markup is the same with or without it.
+
+### Fixed
+
+- Router: a redirect while resolving the current URL left the address bar on
+  the guarded URL (see Upgrade notes). A `push` whose guard redirects still
+  pushes one entry, and a `replace` still replaces. The `Guard` type
+  documents which history write each case makes, and that a guard returns
+  its target rather than calling `navigate()`.
+- The duplicate-runtime dev warning fired in test suites that reset the module
+  registry, where the copies share one runtime and no bytes are downloaded
+  twice (see Upgrade notes).
+
 ## [5.1.0] - 2026-12-16
 
 ### Upgrade notes

@@ -1,6 +1,7 @@
 import { bindOwnerScope, captureFrozen, type HeldCheck } from "../../reactivity/track";
 import { globalSingleton } from "../../utils/globalSingleton";
 import { type EffectBody, type EffectOptions, effect } from "./effect";
+import { currentRowFrame, inRowFrame, onRowEnd } from "./owned";
 import { watch } from "./watch";
 
 /** Where a {@link LifecycleScope} is in its life. */
@@ -144,6 +145,9 @@ export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
  *   fallback): it ends with the boundary (or when the fallback is replaced),
  *   and the content's as soon as that content is abandoned — `nodes()` threw
  *   or rejected, or what it returned could not be inserted;
+ * - in an `each()` row's render (not in a branch the row built), the row's:
+ *   it ends when the row is removed or the list is disposed, and pauses with
+ *   the list (a row is not paused on its own);
  * - outside any render: none. The scope is always active and never ends; its
  *   registrations behave like the plain primitives.
  *
@@ -157,9 +161,22 @@ export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
  */
 export function lifecycleScope(): LifecycleScope {
   const held = captureFrozen();
+  // An `each()` row is not a structural owner (its list is): the row's own
+  // end is followed alongside the owner's.
+  const row = currentRowFrame();
+  const stateNow = (): number => (row !== null && row.ends === null ? ENDED : held.state());
   // The route scope (and any other owner scope) the render ran in, too.
   const inOwnerScope = bindOwnerScope((fn: () => unknown) => fn());
-  const ended = (): boolean => held.state() === ENDED;
+  const ended = (): boolean => stateNow() === ENDED;
+  /** `drop`, also called at the row's end. */
+  const withRowEnd = (drop: () => void): (() => void) => {
+    if (row === null) return drop;
+    const dropRow = onRowEnd(row, drop);
+    return () => {
+      dropRow();
+      drop();
+    };
+  };
 
   const own = (register: () => () => void): (() => void) => {
     let disposed = false;
@@ -181,10 +198,18 @@ export function lifecycleScope(): LifecycleScope {
       // Watched FIRST: an end during `register` (its first run may switch the
       // branch away) disposes what it created as soon as it returns.
       dropEnd = held.onEnd(dispose);
+      if (row !== null) {
+        const dropOwnerEnd = dropEnd;
+        const dropRowEnd = onRowEnd(row, dispose);
+        dropEnd = () => {
+          dropOwnerEnd();
+          dropRowEnd();
+        };
+      }
       if (disposed) return;
       let created: () => void;
       try {
-        created = held.run(() => inOwnerScope(register) as () => void);
+        created = held.run(() => inRowFrame(row, () => inOwnerScope(register) as () => void));
       } catch (err) {
         // Nothing was created that this registration could dispose: roll it
         // back, so no listener outlives it.
@@ -196,7 +221,7 @@ export function lifecycleScope(): LifecycleScope {
       if (disposed) created();
       else stop = created;
     };
-    const state = held.state();
+    const state = stateNow();
     if (state === ENDED) disposed = true;
     else if (state === 1) dropWait = held.wait(start, dispose);
     else start();
@@ -208,12 +233,14 @@ export function lifecycleScope(): LifecycleScope {
   // to) and the captured lifecycle as the structural owner, so what the hook
   // creates synchronously belongs to it. Nothing stays installed afterwards.
   const onState = (want: number, callback: () => void): (() => void) =>
-    held.onChange((state) => {
-      if (state === want) held.run(() => inOwnerScope(callback));
-    });
+    withRowEnd(
+      held.onChange((state) => {
+        if (state === want && !ended()) held.run(() => inRowFrame(row, () => inOwnerScope(callback)));
+      }),
+    );
 
   const scope: LifecycleScope = {
-    state: () => STATES[held.state()],
+    state: () => STATES[stateNow()],
     own,
     onPause: (callback) => onState(1, callback),
     onResume: (callback) => onState(0, callback),

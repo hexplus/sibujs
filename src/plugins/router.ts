@@ -292,6 +292,19 @@ export interface RouteContext {
 }
 
 export type GuardResult = boolean | string | Promise<boolean | string>;
+/**
+ * A route's `beforeEnter` guard: `true` lets the navigation through, `false`
+ * cancels it, a string redirects to that target.
+ *
+ * A redirect writes history as the navigation it redirects would have: a
+ * `push()` pushes one entry (at the target), a `replace()` replaces. When the
+ * navigation resolves the URL the browser is already on (the page load, a
+ * back/forward entry, a `hashchange`), the redirect REPLACES that entry with
+ * the target and keeps its `history.state`, so the address bar shows the route
+ * that committed. The same holds for a `redirect` record and for redirects from
+ * `beforeEach` / `beforeResolve`. Return the target rather than calling
+ * `navigate()` from the guard: a `navigate()` is a separate push.
+ */
 export type Guard = (to: RouteContext, from?: RouteContext) => GuardResult;
 
 export type NavigationGuard = (to: RouteContext, from: RouteContext, next: NavigationNext) => void;
@@ -2159,6 +2172,14 @@ export class SibuRouter {
       this.commitMemoryEntry(this.memoryLocation, options);
     } else if (!options.skipHistory) {
       this.updateHistory(to, options);
+    } else if (depth > 0) {
+      // The browser is already on the URL this navigation started from (the
+      // initial location, a back/forward entry, a hashchange), but a guard or
+      // a `redirect` record moved it somewhere else: the address bar must show
+      // the route that commits. That entry is REPLACED, never pushed, and its
+      // `history.state` (the router's scroll key included) is kept as it is.
+      const h = (globalThis as { history?: History }).history;
+      this.updateHistory(to, { replace: true, state: h ? h.state : undefined });
     }
     // Advance the navigation generation. Anything asynchronous that captured
     // the previous value has now been superseded and permanently loses the

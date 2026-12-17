@@ -693,6 +693,16 @@ export function bindOwnerScope<A extends unknown[], R>(fn: (...args: A) => R): (
 
 let currentStructOwner: OwnerToken | null = null;
 
+/**
+ * The structural owner in effect now, as an opaque identity (`null` outside
+ * any). Two reads return the same value only while the same owner is current:
+ * `each()` uses it to tell its row's own render from a directive branch built
+ * inside the row. @internal
+ */
+export function currentOwnerToken(): unknown {
+  return currentStructOwner;
+}
+
 // Number of live frozen structural bindings. While it is zero, which is always
 // unless a directive is playing a leave transition, the drain's frozen check is
 // a single compare.

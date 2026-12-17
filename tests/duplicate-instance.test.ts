@@ -137,12 +137,17 @@ describe("duplicate reactive runtime instances", () => {
     console.warn = (...args: unknown[]) => {
       warnings.push(String(args[0]));
     };
+    // A page, not a test worker: under a test runner a same-version duplicate
+    // (a module reset) is silent, see duplicate-instance-reset-modules.test.ts.
+    const vitestMarker = process.env.VITEST;
+    delete process.env.VITEST;
     try {
       loadInstance(); // creates the registry — no warning
       loadInstance(); // duplicate — warns once
       loadInstance(); // duplicate again — guarded, no second warning
     } finally {
       console.warn = original;
+      if (vitestMarker !== undefined) process.env.VITEST = vitestMarker;
     }
 
     const dupWarnings = warnings.filter((w) => w.includes("Multiple instances of the reactive runtime"));
