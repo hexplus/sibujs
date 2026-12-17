@@ -11,6 +11,7 @@ import {
 import { isNode } from "../../utils/isNode";
 import { DEV, devAssert, devWarn, devWarnLazy } from "../dev";
 import { reportError } from "../errors";
+import { renderAsRow } from "../signals/owned";
 import { type Accessor, signal } from "../signals/signal";
 import { captureScope, inScope, keyedScope } from "./adoptScope";
 import { dispose, registerDisposer, withDisposerRollback } from "./dispose";
@@ -435,8 +436,16 @@ export function each<T>(
             // placeholder below takes its place. Resolving the result is part of
             // it: a function-valued `NodeChild` is called right here, in the
             // row's keyed scope, and may allocate and throw too.
-            node = inScope(keyedScope(scope, key), () =>
-              withDisposerRollback(() => resolveNodeChild(render(renderItem, renderIndex))),
+            //
+            // Rendered as the row (see `renderAsRow`): what its render ties to
+            // its lifecycle (`owned()`, `lifecycleScope()`) is released with
+            // the row's node, whichever path disposes it.
+            node = renderAsRow(
+              () =>
+                inScope(keyedScope(scope, key), () =>
+                  withDisposerRollback(() => resolveNodeChild(render(renderItem, renderIndex))),
+                ),
+              registerDisposer,
             );
           } finally {
             resumeTracking();

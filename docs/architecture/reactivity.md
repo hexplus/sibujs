@@ -56,9 +56,11 @@ created in, not removing its nodes, not disposing them. A derivation therefore
 lives exactly as long as its owner says:
 
 - **Short-lived** (a row, a branch, a component instance): tie it to that
-  lifetime when you create it, with `onCleanup(d.dispose, node)`, or create it
-  through `lifecycleScope().own(() => { const d = derived(…); return
-  d.dispose; })`.
+  lifetime when you create it: `owned(derived(…))` (5.2.0) ends it with the
+  `each()` row, `when()` / `match()` branch, route instance or `Suspense`
+  content it is created in; `onCleanup(d.dispose, node)` ends it with a node;
+  after an `await`, capture `lifecycleScope()` first and create it through
+  `scope.own(() => { const d = derived(…); return d.dispose; })`.
 - **Long-lived** (app-wide state): create it once, outside any component, and
   never dispose it, or dispose it when the feature it serves shuts down.
 

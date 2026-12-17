@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SibuJS Router: redirected navigation fixture</title>
+  </head>
+  <body>
+    <main id="outlet"></main>
+
+    <script type="module">
+      // Fixture for tests-browser/router-redirect.spec.ts. The page itself is
+      // the guarded route, so loading it (or going Back to it) while signed
+      // out is redirected by its guard. The query string picks the router mode
+      // and base; sessionStorage carries the signed-in state across reloads.
+      import { createRouter, navigate, Route, route, routerReady } from "../dist/plugins.js";
+
+      const HOME = "/examples/router-redirect.html";
+      const params = new URLSearchParams(location.search);
+      const mode = params.get("mode") === "hash" ? "hash" : "history";
+      const base = params.get("base") ?? "";
+      const signedIn = () => sessionStorage.getItem("signedIn") === "1";
+
+      const page = (name) => () => {
+        const d = document.createElement("div");
+        d.className = "page";
+        d.dataset.page = name;
+        return d;
+      };
+      const guarded = (to) => (signedIn() ? true : `/sign-in?next=${encodeURIComponent(to.path)}`);
+
+      // In history mode the guarded route is the fixture's own path (with the
+      // base stripped); in hash mode it is "/tenants" in the fragment.
+      const ownPath = base ? HOME.slice(base.length) : HOME;
+      createRouter(
+        [
+          { path: ownPath, component: page("tenants"), beforeEnter: guarded },
+          { path: "/tenants", component: page("tenants"), beforeEnter: guarded },
+          { path: "/sign-in", component: page("sign-in") },
+          { path: "/other", component: page("other") },
+          { path: "*", component: page("not-found") },
+        ],
+        { mode, base, scrollBehavior: () => ({ x: 0, y: 0 }) },
+      );
+
+      window.__lengthAtStart = history.length;
+      window.__stateAtStart = JSON.stringify(history.state);
+      window.__navigate = (to) => navigate(to);
+      window.__route = () => {
+        const r = route();
+        const q = new URLSearchParams();
+        for (const [k, vs] of Object.entries(r.queryAll)) for (const v of vs) q.append(k, v);
+        const s = q.toString();
+        return r.path + (s ? `?${s}` : "") + (r.hash ? `#${r.hash}` : "");
+      };
+      routerReady().then(() => {
+        document.getElementById("outlet").appendChild(Route());
+        window.__ready = true;
+      });
+    </script>
+  </body>
+</html>

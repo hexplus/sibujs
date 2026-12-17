@@ -555,6 +555,18 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // within their limits: "signal, div, mount" +8 B, "signal, each, li, ul,
     // mount" +9 B.
     //
+    // Raw cap 102,414 B to 103,618 B and gzip cap 37,506 B to 37,935 B for
+    // `owned()`: work created in a row, branch or route render ends with it, and
+    // `each()` renders each row so that `owned()` and `lifecycleScope()` follow
+    // the row's own end (a row is not a structural owner), also for what a
+    // row's scope registers after an `await`. Measured: raw 102,286 B to
+    // 103,490 B, gzip 37,206 B to 37,635 B (+1,204 B raw, +429 B gzip). The bundled apps, each limit raised by what was measured: "signal,
+    // each, li, ul, mount" 15,641 B to 15,825 B (+184 B), "signal, div, mount"
+    // 13,855 B to 13,874 B (+19 B: the structural owner's identity, published
+    // to other copies of the runtime). "signal only" grew within its limit
+    // (+24 B). The duplicate-runtime warning's test-runner check is `DEV` only
+    // and folds away.
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.

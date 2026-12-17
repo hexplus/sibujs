@@ -71,6 +71,7 @@ interface ReactiveApi {
   settleComputedInputs?: typeof core.settleComputedInputs;
   queueBatchedNotification?: typeof core.queueBatchedNotification;
   drainBatchedNotifications?: typeof core.drainBatchedNotifications;
+  currentOwnerToken?: typeof core.currentOwnerToken;
   version: string;
   __dupWarned?: boolean;
 }
@@ -86,7 +87,23 @@ function resolveReactiveApi(): ReactiveApi {
     // of the reactive runtime was loaded on this page. We delegate to the first
     // copy (reactivity keeps working), but the duplication is wasteful and a
     // sign of a bundler misconfig.
-    if (DEV && !existing.__dupWarned) {
+    //
+    // Not under a test runner when the versions match: `vi.resetModules()` /
+    // `jest.resetModules()` evaluates this module again on purpose, the copies
+    // share one runtime (see above), and the only cost the warning reports,
+    // downloaded bytes, does not exist in a test process. A different version
+    // still warns. Vitest and Jest set `VITEST` / `JEST_WORKER_ID` in every
+    // worker. Written inline behind `DEV`, so production builds drop it with
+    // the rest of the branch.
+    if (
+      DEV &&
+      !existing.__dupWarned &&
+      !(
+        existing.version === _runtimeVersion &&
+        typeof process !== "undefined" &&
+        (process.env?.VITEST != null || process.env?.JEST_WORKER_ID != null)
+      )
+    ) {
       existing.__dupWarned = true;
       devWarn(
         "Multiple instances of the reactive runtime detected on this page " +
@@ -128,6 +145,7 @@ function resolveReactiveApi(): ReactiveApi {
     settleComputedInputs: core.settleComputedInputs,
     queueBatchedNotification: core.queueBatchedNotification,
     drainBatchedNotifications: core.drainBatchedNotifications,
+    currentOwnerToken: core.currentOwnerToken,
     version: _runtimeVersion,
   };
   g[REGISTRY_KEY] = local;
@@ -190,6 +208,16 @@ export const captureFrozen: typeof core.captureFrozen =
       within: () => false,
     }));
 export const holdSubtree: typeof core.holdSubtree = API.holdSubtree ?? (() => () => {});
+// The current structural owner's identity. Additive: an active copy older than
+// 5.2.0 does not publish it, and every read is then `null`, so `owned()` cannot
+// tell a structural owner entered synchronously inside an `each()` row's
+// render from the row itself (a `when()` / `match()` there builds its branch
+// once its anchor is attached, after the row's render, and is not affected).
+// A declaration, not a `const` read of `API`, so bundles that never ask for it
+// drop it.
+export function currentOwnerToken(): unknown {
+  return API.currentOwnerToken?.() ?? null;
+}
 export type { HeldCheck } from "./track-core";
 
 // An older first-loaded copy does not publish the walk: use this copy's, which

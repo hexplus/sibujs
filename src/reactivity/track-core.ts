@@ -693,6 +693,16 @@ export function bindOwnerScope<A extends unknown[], R>(fn: (...args: A) => R): (
 
 let currentStructOwner: OwnerToken | null = null;
 
+/**
+ * The structural owner in effect now, as an opaque identity (`null` outside
+ * any). Two reads return the same value only while the same owner is current:
+ * `each()` uses it to tell its row's own render from a directive branch built
+ * inside the row. @internal
+ */
+export function currentOwnerToken(): unknown {
+  return currentStructOwner;
+}
+
 // Number of live frozen structural bindings. While it is zero, which is always
 // unless a directive is playing a leave transition, the drain's frozen check is
 // a single compare.
@@ -811,6 +821,17 @@ function queueStateCheck(): void {
   });
 }
 
+/** Run `fn` with `tok` as the structural owner, restoring the previous one. */
+function asOwner<T>(tok: OwnerToken | null, fn: () => T): T {
+  const prev = currentStructOwner;
+  currentStructOwner = tok;
+  try {
+    return fn();
+  } finally {
+    currentStructOwner = prev;
+  }
+}
+
 const ALWAYS_ACTIVE: HeldCheck = Object.assign(() => false, {
   state: () => ACTIVE,
   wait: (onActive: () => void) => {
@@ -818,7 +839,10 @@ const ALWAYS_ACTIVE: HeldCheck = Object.assign(() => false, {
     return NOOP;
   },
   onEnd: () => NOOP,
-  run: <T>(fn: () => T): T => fn(),
+  // Captured outside any owner: run as nothing's, whatever owner is current
+  // at the call (another row's or branch's render), as a captured owner that
+  // ended does.
+  run: <T>(fn: () => T): T => asOwner(null, fn),
   onChange: () => NOOP,
   within: () => false,
 });
@@ -859,15 +883,7 @@ export function captureFrozen(): HeldCheck {
         endWatchers.delete(watcher);
       };
     },
-    run: <T>(fn: () => T): T => {
-      const prev = currentStructOwner;
-      currentStructOwner = tok.sub === null ? null : tok;
-      try {
-        return fn();
-      } finally {
-        currentStructOwner = prev;
-      }
-    },
+    run: <T>(fn: () => T): T => asOwner(tok.sub && tok, fn),
     onChange: (listener: (state: OwnerState) => void): (() => void) => {
       const last = state();
       if (last === ENDED) return NOOP;
@@ -1275,15 +1291,7 @@ export function structuralBinding(commit: () => void, ownerNode?: unknown): Stru
   const sub = createBinding(commit, ownerNode, true);
   return {
     stop: sub._dispose as () => void,
-    run: <T>(fn: () => T): T => {
-      const prev = currentStructOwner;
-      currentStructOwner = sub._tok ?? null;
-      try {
-        return fn();
-      } finally {
-        currentStructOwner = prev;
-      }
-    },
+    run: <T>(fn: () => T): T => asOwner(sub._tok ?? null, fn),
     freeze: () => {
       const s = sub as SubWithList & { _disposed?: boolean };
       if (s._disposed || s._frozen) return;
