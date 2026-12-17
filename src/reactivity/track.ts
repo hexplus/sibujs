@@ -216,7 +216,7 @@ export const holdSubtree: typeof core.holdSubtree = API.holdSubtree ?? (() => ()
 // A declaration, not a `const` read of `API`, so bundles that never ask for it
 // drop it.
 export function currentOwnerToken(): unknown {
-  return API.currentOwnerToken ? API.currentOwnerToken() : null;
+  return API.currentOwnerToken?.() ?? null;
 }
 export type { HeldCheck } from "./track-core";
 

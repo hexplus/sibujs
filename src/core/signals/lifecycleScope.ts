@@ -96,7 +96,11 @@ const scopeOwners = /* @__PURE__ */ globalSingleton(
   () => new WeakMap<LifecycleScope, HeldCheck>(),
 );
 
-/** The owner check a scope captured. @internal */
+/**
+ * The lifecycle a scope captured, as an owner check: in an `each()` row, the
+ * row's (it ends when the row is removed or the list's owner ends).
+ * @internal
+ */
 export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
   return scopeOwners.get(scope);
 }
@@ -146,10 +150,17 @@ export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
  *   and the content's as soon as that content is abandoned — `nodes()` threw
  *   or rejected, or what it returned could not be inserted;
  * - in an `each()` row's render (not in a branch the row built), the row's:
- *   it ends when the row is removed or the list is disposed, and pauses with
- *   the list (a row is not paused on its own);
+ *   it ends when the row is removed, the list is disposed or the lifecycle
+ *   around the list ends, and pauses with the list (a row is not paused on its
+ *   own). `pendingContent(scope)` on it
+ *   is cancelled at the row's end, like every registration;
  * - outside any render: none. The scope is always active and never ends; its
- *   registrations behave like the plain primitives.
+ *   registrations behave like the plain primitives created outside a render.
+ *
+ * Registrations always run as the captured lifecycle's, wherever they are
+ * made: a scope used during another component's render (another row, another
+ * branch) does not take that render's lifetime, and one captured outside any
+ * render makes them no owner's.
  *
  * Only what goes through the scope is owned. An `effect()` created after an
  * `await` without it is unowned, and stays so: nothing is installed across
@@ -160,23 +171,51 @@ export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
  * @returns The captured {@link LifecycleScope}.
  */
 export function lifecycleScope(): LifecycleScope {
-  const held = captureFrozen();
-  // An `each()` row is not a structural owner (its list is): the row's own
-  // end is followed alongside the owner's.
+  // An `each()` row is not a structural owner (its list is). In a row, the
+  // lifecycle shares the owner's identity, nesting (`run`, `within`) and
+  // pauses, and ends at the row's end or the owner's, whichever comes first
+  // (the owner's end releases the rows only when it disposes the list's
+  // nodes). That one check is what every registration and
+  // `pendingContent(scope)` follow.
   const row = currentRowFrame();
-  const stateNow = (): number => (row !== null && row.ends === null ? ENDED : held.state());
+  const owner = captureFrozen();
+  const held: HeldCheck =
+    row === null
+      ? owner
+      : Object.assign(() => held.state() !== 0, owner, {
+          state: () => (row.ends === null ? ENDED : owner.state()),
+          // A row ended meanwhile settles it as ended.
+          wait: (onActive: () => void, onEnd: () => void) => owner.wait(() => (ended() ? onEnd : onActive)(), onEnd),
+          // Once, synchronously, at the row's end or the owner's: each drops
+          // the other.
+          onEnd: (onEnd: () => void) => {
+            let dropOwner = NOOP;
+            const dropRow = onRowEnd(row, () => {
+              dropOwner();
+              onEnd();
+            });
+            if (row.ends !== null)
+              dropOwner = owner.onEnd(() => {
+                dropRow();
+                onEnd();
+              });
+            return () => {
+              dropRow();
+              dropOwner();
+            };
+          },
+          onChange: (listener: Parameters<HeldCheck["onChange"]>[0]) => {
+            const drop = owner.onChange(listener);
+            const dropRow = onRowEnd(row, drop);
+            return () => {
+              dropRow();
+              drop();
+            };
+          },
+        });
   // The route scope (and any other owner scope) the render ran in, too.
   const inOwnerScope = bindOwnerScope((fn: () => unknown) => fn());
-  const ended = (): boolean => stateNow() === ENDED;
-  /** `drop`, also called at the row's end. */
-  const withRowEnd = (drop: () => void): (() => void) => {
-    if (row === null) return drop;
-    const dropRow = onRowEnd(row, drop);
-    return () => {
-      dropRow();
-      drop();
-    };
-  };
+  const ended = (): boolean => held.state() === ENDED;
 
   const own = (register: () => () => void): (() => void) => {
     let disposed = false;
@@ -193,19 +232,10 @@ export function lifecycleScope(): LifecycleScope {
       running?.();
     };
     const start = (): void => {
-      dropWait = NOOP;
       if (disposed) return;
       // Watched FIRST: an end during `register` (its first run may switch the
       // branch away) disposes what it created as soon as it returns.
       dropEnd = held.onEnd(dispose);
-      if (row !== null) {
-        const dropOwnerEnd = dropEnd;
-        const dropRowEnd = onRowEnd(row, dispose);
-        dropEnd = () => {
-          dropOwnerEnd();
-          dropRowEnd();
-        };
-      }
       if (disposed) return;
       let created: () => void;
       try {
@@ -215,16 +245,15 @@ export function lifecycleScope(): LifecycleScope {
         // back, so no listener outlives it.
         disposed = true;
         dropEnd();
-        dropEnd = NOOP;
         throw err;
       }
       if (disposed) created();
       else stop = created;
     };
-    const state = stateNow();
-    if (state === ENDED) disposed = true;
-    else if (state === 1) dropWait = held.wait(start, dispose);
-    else start();
+    // Started at once when the lifecycle is active, otherwise when it resumes
+    // or ends; nothing is kept for one that ended.
+    if (ended()) disposed = true;
+    else dropWait = held.wait(start, dispose);
     return dispose;
   };
 
@@ -233,14 +262,12 @@ export function lifecycleScope(): LifecycleScope {
   // to) and the captured lifecycle as the structural owner, so what the hook
   // creates synchronously belongs to it. Nothing stays installed afterwards.
   const onState = (want: number, callback: () => void): (() => void) =>
-    withRowEnd(
-      held.onChange((state) => {
-        if (state === want && !ended()) held.run(() => inRowFrame(row, () => inOwnerScope(callback)));
-      }),
-    );
+    held.onChange((state) => {
+      if (state === want) held.run(() => inRowFrame(row, () => inOwnerScope(callback)));
+    });
 
   const scope: LifecycleScope = {
-    state: () => STATES[stateNow()],
+    state: () => STATES[held.state()],
     own,
     onPause: (callback) => onState(1, callback),
     onResume: (callback) => onState(0, callback),

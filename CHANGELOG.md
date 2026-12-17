@@ -20,9 +20,17 @@ This project follows [Semantic Versioning](https://semver.org/).
     `history.replaceState()` itself after `routerReady()` to correct the
     address bar can delete that code.
   - `lifecycleScope()` called in an `each()` row's render ends when the row is
-    removed or the list is disposed, so what it owns stops with the row,
-    including registrations made after an `await`. It used to live until the
-    list's own owner ended.
+    removed, the list is disposed or the lifecycle around the list ends (also
+    for a list placed outside the branch that built it). What it owns stops
+    with the row, including registrations made after an `await`, and a
+    `pendingContent(scope)` registration on it is cancelled: a removed row no
+    longer holds an entering branch's `waitForContent`. It used to live until
+    the list's own owner ended.
+  - A `lifecycleScope()` captured outside any render runs its registrations as
+    no owner's, also when one is made during another component's render: what
+    it creates is not paused or ended with that render's branch or row, as
+    documented ("the scope is always active and never ends"). It used to take
+    the owner of whatever was rendering at the call.
   - The dev warning "Multiple instances of the reactive runtime" stays silent
     under Vitest and Jest when the second copy is the same version, as after
     `vi.resetModules()` / `jest.resetModules()`. A different version, or a
@@ -37,10 +45,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   released when that lifecycle ends: the `each()` row (removed, or the list
   disposed), the `when()` / `match()` branch, the route instance, or
   `Suspense` content. Outside any (module level, an event handler, after an
-  `await`, an effect re-run) it changes nothing; inside a `lifecycleScope()`'s
-  `own()` it binds to the captured lifecycle. A `derived()` getter is released
-  through its `dispose()`. A server render releases it with the render, and
-  the markup is the same with or without it.
+  `await`, an effect re-run) it changes nothing, and a view
+  `DynamicComponent` swaps is not a lifecycle of its own. Inside a `lifecycleScope()`'s `own()` it binds to the captured
+  lifecycle, never to a row or branch that happens to be rendering when the
+  registration is made. A `derived()` getter is released through its
+  `dispose()`. A server render releases it with the render, and the markup
+  is the same with or without it.
 
 ### Fixed
 

@@ -42,8 +42,10 @@ const INERT: PendingContent = { done: () => {}, cancel: () => {}, settled: true 
  *   holds the enter (and its content joins when it is done); removed, it no
  *   longer does. Disposing the node cancels it;
  * - a {@link LifecycleScope}: it takes part when that lifecycle lies inside
- *   the entering branch (captured in it, or in a route instance or `Suspense`
- *   below it). The lifecycle ending cancels it. This is the form to use when
+ *   the entering branch (captured in it, or in a route instance, `Suspense`
+ *   or `each()` row below it). The lifecycle ending cancels it: for a row's
+ *   scope, the row being removed or its list disposed, so a removed row never
+ *   holds an enter. This is the form to use when
  *   the content is pending BEFORE the node it will render into exists — a
  *   component that starts a request, then builds its DOM when it returns:
  *   capture the scope while rendering and register on it. A scope captured

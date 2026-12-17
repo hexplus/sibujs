@@ -12,7 +12,10 @@ export type Releasable = (() => void) | { dispose(): void };
  * with it. @internal
  */
 export interface RowFrame {
-  /** Release callbacks, oldest first; `null` once the row was released. */
+  /**
+   * Release callbacks, oldest first; `null` once the row was released (removed,
+   * or its list's owner ended).
+   */
   ends: Array<() => void> | null;
 }
 
@@ -63,16 +66,16 @@ export function renderAsRow<T>(render: () => T, attach: (result: T, release: () 
 }
 
 /**
- * Run `fn` as the row `frame`'s own code (`frame` `null`: as nothing's), under
- * the structural owner current now: what `owned()` or `lifecycleScope()` ties
- * to its lifecycle in `fn` ends with the row. `lifecycleScope()` runs a row's
- * later registrations through it. @internal
+ * Run `fn` as the row `frame`'s own code, under the structural owner current
+ * now: what `owned()` or `lifecycleScope()` ties to its lifecycle in `fn` ends
+ * with the row. With `frame` `null`, `fn` runs as no row's, even inside a
+ * row's render. `lifecycleScope()` runs its registrations through it, so a
+ * scope captured elsewhere never inherits the row it is used in. @internal
  */
 export function inRowFrame<T>(frame: RowFrame | null, fn: () => T): T {
-  if (frame === null) return fn();
   const { token, frame: outer } = row;
   row.token = currentOwnerToken();
-  row.frame = frame;
+  row.frame = frame ?? undefined;
   try {
     return fn();
   } finally {
@@ -138,7 +141,8 @@ function releaseRowFrame(frame: RowFrame): void {
  *
  * The lifecycle is the innermost of:
  * - the `each()` row whose render is running: released when the row is
- *   removed (its key leaves the list) or the list is disposed;
+ *   removed (its key leaves the list) or the list is disposed (a list moved
+ *   out of the branch that built it is disposed with its new parent);
  * - the `when()` / `match()` branch: released when the branch is replaced
  *   (with a `transition`, when its leave ends);
  * - the route instance: released when the outlet replaces or disposes it;
@@ -147,7 +151,11 @@ function releaseRowFrame(frame: RowFrame): void {
  *
  * Outside all of them (module level, an event handler, after an `await`, an
  * effect or watch callback running again) there is no lifecycle, and
- * `resource` keeps living as it does without `owned()`. To own work created
+ * `resource` keeps living as it does without `owned()`. In an effect or watch
+ * body, release per run with the run's `onCleanup` instead: only its first
+ * run sees the enclosing lifecycle. A view `DynamicComponent` swaps is not a
+ * lifecycle of its own: there, `resource` lives until the `DynamicComponent`
+ * (or the lifecycle around it) ends. To own work created
  * after an `await`, capture the lifecycle first with `lifecycleScope()` and
  * create it in `scope.own(() => ...)`, where `owned()` also binds to the
  * captured lifecycle (to the row, in an `each()` row). Work an effect creates
