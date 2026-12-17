@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [5.2.0] - Unreleased
+## [5.2.0] - 2026-12-16
 
 ### Upgrade notes
 
