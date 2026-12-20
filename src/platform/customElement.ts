@@ -3,7 +3,8 @@
 // ============================================================================
 
 import { reportError } from "../core/errors";
-import { dispose, disposeNodeOwn, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, disposeNodeOwn, replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { isBlockedElement } from "../utils/elementPolicy";
 import { isEventHandlerAttr } from "../utils/sanitize";
 import { setSafeAttribute } from "../utils/setSafeAttribute";
@@ -186,7 +187,7 @@ export function defineElement(
 
       let el: HTMLElement;
       try {
-        el = withDisposerRollback(() => {
+        el = renderRoot(() => {
           const built = component(props, this);
           // Disconnected while the component ran (it removed its own host): the
           // disconnect teardown has already run, so this render must not

@@ -46,6 +46,7 @@ const CORE_MARKERS = {
   "focus lost on rebuild": "discarded the focused element",
   "ambiguous focus identity": "several elements in the rebuilt subtree",
   "when() element-branch reuse": "branch was given as an element",
+  "when() cached-node reuse": "It was DISPOSED when the branch left",
   // Emitted by tagFactory and the style sanitizer once their warning caches
   // fill up, so it belongs with the core diagnostics.
   "warning cap notice": "suppressing further",
@@ -72,6 +73,7 @@ const CORE_MARKERS = {
 
 const PLUGIN_MARKERS = {
   "duplicate reactive runtime": "Multiple instances of the reactive runtime",
+  "missing i18n param": "which was not passed, so it renders empty",
 } as const;
 
 describe("dev diagnostics are stripped from production builds", () => {

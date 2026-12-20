@@ -31,8 +31,9 @@
 
 import { DEV } from "../core/dev";
 import { type AdoptScope, type AdoptSink, inAdoptScope, inScope } from "../core/rendering/adoptScope";
-import { dispose, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose } from "../core/rendering/dispose";
 import { beginHydration, inHydration } from "../core/rendering/hydrationHooks";
+import { renderRoot } from "../core/rendering/root";
 import { resolveAttributeValue } from "../utils/sanitize";
 import { describeNodePath } from "./ssrAsync";
 
@@ -928,7 +929,7 @@ export async function hydrateAdopt(
   try {
     // A render transaction: a component that throws releases the bindings and
     // listeners it attached, on claimed server elements as on fresh ones.
-    tree = inHydration(hydration, () => inScope(rootScope, () => withDisposerRollback(component)));
+    tree = inHydration(hydration, () => inScope(rootScope, () => renderRoot(component)));
     // The root: in place when it was claimed; otherwise placed at the start.
     if (tree.parentNode !== container) {
       if (tree.nodeType === 1 && !session.claimed.has(tree as Element)) {

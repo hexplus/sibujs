@@ -1,6 +1,7 @@
 import { globalSingleton } from "../../utils/globalSingleton";
 import { DEV, devWarn } from "../dev";
 import { reportError } from "../errors";
+import { collectCreated } from "./adoptScope";
 import { isHydrating } from "./hydrationHooks";
 
 // ---------------------------------------------------------------------------
@@ -228,6 +229,44 @@ export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void
   if (kept) for (const entry of captured) kept.push(entry);
   captured.length = 0;
   return result;
+}
+
+/**
+ * {@link withDisposerRollback}, reporting whether the node `build` returned was
+ * created by it. `fresh(node)` is false only on evidence: no builder created
+ * the node during the build, and something in it held a teardown before. A
+ * node of unknown origin (`document.createElement`, a clone) with nothing to
+ * tear down but what the build registered counts as created here: disposing
+ * it destroys nothing older.
+ *
+ * @internal
+ */
+export function createdDuring<T>(build: (fresh: (node: Node) => boolean) => T): T {
+  const born = new Set<Node>();
+  return collectCreated(born, () =>
+    withDisposerRollback(() => {
+      const frame = currentDisposerCapture() as DisposerCapture;
+      return build((node) => {
+        if (born.has(node)) return true;
+        // The oldest teardown decides for a node; its own decide for the root.
+        const since = (n: Node): boolean | undefined => {
+          const first = elementDisposers.get(n)?.[0];
+          return first && frame.entries.some((entry) => entry[0] === n && entry[1] === first);
+        };
+        const root = since(node);
+        if (root !== undefined) return root;
+        let older = false;
+        const stack = Array.from(node.childNodes);
+        for (let n = stack.pop(); n; n = stack.pop()) {
+          const known = since(n);
+          if (known) return true;
+          if (known === false) older = true;
+          stack.push(...Array.from(n.childNodes));
+        }
+        return !older;
+      });
+    }),
+  );
 }
 
 /** Thrown inside a transaction only to make it roll back. */

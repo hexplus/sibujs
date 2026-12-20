@@ -296,6 +296,16 @@ export type GuardResult = boolean | string | Promise<boolean | string>;
  * A route's `beforeEnter` guard: `true` lets the navigation through, `false`
  * cancels it, a string redirects to that target.
  *
+ * A cancelled Back / Forward (or any move the browser made first, such as a
+ * `hashchange`) returns the browser to the entry of the route that stays, so
+ * the address bar, a reload and a copied link keep showing it. With the
+ * Navigation API (`navigation.traverseTo`) that is the very entry, and the
+ * history list is untouched. Without it the current URL is pushed again on top
+ * of the entry the browser moved to: after a refused Back that is the same
+ * list, less any entries ahead of it. The same holds for a navigation that
+ * fails (a guard that throws or times out), and for `beforeEach` /
+ * `beforeResolve`.
+ *
  * A redirect writes history as the navigation it redirects would have: a
  * `push()` pushes one entry (at the target), a `replace()` replaces. When the
  * navigation resolves the URL the browser is already on (the page load, a
@@ -583,6 +593,24 @@ const ABORT_ROUTER_DESTROYED = "sibu:router-destroyed";
 
 /** History-state property holding the router's scroll key for an entry (see `scrollBehavior`). */
 const SCROLL_ENTRY_STATE_KEY = "__sibuRouterScrollKey";
+
+/** What the router uses of the Navigation API, where there is one. */
+interface NavigationApi {
+  readonly currentEntry: { readonly key: string } | null;
+  entries(): ReadonlyArray<{ readonly key: string }>;
+  traverseTo(key: string): { readonly committed: Promise<unknown>; readonly finished: Promise<unknown> };
+  addEventListener(type: "currententrychange", listener: (event: EntryChange) => void): void;
+  removeEventListener(type: "currententrychange", listener: (event: EntryChange) => void): void;
+}
+interface EntryChange {
+  readonly navigationType: string | null;
+  readonly from: { readonly key: string } | null;
+}
+
+function navigationApi(): NavigationApi | null {
+  const nav = (globalThis as { navigation?: Partial<NavigationApi> }).navigation;
+  return typeof nav?.traverseTo === "function" ? (nav as NavigationApi) : null;
+}
 
 /** One `SibuRouter.navigate()` call; see `latestNavigation`. */
 interface NavigationAttempt {
@@ -1559,6 +1587,18 @@ export class SibuRouter {
   private scrollKeySeq = 0;
   private readonly scrollKeyPrefix = Date.now().toString(36);
 
+  // The browser moves first on Back / Forward (and on a fragment change), and
+  // the guards answer later. While `away`, it is on an entry no navigation has
+  // been accepted for; one that fails then returns it to the current route's
+  // entry (see `returnToEntry`).
+  private away = false;
+  /** The `history.state` of the last accepted entry; `null` until a navigation commits. */
+  private home: { state: unknown } | null = null;
+  /** Navigation API only: the entry to return to, the one left last, and the one being returned to. */
+  private homeKey: string | null = null;
+  private leftKey: string | null = null;
+  private returningTo: string | null = null;
+
   /**
    * What the initial navigation did, for a server render's HTTP status: the
    * result, and the status of the first redirect hop it took (a `redirect`
@@ -1640,14 +1680,18 @@ export class SibuRouter {
       // The entry the page started on gets its scroll key now, so the first
       // Back to it can be handed its position.
       this.enterHistoryEntry(false);
-      if (this.options.mode === "history") {
-        const popstateHandler = () => this.handleLocationChange(true, false, this.enterHistoryEntry(true));
-        window.addEventListener("popstate", popstateHandler);
-        this.cleanup.push(() => window.removeEventListener("popstate", popstateHandler));
-      } else {
-        const hashHandler = () => this.handleLocationChange(true, false, this.enterHistoryEntry(true));
-        window.addEventListener("hashchange", hashHandler);
-        this.cleanup.push(() => window.removeEventListener("hashchange", hashHandler));
+      const moved = this.options.mode === "history" ? "popstate" : "hashchange";
+      const moveHandler = () => this.followBrowser();
+      window.addEventListener(moved, moveHandler);
+      this.cleanup.push(() => window.removeEventListener(moved, moveHandler));
+      const nav = navigationApi();
+      if (nav) {
+        // Delivered before `popstate`, whoever wrote the entry being left.
+        const entryHandler = (event: EntryChange) => {
+          if (event.navigationType !== "replace") this.leftKey = event.from?.key ?? null;
+        };
+        nav.addEventListener("currententrychange", entryHandler);
+        this.cleanup.push(() => nav.removeEventListener("currententrychange", entryHandler));
       }
     }
 
@@ -1755,6 +1799,63 @@ export class SibuRouter {
     }).catch((err) => {
       console.error("[Router] Error during location change navigation:", err);
     });
+  }
+
+  /** The browser moved to another history entry by itself: navigate to it. */
+  private followBrowser(): void {
+    const returning = this.returningTo;
+    this.returningTo = null;
+    if (returning !== null && navigationApi()?.currentEntry?.key === returning) {
+      // Back on the current route's entry (see `returnToEntry`): nothing to
+      // navigate, and the position of the refused entry is not this one's.
+      this.enterHistoryEntry(false);
+      this.acceptEntry();
+      return;
+    }
+    // Moved again before the guards answered: the entry to return to stays.
+    if (!this.away) this.homeKey = this.leftKey;
+    this.away = true;
+    void this.handleLocationChange(true, false, this.enterHistoryEntry(true));
+  }
+
+  /** The browser's entry is the current route's. */
+  private acceptEntry(): void {
+    this.away = false;
+    this.returningTo = null;
+    this.home = { state: (globalThis as { history?: History }).history?.state };
+  }
+
+  /**
+   * A navigation failed and none is in flight: if the browser had already moved
+   * for it, take it back to the entry of the route that stays.
+   */
+  private returnToEntry(): void {
+    if (!this.away || this.home === null || this.returningTo !== null) return;
+    if (this.destroyed || this.navigator.isNavigating) return;
+    const nav = navigationApi();
+    const key = this.homeKey;
+    try {
+      if (nav && key !== null && nav.entries().some((entry) => entry.key === key)) {
+        this.returningTo = key;
+        const { committed, finished } = nav.traverseTo(key);
+        // Another traversal took over, or it was refused: not returning any more.
+        committed.catch(() => {
+          if (this.returningTo === key) this.returningTo = null;
+        });
+        finished.catch(() => {});
+        return;
+      }
+      // The current viewport is not the refused entry's: nothing to save.
+      this.scrollEntryKey = null;
+      this.updateHistory(
+        untracked(() => this.currentRouteGetter()),
+        { state: this.home.state },
+      );
+      this.acceptEntry();
+    } catch (error) {
+      this.returningTo = null;
+      console.error("[Router] could not restore the address bar after a refused navigation:", error);
+    }
   }
 
   /** Whether the router records scroll positions per history entry (see `scrollEntryKey`). */
@@ -1930,6 +2031,7 @@ export class SibuRouter {
     attempt.result = this.attemptNavigation(to, attempt.options);
     const result = await attempt.result;
     this.settleBootstrap();
+    if (!result.success) this.returnToEntry();
     // Only a genuine fault: a guard's refusal, a supersession or a duplicate is
     // an expected outcome, not an error.
     if (!result.success && result.reason === "error" && result.failure.error && this.errorHooks.size > 0) {
@@ -1987,7 +2089,10 @@ export class SibuRouter {
           if (options.traverseTo !== undefined && this.options.mode === "memory") {
             this.memoryIndex = options.traverseTo;
           }
-          if (options.traversal) this.handleScrollBehavior(toContext, from, options.savedPosition ?? null);
+          if (options.traversal) {
+            this.acceptEntry();
+            this.handleScrollBehavior(toContext, from, options.savedPosition ?? null);
+          }
           throw new NavigationFailureError("duplicated", from, toContext, undefined, "duplicate");
         }
 
@@ -2181,6 +2286,7 @@ export class SibuRouter {
       const h = (globalThis as { history?: History }).history;
       this.updateHistory(to, { replace: true, state: h ? h.state : undefined });
     }
+    this.acceptEntry();
     // Advance the navigation generation. Anything asynchronous that captured
     // the previous value has now been superseded and permanently loses the
     // right to commit into the DOM.

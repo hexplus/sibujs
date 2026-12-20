@@ -3,7 +3,8 @@
  * Provides integration with Jest, Cypress, and Playwright.
  */
 
-import { dispose, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { styleKeyToProperty } from "../utils/styleKey";
 import { queryAllByAttribute, queryByAttribute } from "./queries";
 
@@ -54,7 +55,7 @@ export function createJestAdapter() {
         container.setAttribute("data-testenv", "jest");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
+      const element = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(element);
       return { element, container };
     },
@@ -203,7 +204,7 @@ export function createCypressAdapter() {
         container.setAttribute("data-testenv", "cypress");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
+      const element = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(element);
       let unmounted = false;
       const unmount = () => {
@@ -311,7 +312,7 @@ export function createUniversalAdapter() {
         container.setAttribute("data-testenv", "universal");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
+      const element = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(element);
       return { element, container };
     },

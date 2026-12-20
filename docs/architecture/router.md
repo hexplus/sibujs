@@ -611,6 +611,7 @@ advanced, and both are checked at the commit boundary.
 | `push(to)` / `navigate(to)` | `history.pushState` — one new entry |
 | `replace(to)` | `history.replaceState` — no new entry |
 | `popstate` (back/forward) | navigates with history updates suppressed — **no new entry** |
+| `popstate`, refused or failed | the browser returns to the entry of the route that stays: that very entry with the Navigation API, otherwise the current URL is pushed again |
 | superseded navigation | nothing |
 | navigation after teardown | nothing |
 

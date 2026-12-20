@@ -147,10 +147,15 @@ function releaseRowFrame(frame: RowFrame): void {
  *   (with a `transition`, when its leave ends);
  * - the route instance: released when the outlet replaces or disposes it;
  * - `Suspense` content: released with the boundary, or as soon as the content
- *   is abandoned.
+ *   is abandoned;
+ * - the root: what `mount()`, `hydrate()`, `createMicroApp()`, a
+ *   `defineElement()` element, a server render or `render()` of
+ *   `sibujs/testing` rendered. Released by `unmount()`, or whatever else
+ *   disposes the root.
  *
  * Outside all of them (module level, an event handler, after an `await`, an
- * effect or watch callback running again) there is no lifecycle, and
+ * effect or watch callback running again, a tree built before it is handed to
+ * `mount()`: `mount(App(), el)`) there is no lifecycle, and
  * `resource` keeps living as it does without `owned()`. In an effect or watch
  * body, release per run with the run's `onCleanup` instead: only its first
  * run sees the enclosing lifecycle. A view `DynamicComponent` swaps is not a

@@ -13,7 +13,7 @@ import { reportError } from "../errors";
 import { isServer } from "../ssr-context";
 import { captureScope, inScope } from "./adoptScope";
 import { type DirectiveTransition, HARD_CAP_MS, now, type PhaseRun, runPhase } from "./branchTransition";
-import { dispose, registerDisposer, withDisposerRollback } from "./dispose";
+import { createdDuring, dispose, registerDisposer } from "./dispose";
 import { captureFocusWithin, type FocusPolicy, type FocusSnapshot, restoreFocusWithin } from "./focusPreservation";
 import {
   anyPending,
@@ -174,10 +174,17 @@ interface Branch {
   /** Whether the directive produced it (and so disposes it). See `resolveBranch`. */
   owned: boolean;
   /**
+   * The lifecycle its build ran in ends with the branch: one the directive
+   * produced, or a node that existed before the factory returned it, which is
+   * not disposed, but what the call itself tied to the branch still ends.
+   */
+  scoped: boolean;
+  /**
    * The structural owner its subscribers were created under: the branch's
    * lifecycle (see `lifecycleScope`). Every branch the directive built has
-   * one, with or without a transition; a bare branch has one only while it is
-   * leaving after it was taken back (it keeps the one it was reclaimed with).
+   * one, with or without a transition, and so has a factory's call that
+   * returned a node built elsewhere; a node the factory cached itself keeps,
+   * once taken back while leaving, the one it was reclaimed with.
    */
   owner: StructuralBinding | null;
   /** Transitions only: the enter or leave in progress. */
@@ -212,6 +219,10 @@ const detachedRanges = new WeakMap<Node, Node[]>();
 // while it is off the page. Re-attaching takes the fragment's CURRENT content.
 const parked = new WeakMap<Node, DocumentFragment>();
 
+// Nodes a directive disposed, for the reuse warning: one that comes back after
+// that has lost its bindings. Filled in development only.
+const disposedBranches = /* @__PURE__ */ new WeakSet<Node>();
+
 // How many microtask turns an enter waits for nested first renders (a nested
 // directive's branch can hold another renderer that renders a turn later).
 // Bounded, so content that never renders cannot hold the enter.
@@ -227,14 +238,21 @@ const NOOP = (): void => {};
  * directions: dispose a node the caller still holds and its reactive bindings
  * die with no error; fail to dispose one nobody else references and its
  * bindings leak. The rule is that a directive owns only what it produced —
- * a node returned by a factory, or a text node built from a primitive.
+ * a node a factory CREATED, or a text node built from a primitive.
  *
- * A factory that closes over ONE element and returns it every time (`() => el`)
- * is the element form wearing a function's clothes. It is detected on the
- * second attach and demoted to unowned, which stops repeated disposal; the
- * first switch-away has already disposed it, so the dev warning names the fix.
+ * A factory that closes over an element built outside it (`() => el`) is the
+ * element form wearing a function's clothes: `fresh` (see `createdDuring`)
+ * recognises it at its first attach, and it is never disposed, as a bare
+ * element is not. A factory that creates a node and returns the same one again
+ * (a cache) is detected only on the second attach: the first switch-away has
+ * already disposed it, so the dev warning says so and names the fix.
  */
-function resolveBranch(branch: NodeChild, attachedOnce: WeakSet<Node>, where: string): Branch | null {
+function resolveBranch(
+  branch: NodeChild,
+  fresh: (node: Node) => boolean,
+  attached: WeakMap<Node, boolean>,
+  where: string,
+): Branch | null {
   // A function branch is a FACTORY and is invoked; anything else is already
   // the content. `NodeChild` includes `() => NodeChild`, so this one check
   // covers thunks, accessors, elements, strings and numbers alike.
@@ -243,14 +261,16 @@ function resolveBranch(branch: NodeChild, attachedOnce: WeakSet<Node>, where: st
 
   const node = isNode(result) ? result : document.createTextNode(String(result));
   const handedIn = node === (branch as unknown as Node);
-  const seenBefore = attachedOnce.has(node);
-  const owned = !handedIn && !seenBefore;
+  const seenBefore = attached.has(node);
+  const owned = !handedIn && !seenBefore && fresh(node);
+  // A node built outside the factory, at its first attach or a later one.
+  const foreign = !handedIn && !owned && attached.get(node) !== true;
 
   // Recorded unconditionally. Ownership must not depend on the build mode: if
   // this bookkeeping were dev-only, a `() => stableEl` factory would be treated
   // as unowned in dev and disposed in production — the worst kind of bug, one
   // that only exists in the build nobody debugs.
-  attachedOnce.add(node);
+  if (!seenBefore) attached.set(node, owned);
 
   if (seenBefore) {
     // Lazy so the branch-dependent text is composed only in dev; see
@@ -259,9 +279,14 @@ function resolveBranch(branch: NodeChild, attachedOnce: WeakSet<Node>, where: st
       () =>
         `${where}: ${handedIn ? "a branch was given as an element rather than a function" : "a branch factory returned a node it had already returned"}, ` +
         "so the SAME node is being re-attached — any state it accumulated while detached (input value, scroll " +
-        "position, classes set imperatively) comes back with it. Its reactive bindings are left intact rather than " +
-        "disposed, because the node is not this directive's to tear down. Return a FRESH node per call " +
-        "(`() => div(…)`) for rebuild semantics, or keep this form deliberately when the reuse is what you want.",
+        "position, classes set imperatively) comes back with it. " +
+        (disposedBranches.has(node)
+          ? "It was DISPOSED when the branch left, because the factory created it, so any reactive bindings it had " +
+            "are gone. Return a FRESH node per call (`() => div(…)`), or build the node outside the factory to keep " +
+            "it alive across switches."
+          : "Its reactive bindings are left intact rather than " +
+            "disposed, because the node is not this directive's to tear down. Return a FRESH node per call " +
+            "(`() => div(…)`) for rebuild semantics, or keep this form deliberately when the reuse is what you want."),
     );
   }
 
@@ -286,6 +311,7 @@ function resolveBranch(branch: NodeChild, attachedOnce: WeakSet<Node>, where: st
     starts,
     nodes,
     owned,
+    scoped: owned || foreign,
     owner: null,
     phase: null,
     restore: null,
@@ -347,9 +373,10 @@ function insertBranch(anchor: Comment, nodes: Node[], live: () => boolean): bool
 }
 
 /**
- * Retire a branch: disposed when the directive BUILT it (a factory call or a
- * text node), detached either way. A bare element the caller handed in is
- * never disposed — its bindings belong to whoever created it. Shared by the
+ * Retire a branch: disposed when the directive BUILT it (a node the factory
+ * created, or a text node), detached either way. A node built elsewhere, handed
+ * in bare or returned by the factory, is never disposed: its bindings belong
+ * to whoever created it. Shared by the
  * branch switch, the end of a leave, and the anchor teardown.
  *
  * Once only: a teardown that runs while a switch is retiring, leaving or
@@ -385,11 +412,15 @@ function releaseBranch(branch: Branch): void {
   // fragment object (`onCleanup(fn, fragment)`) runs after its nodes', once.
   // The fragment is empty by now, so this reaches only its own registrations.
   if (branch.owned && branch.source.nodeType === 11) dispose(branch.source);
-  // An owned branch ENDS here: its owner is disposed, and work waiting on it
-  // learns it will never resume. A branch the caller holds (a bare element
-  // re-attached after a reclaim) lives on, so its owner only resumes.
+  devWarnLazy(() => {
+    if (branch.owned) disposedBranches.add(branch.source);
+    return "";
+  });
+  // The build's lifecycle ENDS here: its owner is disposed, and work waiting on
+  // it learns it will never resume. A cached node re-attached after a reclaim
+  // lives on, so its owner only resumes.
   if (branch.owner !== null) {
-    if (branch.owned) branch.owner.stop();
+    if (branch.scoped) branch.owner.stop();
     else branch.owner.thaw?.();
     branch.owner = null;
   }
@@ -585,9 +616,10 @@ function directive(
   // queued initial render below would still run the branch factory and insert
   // DOM after teardown, outside the disposal traversal that already completed.
   let disposed = false;
-  // Tracks whether a bare-element branch has already been attached once, so the
-  // reuse warning fires on genuine reuse rather than on first render.
-  const attachedOnce = new WeakSet<Node>();
+  // The nodes attached so far, and whether the directive owned each at its
+  // first attach: the reuse warning fires on genuine reuse rather than on
+  // first render, and a node built elsewhere is told from a cached one.
+  const attached = new WeakMap<Node, boolean>();
 
   // Transitions only: branches playing their leave, oldest first, and an
   // `out-in` build waiting for them to finish.
@@ -633,7 +665,7 @@ function directive(
     try {
       // A factory that throws returns no node to dispose, so what it bound
       // before throwing is released here.
-      built = inBranch(() => withDisposerRollback(() => resolveBranch(branch, attachedOnce, name)));
+      built = inBranch(() => createdDuring((fresh) => resolveBranch(branch, fresh, attached, name)));
     } catch (err) {
       owner.stop();
       throw err;
@@ -644,7 +676,7 @@ function directive(
     }
     // A bare branch owns nothing: the owner is given back once it is in
     // place (a reclaimed one keeps its own, below).
-    const ownsOwner = built.owned;
+    const ownsOwner = built.scoped;
     if (ownsOwner) built.owner = owner;
     // The factory is application code: it may have disposed the directive,
     // or switched it — whatever the newer switch rendered, nothing included.
@@ -654,6 +686,9 @@ function directive(
       return null;
     }
     let reclaimed: Branch | null = null;
+    // The lifecycle of the call a reclaimed `() => el` came from: that call is
+    // over, and this one's takes its place.
+    let ending: StructuralBinding | null = null;
     if (tr) {
       // Back to a branch that is still leaving (a bare element or fragment
       // re-attached): cancel its leave and take it back as is.
@@ -664,7 +699,8 @@ function directive(
         // not ended), so what it skipped re-runs and work waiting on it
         // continues. It keeps owning the subtree, and freezes again if the
         // branch leaves again.
-        built.owner = reclaimed.owner;
+        if (ownsOwner) ending = reclaimed.owner;
+        else built.owner = reclaimed.owner;
         reclaimed.owner = null;
         break;
       }
@@ -683,6 +719,7 @@ function directive(
         const unhold = prev.unhold;
         prev.unhold = null;
         // Resuming runs what the owner skipped: application code.
+        (ending as StructuralBinding | null)?.stop();
         built.owner?.thaw?.();
         unhold?.();
         // Its range as it is NOW, read synchronously: a nested directive that
@@ -1222,7 +1259,10 @@ function directive(
  *
  * Each branch may be a THUNK (rebuilt on every condition change) or a bare
  * element/value (attached as-is, and re-attached unchanged on every later
- * change). Both shapes are accepted so that `when` and {@link show} take the
+ * change). A thunk that returns a node built outside it (`() => field`) is the
+ * bare form: the node keeps its bindings across switches, and whoever built it
+ * disposes it. One that caches a node it creates itself gets it back disposed,
+ * with a dev warning. Both shapes are accepted so that `when` and {@link show} take the
  * same arguments; a bare element used to be accepted and then silently render
  * nothing, because the directive called it as a function only.
  *

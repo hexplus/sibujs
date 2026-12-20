@@ -1,6 +1,7 @@
 import { reportError } from "../core/errors";
 import { dispose, registerDisposer, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
 import { div, span } from "../core/rendering/html";
+import { renderRoot } from "../core/rendering/root";
 import type { Component } from "../core/rendering/types";
 import { signal } from "../core/signals/signal";
 import { bindOwnerScope } from "../reactivity/track";
@@ -93,7 +94,7 @@ export function createMicroApp(config: MicroAppConfig): MicroApp {
     // emptied container. Built as a render transaction, as `mount()` does: a
     // factory that throws releases the bindings and listeners it created
     // before throwing, which nothing else could reach.
-    const el = withDisposerRollback(component);
+    const el = renderRoot(component);
 
     // Replace through the disposal-aware primitive. A bare `replaceChildren()`
     // detaches the outgoing tree without running SibuJS teardown, so every

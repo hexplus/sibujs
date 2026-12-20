@@ -18,8 +18,10 @@
 
 import { DEV } from "../core/dev";
 import { inScope } from "../core/rendering/adoptScope";
-import { beginDisposerCapture, dispose, endDisposerCapture, withDisposerRollback } from "../core/rendering/dispose";
+import { beginDisposerCapture, dispose, endDisposerCapture } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { assertRequestIsolation, getRequestStore, type PendingWork, runInSSRContext } from "../core/ssr-context";
+import { captureFrozen, structuralBinding } from "../reactivity/track";
 import { collectTransfer } from "../utils/transfer";
 import { createServerAdoptScope } from "./hydrateAdopt";
 import { ensureServerDom, explainServerError, watchBrowserApis } from "./serverDom";
@@ -323,7 +325,7 @@ async function renderCore(input: Node | (() => Node), options: AsyncRenderOption
     // A transaction: a root that throws after allocating (a reactive element,
     // a registered cleanup) releases what it registered. Nothing else can — no
     // tree was returned to dispose.
-    root = typeof input === "function" ? withDisposerRollback(() => inScope(scope, input)) : input;
+    root = typeof input === "function" ? renderRoot(() => inScope(scope, input)) : input;
   } catch (err) {
     if (store) store.errors = undefined;
     throw explainServerError(err);
@@ -411,12 +413,19 @@ function inRequest<T>(api: string, fn: () => Promise<T>): Promise<T> {
  * WITHIN the render still roll back into its own root. The asynchronous rest
  * runs outside any transaction anyway.
  *
+ * Nor is it part of that root's lifecycle (see `renderRoot`): it starts outside
+ * any, so the other render ending does not end this one.
+ *
  * @internal
  */
 export function ownRender<T>(start: () => T): T {
   const isolated = beginDisposerCapture(null);
+  // What runs under a lifecycle that ended runs as nobody's.
+  const none = structuralBinding(() => {});
+  const outside = none.run(() => captureFrozen());
+  none.stop();
   try {
-    return start();
+    return outside.run(start);
   } finally {
     if (isolated) endDisposerCapture();
   }
