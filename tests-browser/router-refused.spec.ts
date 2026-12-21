@@ -3,6 +3,8 @@
  * to the entry of the route that stays. With the Navigation API it is that very
  * entry: nothing is pushed, and the entries on both sides are kept. Without it
  * (deleted before the page's scripts run) the current URL is pushed again.
+ * The browser's way back can itself be cancelled by a navigation started
+ * meanwhile: that navigation then decides where the page ends up.
  * Fixture: examples/router-redirect.html.
  */
 import { expect, type Page, test } from "@playwright/test";
@@ -71,6 +73,86 @@ test("an entry the app pushed itself is the one returned to", async ({ page }) =
   await traverse(page, -2);
   expect(await where(page)).toMatchObject({ route: "/other", url: "/other?panel=open" });
   expect(await page.evaluate(() => history.state.mine)).toBe(1);
+});
+
+/**
+ * Run `action` as soon as the router starts taking the browser back to the
+ * route that stays, before that traversal commits. Returns how the traversals
+ * the router started settled ("pending" when the browser never settles them).
+ */
+const whileReturning = (page: Page, action: () => void) =>
+  page.evaluate((source) => {
+    type Traversal = { committed: Promise<unknown> };
+    const w = window as never as { navigation: { traverseTo(key: string): Traversal }; __returns: string[] };
+    const nav = w.navigation;
+    const traverseTo = nav.traverseTo.bind(nav);
+    let pending: (() => void) | null = new Function(`(${source})()`) as () => void;
+    w.__returns = [];
+    nav.traverseTo = (key) => {
+      const traversal = traverseTo(key);
+      const at = w.__returns.push("pending") - 1;
+      traversal.committed.then(
+        () => (w.__returns[at] = "committed"),
+        (error: Error) => (w.__returns[at] = error.name),
+      );
+      const run = pending;
+      pending = null;
+      run?.();
+      return traversal;
+    };
+  }, action.toString());
+const returns = (page: Page) => page.evaluate(() => (window as never as { __returns: string[] }).__returns);
+/** The route shown is the one in the address bar. */
+const agree = async (page: Page) => {
+  const now = await where(page);
+  expect(now.route).toBe(now.url);
+  return now;
+};
+/** A later refused Back still returns: no traversal is left marked as in flight. */
+const stillReturns = async (page: Page) => {
+  await refuse(page, false);
+  await go(page, "/tenants?again=1");
+  await refuse(page, true);
+  await traverse(page, -1);
+  expect(await where(page)).toMatchObject({ route: "/tenants?again=1", url: "/tenants?again=1" });
+};
+
+test("a navigation started while the browser is being returned decides instead", async ({ page }) => {
+  await open(page);
+  test.skip(!(await page.evaluate(() => "navigation" in window)), "needs the Navigation API");
+  await go(page, "/tenants");
+  await go(page, "/other");
+  await whileReturning(page, () => {
+    const w = window as never as Fixture;
+    w.__refuse = false;
+    void w.__navigate("/sign-in");
+  });
+  await refuse(page, true);
+  await traverse(page, -1);
+  // Chromium and WebKit cancel the way back; Firefox leaves it unsettled.
+  expect((await returns(page)).length).toBe(1);
+  expect(await returns(page)).not.toEqual(["committed"]);
+  expect((await agree(page)).route).toBe("/sign-in");
+  await stillReturns(page);
+});
+
+test("a Back pressed while the browser is being returned", async ({ page }) => {
+  await open(page);
+  test.skip(!(await page.evaluate(() => "navigation" in window)), "needs the Navigation API");
+  await go(page, "/tenants");
+  await go(page, "/other");
+  await whileReturning(page, () => {
+    (window as never as Fixture).__refuse = false;
+    history.back();
+  });
+  await refuse(page, true);
+  await traverse(page, -1);
+  // WebKit cancels the way back and moves one entry further back; Chromium
+  // and Firefox complete it and drop that Back. Either way the page and the
+  // address agree.
+  expect((await returns(page)).length).toBe(1);
+  await agree(page);
+  await stillReturns(page);
 });
 
 test("hash mode", async ({ page }) => {
