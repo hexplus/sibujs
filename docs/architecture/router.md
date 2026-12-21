@@ -611,8 +611,16 @@ advanced, and both are checked at the commit boundary.
 | `push(to)` / `navigate(to)` | `history.pushState` — one new entry |
 | `replace(to)` | `history.replaceState` — no new entry |
 | `popstate` (back/forward) | navigates with history updates suppressed — **no new entry** |
+| `popstate`, refused or failed | the browser returns to the entry of the route that stays: that very entry with the Navigation API, otherwise the current URL is pushed again |
 | superseded navigation | nothing |
 | navigation after teardown | nothing |
+
+Without the Navigation API, the entry pushed after a refused Back or Forward
+carries the `history.state` the router recorded when it last accepted a
+navigation. A `history.replaceState()` the app made on that entry afterwards
+is not carried over: the browser has already left that entry, and a page
+cannot read the state of an entry it is not on. With the Navigation API the
+browser returns to the entry itself, so its state is kept as it was.
 
 Programmatic navigation, browser navigation, and history mutation are kept
 distinct so a `popstate` cannot feed back into a `pushState` and manufacture

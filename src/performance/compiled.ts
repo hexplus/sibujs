@@ -10,6 +10,7 @@
 // compiled.ts and ssr.ts callers.
 export { type TrustedHTML, trustHTML } from "../platform/ssr";
 
+import { noteCreated } from "../core/rendering/adoptScope";
 import type { TrustedHTML } from "../platform/ssr";
 
 /**
@@ -23,7 +24,7 @@ import type { TrustedHTML } from "../platform/ssr";
 export function staticTemplate(html: TrustedHTML): HTMLElement {
   const template = document.createElement("template");
   template.innerHTML = (html as string).trim();
-  return template.content.firstElementChild as HTMLElement;
+  return noteCreated(template.content.firstElementChild as HTMLElement);
 }
 
 /**
@@ -31,7 +32,7 @@ export function staticTemplate(html: TrustedHTML): HTMLElement {
  * Uses template.content.cloneNode(true) which is faster than createElement.
  */
 export function cloneTemplate(template: HTMLTemplateElement): DocumentFragment {
-  return template.content.cloneNode(true) as DocumentFragment;
+  return noteCreated(template.content.cloneNode(true) as DocumentFragment);
 }
 
 /**
@@ -46,7 +47,7 @@ export function precompile<Props>(
   tpl.innerHTML = (templateHtml as string).trim();
 
   return (props: Props): HTMLElement => {
-    const el = tpl.content.firstElementChild?.cloneNode(true) as HTMLElement;
+    const el = noteCreated(tpl.content.firstElementChild?.cloneNode(true) as HTMLElement);
     hydrate(el, props);
     return el;
   };

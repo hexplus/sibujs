@@ -4,7 +4,8 @@
  */
 
 import { reportError } from "../core/errors";
-import { replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { queryAllByAttribute, queryByAttribute } from "./queries";
 import { serializeDom } from "./serializeDom";
 
@@ -553,7 +554,7 @@ export function testComponent(
 } {
   const container = options.container || document.createElement("div");
   if (!options.container) document.body.appendChild(container);
-  const element = typeof component === "function" ? withDisposerRollback(component) : component;
+  const element = typeof component === "function" ? renderRoot(component) : component;
   container.appendChild(element);
 
   return {

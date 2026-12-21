@@ -1,6 +1,7 @@
 import { globalSingleton } from "../../utils/globalSingleton";
 import { DEV, devWarn } from "../dev";
 import { reportError } from "../errors";
+import { collectCreated } from "./adoptScope";
 import { isHydrating } from "./hydrationHooks";
 
 // ---------------------------------------------------------------------------
@@ -228,6 +229,39 @@ export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void
   if (kept) for (const entry of captured) kept.push(entry);
   captured.length = 0;
   return result;
+}
+
+/**
+ * {@link withDisposerRollback}, reporting whether the node `build` returned was
+ * created by it. `fresh(node)` is false only on evidence: no builder created
+ * the node during the build, and something in it (the node itself included)
+ * held a teardown before. A teardown the build registered is no evidence
+ * either way, since a factory can register one on any node. A node of unknown
+ * origin (`document.createElement`, a clone) with nothing to tear down but
+ * what the build registered counts as created here: disposing it destroys
+ * nothing older.
+ *
+ * @internal
+ */
+export function createdDuring<T>(build: (fresh: (node: Node) => boolean) => T): T {
+  const born = new Set<Node>();
+  return collectCreated(born, () =>
+    withDisposerRollback(() => {
+      const frame = currentDisposerCapture() as DisposerCapture;
+      return build((node) => {
+        if (born.has(node)) return true;
+        // A node whose oldest teardown the build did not register existed
+        // before it, and so does everything around it.
+        const stack: Node[] = [node];
+        for (let n = stack.pop(); n; n = stack.pop()) {
+          const first = elementDisposers.get(n)?.[0];
+          if (first && !frame.entries.some((entry) => entry[0] === n && entry[1] === first)) return false;
+          stack.push(...Array.from(n.childNodes));
+        }
+        return true;
+      });
+    }),
+  );
 }
 
 /** Thrown inside a transaction only to make it roll back. */

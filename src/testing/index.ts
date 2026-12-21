@@ -2,7 +2,8 @@
 // TESTING UTILITIES
 // ============================================================================
 
-import { replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { globalSingleton } from "../utils/globalSingleton";
 import { queryByAttribute, queryByRole, queryByText } from "./queries";
 import type { ByRoleOptions, ByTextOptions } from "./roles";
@@ -30,6 +31,9 @@ export function unmountAll(): void {
 /**
  * render mounts a component into a test container and returns helpers.
  *
+ * The component is a lifecycle of its own, as under `mount()`: what it ties to
+ * it with `owned()` or a `lifecycleScope()` is released by `unmount()`.
+ *
  * The caller is responsible for calling `unmount()` (typically from an
  * `afterEach` hook). For bulk teardown across many renders, call
  * `unmountAll()` instead — every live container is tracked internally.
@@ -50,7 +54,7 @@ export function render(component: () => HTMLElement): {
   _renderedContainers.add(container);
 
   // A transaction: a component that throws leaves no bindings to later tests.
-  const element = withDisposerRollback(component);
+  const element = renderRoot(component);
   container.appendChild(element);
 
   function getByText(text: string, options?: ByTextOptions): HTMLElement | null {

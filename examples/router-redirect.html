@@ -8,11 +8,12 @@
     <main id="outlet"></main>
 
     <script type="module">
-      // Fixture for tests-browser/router-redirect.spec.ts. The page itself is
+      // Fixture for tests-browser/router-redirect.spec.ts and
+      // router-refused.spec.ts (which sets `__refuse`). The page itself is
       // the guarded route, so loading it (or going Back to it) while signed
       // out is redirected by its guard. The query string picks the router mode
       // and base; sessionStorage carries the signed-in state across reloads.
-      import { createRouter, navigate, Route, route, routerReady } from "../dist/plugins.js";
+      import { beforeEach, createRouter, navigate, Route, route, routerReady } from "../dist/plugins.js";
 
       const HOME = "/examples/router-redirect.html";
       const params = new URLSearchParams(location.search);
@@ -41,6 +42,9 @@
         ],
         { mode, base, scrollBehavior: () => ({ x: 0, y: 0 }) },
       );
+
+      window.__refuse = false;
+      beforeEach((_to, _from, next) => next(!window.__refuse));
 
       window.__lengthAtStart = history.length;
       window.__stateAtStart = JSON.stringify(history.state);

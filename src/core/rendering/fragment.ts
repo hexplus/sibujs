@@ -1,5 +1,6 @@
 import { bindChildNode } from "../../reactivity/bindChildNode";
 import { isNode } from "../../utils/isNode";
+import { noteCreated } from "./adoptScope";
 import { registerDisposer } from "./dispose";
 import { requireDocument } from "./requireDocument";
 import type { NodeChild, NodeChildren } from "./types";
@@ -37,7 +38,7 @@ import type { NodeChild, NodeChildren } from "./types";
  */
 export function Fragment(nodes: NodeChildren[]): DocumentFragment {
   requireDocument();
-  const frag = document.createDocumentFragment();
+  const frag = noteCreated(document.createDocumentFragment());
 
   for (const child of nodes) {
     if (child == null || typeof child === "boolean") continue;

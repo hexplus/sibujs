@@ -3,7 +3,9 @@
  * Provides integration with Jest, Cypress, and Playwright.
  */
 
-import { dispose, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { replaceChildrenSafely } from "../core/rendering/dispose";
+import { mount } from "../core/rendering/mount";
+import { renderRoot } from "../core/rendering/root";
 import { styleKeyToProperty } from "../utils/styleKey";
 import { queryAllByAttribute, queryByAttribute } from "./queries";
 
@@ -54,7 +56,7 @@ export function createJestAdapter() {
         container.setAttribute("data-testenv", "jest");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
+      const element = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(element);
       return { element, container };
     },
@@ -203,17 +205,17 @@ export function createCypressAdapter() {
         container.setAttribute("data-testenv", "cypress");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
-      container.appendChild(element);
+      // `mount()` tracks a fragment root by the range it filled: disposing the
+      // fragment object reached none of the nodes it had inserted.
+      const mounted = mount(component, container);
       let unmounted = false;
       const unmount = () => {
         if (unmounted) return;
         unmounted = true;
-        dispose(element);
-        element.parentNode?.removeChild(element);
+        mounted.unmount();
         if (ownsContainer) container.parentNode?.removeChild(container);
       };
-      return { element, container, unmount };
+      return { element: mounted.node as HTMLElement, container, unmount };
     },
 
     /** Generate Cypress custom commands for SibuJS */
@@ -311,7 +313,7 @@ export function createUniversalAdapter() {
         container.setAttribute("data-testenv", "universal");
         document.body.appendChild(container);
       }
-      const element = typeof component === "function" ? withDisposerRollback(component) : component;
+      const element = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(element);
       return { element, container };
     },

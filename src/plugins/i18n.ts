@@ -1,6 +1,8 @@
+import { devWarnLazy } from "../core/dev";
 import { span } from "../core/rendering/html";
 import { type Accessor, signal } from "../core/signals/signal";
 import { getRequestStore } from "../core/ssr-context";
+import { untracked } from "../reactivity/track";
 import { globalSingleton } from "../utils/globalSingleton";
 
 type Translations = Record<string, string>;
@@ -273,14 +275,28 @@ export function registerTranslations(locale: string, messages: Translations) {
   setRevision((n) => n + 1);
 }
 
+/** Placeholders already warned about, `locale key name` each. Filled in development only. */
+const warnedParams = /* @__PURE__ */ new Set<string>();
+
 /**
  * Resolve one `{name}` placeholder. Own properties only — a message containing
  * `{toString}` must not reach `Object.prototype` and, now that function values
  * are called, must never CALL an inherited method. A getter is called here, at
  * lookup time, so inside a binding it is tracked like the locale.
  */
-function resolveParam(params: Params, name: string): string {
-  if (!Object.hasOwn(params, name)) return "";
+function resolveParam(params: Params, name: string, key: string): string {
+  if (!Object.hasOwn(params, name)) {
+    devWarnLazy(() => {
+      const id = `${untracked(getLocale)} ${key} ${name}`;
+      if (warnedParams.has(id)) return "";
+      warnedParams.add(id);
+      return (
+        `i18n: the message "${key}" references {${name}}, which was not passed, so it renders empty. ` +
+        `Pass \`${name}\`, or write {{${name}}} in the message for the literal text {${name}}.`
+      );
+    });
+    return "";
+  }
   const raw = params[name];
   const value = typeof raw === "function" ? raw() : raw;
   return value == null ? "" : String(value);
@@ -299,13 +315,21 @@ function resolveParam(params: Params, name: string): string {
  * alike. `t()` remains the right call for one-off strings: event handlers,
  * `confirm()` prompts, log lines, server renders.
  *
+ * `{name}` in a message is replaced by the param of that name. `{{name}}` is
+ * the literal text `{name}`, with or without params; any other brace is plain
+ * text already. A message that references a param the given `params` lack
+ * renders it empty, with a development warning. Called without `params`, the
+ * placeholders are left as written.
+ *
  * Parameter getters are resolved on every call, so `t("hi", { name: userName })`
  * inside a binding tracks `userName` too.
  */
 export function t(key: string, params?: Params): string {
   const message = lookup(key) ?? key;
 
-  return params ? message.replace(/\{(\w+)\}/g, (_, p: string) => resolveParam(params, p)) : message;
+  return message.replace(/\{(\{\w+\})\}|\{(\w+)\}/g, (match, literal?: string, name?: string) =>
+    name === undefined ? (literal as string) : params ? resolveParam(params, name, key) : match,
+  );
 }
 
 /**

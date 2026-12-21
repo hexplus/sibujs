@@ -1,7 +1,8 @@
 import { devAssert } from "../dev";
 import { emitDevtools } from "../devtoolsHook";
 import { reportError } from "../errors";
-import { dispose, MAX_DRAIN_TEARDOWNS, reportDrainRunaway, withDisposerRollback } from "./dispose";
+import { dispose, MAX_DRAIN_TEARDOWNS, reportDrainRunaway } from "./dispose";
+import { renderRoot } from "./root";
 import type { Component } from "./types";
 
 /**
@@ -12,6 +13,11 @@ import type { Component } from "./types";
  * append fails — every binding and listener it registered is released before
  * the error reaches the caller, so a failed mount leaves nothing subscribed.
  * A pre-built node belongs to its caller and is never rolled back.
+ *
+ * It also runs as a lifecycle: what it ties to it with `owned()`, or registers
+ * through a `lifecycleScope()` captured in it, is released by `unmount()` (or
+ * by disposing the root). A node built before the call
+ * (`mount(App(), root)`) was built outside any: pass the function.
  *
  * A `DocumentFragment` root (from `Fragment()`, or built in another realm such
  * as an iframe) empties itself into the container, so the mount tracks the range it filled instead: `unmount()`
@@ -47,7 +53,7 @@ export function mount(
   const now = (): number => (typeof performance !== "undefined" ? performance.now() : 0);
   const startTime = now();
   let range: { start: Comment; end: Comment } | null = null;
-  const attach = (built: Node): void => {
+  const bracket = (built: Node): Node => {
     if (built.nodeType === 11) {
       const start = document.createComment("");
       const end = document.createComment("");
@@ -55,20 +61,15 @@ export function mount(
       built.appendChild(end);
       range = { start, end };
     }
+    return built;
+  };
+  const attach = (built: Node): void => {
     container.appendChild(built);
   };
 
   let node: Node;
-  if (typeof component === "function") {
-    node = withDisposerRollback(() => {
-      const built = component();
-      attach(built);
-      return built;
-    });
-  } else {
-    node = component;
-    attach(node);
-  }
+  if (typeof component === "function") node = renderRoot(() => bracket(component()), attach);
+  else attach((node = bracket(component)));
   const duration = now() - startTime;
 
   // DevTools: emit app:init
@@ -82,6 +83,8 @@ export function mount(
       if (hook) emitDevtools(hook, "app:unmount", { rootElement: node });
       if (mounted) {
         unmountRange(mounted.start, mounted.end);
+        // Ends the component's lifecycle (see `renderRoot`).
+        dispose(mounted.start);
         return;
       }
       dispose(node);

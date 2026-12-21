@@ -3,7 +3,8 @@
  * Capture and compare component output over time.
  */
 
-import { replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { serializeDom } from "./serializeDom";
 
 // ─── DOM Serialization ──────────────────────────────────────────────────────
@@ -123,7 +124,7 @@ export function createSnapshotStore(): {
  */
 export function snapshotComponent(component: () => HTMLElement): string {
   const container = document.createElement("div");
-  const element = withDisposerRollback(component);
+  const element = renderRoot(component);
   container.appendChild(element);
 
   try {

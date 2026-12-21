@@ -567,6 +567,22 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // (+24 B). The duplicate-runtime warning's test-runner check is `DEV` only
     // and folds away.
     //
+    // Raw cap 103,618 B to 104,387 B and gzip cap 37,935 B to 38,249 B: a root
+    // is a lifecycle (`renderRoot()` runs `mount()`'s component under an owner
+    // that ends with it), and `when()` / `match()` tell a node their factory
+    // created from one built outside it, which they no longer dispose
+    // (`createdDuring()`). Measured: raw 103,549 B to 104,318 B, gzip 37,662 B
+    // to 37,949 B (+769 B raw, +287 B gzip; the gzip cap also restores the
+    // 300 B floor, 27 B short before). The bundled apps, each limit raised by
+    // what was measured: "signal, div, mount" 13,881 B to 14,009 B (+128 B),
+    // "signal, each, li, ul, mount" 15,832 B to 15,932 B (+100 B). "signal
+    // only" is unchanged.
+    // Then "signal, div, mount" 14,311 B to 14,330 B and "signal, each, li,
+    // ul, mount" 16,257 B to 16,275 B: a root that returns an empty fragment
+    // gets a comment to carry its end. Measured: 14,009 B to 14,028 B (+19 B)
+    // and 15,932 B to 15,950 B (+18 B). The CDN core went down (37,949 B to
+    // 37,924 B gzip, `createdDuring()` is simpler), so its caps stay.
+    //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the
     // note here.

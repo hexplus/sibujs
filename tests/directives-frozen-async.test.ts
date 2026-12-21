@@ -320,7 +320,7 @@ describe("3. first attachment of an already-rendered anchor", () => {
     expect(donor.textContent).toBe("");
   });
 
-  it("an owned already-rendered list is disposed with its branch, and leaves with transitions", async () => {
+  it("an already-rendered list a factory returns leaves with transitions, and stays its builder's", async () => {
     const donor = document.createElement("section");
     const [items] = signal([1]);
     const disposed = vi.fn();
@@ -344,6 +344,11 @@ describe("3. first attachment of an already-rendered anchor", () => {
     expect(row).not.toBeNull();
     end(row);
     expect(host.textContent).toBe("");
+    // Built outside the factory: detached, never disposed by the directive.
+    expect(disposed).not.toHaveBeenCalled();
+    setVisible(true);
+    expect(host.textContent).toBe("1");
+    dispose(list);
     expect(disposed).toHaveBeenCalledTimes(1);
   });
 

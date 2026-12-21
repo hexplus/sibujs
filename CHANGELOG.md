@@ -6,6 +6,63 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- No API removals. Some fixes change observable behavior:
+  - A root is a lifecycle. What a component rendered by `mount()`,
+    `hydrate()`, `createMicroApp()`, a `defineElement()` element, a server
+    render or the render helpers of `sibujs/testing` ties to it with `owned()`
+    is released by `unmount()` (or by whatever else disposes the root), and a
+    `lifecycleScope()` captured in it ends then. Both used to do nothing there:
+    work registered on such a scope after `unmount()` ran, and now does not. A
+    root mounted during another component's render also ends with that
+    component.
+  - A `when()` / `match()` factory that returns a node built outside it
+    (`() => field`) no longer disposes that node, at a switch or when the
+    directive is disposed while the node is hidden: as for a bare element
+    branch, whoever built it disposes it. What the factory creates is still
+    disposed.
+  - i18n: `{{name}}` in a message is now the literal text `{name}`. It used to
+    render the param between braces (or stay as written without params).
+  - Router: after a Back or Forward that is refused or fails, the browser
+    returns to the entry of the current route, so `location` is the current
+    route's again. An app that restored the URL itself can delete that code.
+
+### Added
+
+- i18n: `{{name}}` writes a literal `{name}` in a message, with or without
+  params. A message that references a param missing from the given `params`
+  still renders it empty, and now warns once in development.
+
+### Fixed
+
+- `owned()` and `lifecycleScope()` did nothing at a root (see Upgrade notes):
+  a polling query of a page rendered directly, as in its tests, outlived
+  `unmount()`. A root that returns an empty fragment is released too: an empty
+  comment carries its end in the container, where disposing the container
+  reaches it (an adopt hydration of such a root left it running).
+- `sibujs/testing`: the Cypress adapter's `unmount()` left the nodes of a
+  fragment root in the container, with their bindings alive. It now unmounts
+  as `mount()` does.
+- `when()` / `match()`: a node a factory returned but did not create was
+  disposed on the first switch away and came back with its bindings dead, while
+  the dev warning said they were intact (see Upgrade notes). Cleanup the
+  factory registers on such a node no longer makes it the factory's own: a
+  teardown older than the call, on the node or anywhere in it, keeps it alive.
+  When a factory
+  hands back a node it created and cached, which is disposed, the warning now
+  says that.
+- Router: a guard that refuses Back, Forward or a fragment change (or one that
+  throws or times out) left the address bar on the refused page, so a reload
+  opened it (see Upgrade notes). With the Navigation API the browser returns to
+  the very entry it left and the history list is unchanged. Without it, the
+  current URL is pushed again on top of the entry the browser moved to: after
+  Back that is the same list, less any entries ahead of it. That entry carries
+  the `history.state` the current route was accepted with: a
+  `history.replaceState()` the app made on that route's entry later is lost.
+
 ## [5.2.0] - 2026-12-16
 
 ### Upgrade notes

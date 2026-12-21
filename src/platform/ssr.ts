@@ -28,7 +28,8 @@
 //    to block prototype-pollution lookups on the islands map.
 
 import { DEV } from "../core/dev";
-import { dispose, replaceChildrenSafely, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose, replaceChildrenSafely } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { getSSRStore } from "../core/ssr-context";
 import { isCodeTextElement, isForbiddenMetaSnapshot, isRefusedAnimationAttribute } from "../utils/elementPolicy";
 import {
@@ -748,7 +749,7 @@ export function renderToString(element: HTMLElement | DocumentFragment | Node): 
  * @internal
  */
 export function renderOwnedToString(build: () => Node): string {
-  const node = withDisposerRollback(build);
+  const node = renderRoot(build);
   try {
     return renderToString(node);
   } finally {
@@ -880,7 +881,7 @@ export function hydrate(
   if (input.strategy === "adopt") return hydrateAdopt(component, target, input);
   const options: HydrateOptions = input;
   const container = target as HTMLElement;
-  const clientTree = component() as HTMLElement;
+  const clientTree = renderRoot(component) as HTMLElement;
 
   if (options.diagnostics) {
     const mismatches: HydrationMismatch[] = [];

@@ -7,7 +7,8 @@
  * Provides adapters for common testing frameworks, bundlers, and CI/CD pipelines.
  */
 
-import { dispose, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 
 // ─── Testing Framework Adapters ─────────────────────────────────────────────
 
@@ -41,7 +42,7 @@ export function createTestHarness() {
 
     /** Render a component into the test container */
     render(component: (() => HTMLElement) | HTMLElement): HTMLElement {
-      const el = typeof component === "function" ? withDisposerRollback(component) : component;
+      const el = typeof component === "function" ? renderRoot(component) : component;
       container.appendChild(el);
       return el;
     },

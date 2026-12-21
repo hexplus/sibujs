@@ -154,6 +154,10 @@ export function scopeOwner(scope: LifecycleScope): HeldCheck | undefined {
  *   around the list ends, and pauses with the list (a row is not paused on its
  *   own). `pendingContent(scope)` on it
  *   is cancelled at the row's end, like every registration;
+ * - in a root component, outside all of those, the root's: what `mount()`,
+ *   `hydrate()`, `createMicroApp()`, a `defineElement()` element, a server
+ *   render or `render()` of `sibujs/testing` rendered. It ends when the root is
+ *   unmounted or disposed;
  * - outside any render: none. The scope is always active and never ends; its
  *   registrations behave like the plain primitives created outside a render.
  *

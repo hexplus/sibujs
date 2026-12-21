@@ -20,7 +20,8 @@
 
 import { DEV } from "../core/dev";
 import { inScope } from "../core/rendering/adoptScope";
-import { dispose, withDisposerRollback } from "../core/rendering/dispose";
+import { dispose } from "../core/rendering/dispose";
+import { renderRoot } from "../core/rendering/root";
 import { runInBoundary, type StreamBoundary, setBoundaryHook } from "../core/rendering/streamBoundary";
 import {
   assertRequestIsolation,
@@ -260,7 +261,7 @@ export function streamPage(input: () => Node, options: StreamRenderOptions = {})
         // A transaction: a root that throws after allocating (a reactive
         // element, a registered cleanup) releases what it registered. The
         // `finally` below cannot: no tree reached the holder.
-        root = withDisposerRollback(() => inScope(scope, input));
+        root = renderRoot(() => inScope(scope, input));
       } catch (err) {
         throw explainServerError(err);
       }

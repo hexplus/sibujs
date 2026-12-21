@@ -38,6 +38,28 @@ export interface AdoptScope {
 
 let current: AdoptScope | null = null;
 
+// Elements and fragments created by the branch build in progress, if one is:
+// see `createdDuring` in dispose.ts. Kept here because this module imports
+// nothing, and every builder already goes through it.
+let born: Set<Node> | null = null;
+
+/** Run `fn` recording in `into` every node a builder creates. @internal */
+export function collectCreated<T>(into: Set<Node>, fn: () => T): T {
+  const outer = born;
+  born = into;
+  try {
+    return fn();
+  } finally {
+    born = outer;
+  }
+}
+
+/** Record a node a builder just created; see {@link collectCreated}. @internal */
+export function noteCreated<T extends Node>(node: T): T {
+  born?.add(node);
+  return node;
+}
+
 /** True while a builder runs inside an adopt scope (server marking or browser adoption). */
 export function inAdoptScope(): boolean {
   return current?.s.on === true;
@@ -56,9 +78,9 @@ export function createScopedElement(tag: string, ns?: string): Element {
   const c = current;
   if (c?.s.on) {
     const el = c.s.el(tag, ns, c.p + (c.n++).toString(36));
-    if (el) return el;
+    if (el) return noteCreated(el);
   }
-  return ns ? document.createElementNS(ns, tag) : document.createElement(tag);
+  return noteCreated(ns ? document.createElementNS(ns, tag) : document.createElement(tag));
 }
 
 /**
