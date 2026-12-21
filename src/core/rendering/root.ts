@@ -11,7 +11,9 @@ const NOOP = (): void => {};
  *
  * The lifecycle ends when the root is disposed, after the root's own
  * teardowns. A `DocumentFragment` empties itself when it is inserted, so its
- * first child carries the end for it.
+ * first child carries the end for it. An empty one is given an empty comment
+ * to carry it: the fragment object itself is left behind, where disposing the
+ * container never reaches it.
  *
  * @internal
  */
@@ -21,7 +23,13 @@ export function renderRoot<T extends Node>(component: () => T, commit?: (root: T
     return withDisposerRollback(() => {
       const root = own.run(component);
       // Anything that is not a node is the caller's to reject, as before.
-      if (root?.nodeType) registerDisposer((root.nodeType === 11 && root.firstChild) || root, own.stop);
+      if (root?.nodeType) {
+        const carrier =
+          root.nodeType === 11
+            ? root.firstChild || root.appendChild((root.ownerDocument as Document).createComment(""))
+            : root;
+        registerDisposer(carrier, own.stop);
+      }
       commit?.(root);
       return root;
     });

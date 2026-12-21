@@ -193,6 +193,53 @@ describe("a factory that returns a node built outside it", () => {
     setDep(3);
     expect(field.textContent).toBe("3");
   });
+  it("cleanup the factory registers on an outside wrapper does not make the wrapper its own", async () => {
+    const [show, setShow] = signal(true);
+    const [value, setValue] = signal("a");
+    const gone = vi.fn();
+    const child = span(() => value());
+    registerDisposer(child, gone);
+    const wrapper = div([child]);
+    mount(
+      () =>
+        div([
+          when(show, () => {
+            registerDisposer(wrapper, () => {});
+            return wrapper;
+          }),
+        ]),
+      root,
+    );
+    await tick();
+    setShow(false);
+    expect(gone).not.toHaveBeenCalled();
+    setShow(true);
+    setValue("b");
+    expect(child.isConnected).toBe(true);
+    expect(child.textContent).toBe("b");
+  });
+
+  it("an older binding anywhere in the node wins over cleanup the factory registered further down", async () => {
+    const [show, setShow] = signal(true);
+    const gone = vi.fn();
+    const kept = span("kept");
+    registerDisposer(kept, gone);
+    const added = span("added");
+    const wrapper = div([added, kept]);
+    mount(
+      () =>
+        div([
+          when(show, () => {
+            registerDisposer(added, () => {});
+            return wrapper;
+          }),
+        ]),
+      root,
+    );
+    await tick();
+    setShow(false);
+    expect(gone).not.toHaveBeenCalled();
+  });
 });
 
 describe("what the factory creates is still its own", () => {

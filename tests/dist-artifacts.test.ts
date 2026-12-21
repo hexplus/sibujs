@@ -577,6 +577,11 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // what was measured: "signal, div, mount" 13,881 B to 14,009 B (+128 B),
     // "signal, each, li, ul, mount" 15,832 B to 15,932 B (+100 B). "signal
     // only" is unchanged.
+    // Then "signal, div, mount" 14,311 B to 14,330 B and "signal, each, li,
+    // ul, mount" 16,257 B to 16,275 B: a root that returns an empty fragment
+    // gets a comment to carry its end. Measured: 14,009 B to 14,028 B (+19 B)
+    // and 15,932 B to 15,950 B (+18 B). The CDN core went down (37,949 B to
+    // 37,924 B gzip, `createdDuring()` is simpler), so its caps stay.
     //
     // The numbers live in `scripts/size-budgets.json`, shared with the
     // bundled-app budgets and `npm run size`. Change them there, and add the

@@ -6,8 +6,8 @@
   },
   "apps": [
     { "name": "signal only", "imports": ["signal"], "gzipMax": 5626 },
-    { "name": "signal, div, mount", "imports": ["signal", "div", "mount"], "gzipMax": 14311 },
-    { "name": "signal, each, li, ul, mount", "imports": ["signal", "each", "li", "ul", "mount"], "gzipMax": 16257 }
+    { "name": "signal, div, mount", "imports": ["signal", "div", "mount"], "gzipMax": 14330 },
+    { "name": "signal, each, li, ul, mount", "imports": ["signal", "each", "li", "ul", "mount"], "gzipMax": 16275 }
   ],
   "headroomFloor": 300
 }

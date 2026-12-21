@@ -234,10 +234,12 @@ export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void
 /**
  * {@link withDisposerRollback}, reporting whether the node `build` returned was
  * created by it. `fresh(node)` is false only on evidence: no builder created
- * the node during the build, and something in it held a teardown before. A
- * node of unknown origin (`document.createElement`, a clone) with nothing to
- * tear down but what the build registered counts as created here: disposing
- * it destroys nothing older.
+ * the node during the build, and something in it (the node itself included)
+ * held a teardown before. A teardown the build registered is no evidence
+ * either way, since a factory can register one on any node. A node of unknown
+ * origin (`document.createElement`, a clone) with nothing to tear down but
+ * what the build registered counts as created here: disposing it destroys
+ * nothing older.
  *
  * @internal
  */
@@ -248,22 +250,15 @@ export function createdDuring<T>(build: (fresh: (node: Node) => boolean) => T): 
       const frame = currentDisposerCapture() as DisposerCapture;
       return build((node) => {
         if (born.has(node)) return true;
-        // The oldest teardown decides for a node; its own decide for the root.
-        const since = (n: Node): boolean | undefined => {
-          const first = elementDisposers.get(n)?.[0];
-          return first && frame.entries.some((entry) => entry[0] === n && entry[1] === first);
-        };
-        const root = since(node);
-        if (root !== undefined) return root;
-        let older = false;
-        const stack = Array.from(node.childNodes);
+        // A node whose oldest teardown the build did not register existed
+        // before it, and so does everything around it.
+        const stack: Node[] = [node];
         for (let n = stack.pop(); n; n = stack.pop()) {
-          const known = since(n);
-          if (known) return true;
-          if (known === false) older = true;
+          const first = elementDisposers.get(n)?.[0];
+          if (first && !frame.entries.some((entry) => entry[0] === n && entry[1] === first)) return false;
           stack.push(...Array.from(n.childNodes));
         }
-        return !older;
+        return true;
       });
     }),
   );

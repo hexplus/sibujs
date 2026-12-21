@@ -266,3 +266,100 @@ describe("the other roots", () => {
     expect(custom.released).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a root that returns an empty fragment", () => {
+  // Inserting a fragment empties it, so the fragment object is left behind:
+  // the root's end must be carried by something the container keeps.
+  function empty() {
+    const released = vi.fn();
+    return {
+      released,
+      Page: () => {
+        owned(released);
+        return document.createDocumentFragment() as unknown as HTMLElement;
+      },
+    };
+  }
+
+  it("mount() and render()", () => {
+    const a = empty();
+    mount(a.Page, host()).unmount();
+    expect(a.released).toHaveBeenCalledTimes(1);
+    const b = empty();
+    render(b.Page).unmount();
+    expect(b.released).toHaveBeenCalledTimes(1);
+  });
+
+  it("the adapters and testComponent()", () => {
+    const jest = empty();
+    const j = createJestAdapter();
+    j.render(jest.Page);
+    j.teardown();
+    expect(jest.released).toHaveBeenCalledTimes(1);
+    const cypress = empty();
+    createCypressAdapter().mount(cypress.Page).unmount();
+    expect(cypress.released).toHaveBeenCalledTimes(1);
+    const universal = empty();
+    const u = createUniversalAdapter();
+    u.render(universal.Page);
+    u.teardown();
+    expect(universal.released).toHaveBeenCalledTimes(1);
+    const component = empty();
+    testComponent(component.Page).destroy();
+    expect(component.released).toHaveBeenCalledTimes(1);
+  });
+
+  it("the Cypress adapter removes a fragment root's nodes, and disposes them", () => {
+    const gone = vi.fn();
+    const container = host();
+    const { unmount } = createCypressAdapter().mount(
+      () => {
+        const a = span("a");
+        onCleanup(gone, a);
+        return Fragment([a, span("b")]) as unknown as HTMLElement;
+      },
+      { container },
+    );
+    expect(container.textContent).toBe("ab");
+    unmount();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(container.childNodes.length).toBe(0);
+  });
+
+  it("hydrate() (adopt): disposing the container releases it, once", async () => {
+    const server = empty();
+    const { html } = await renderToStringAsync(server.Page, { hydration: "adopt" });
+    expect(server.released).toHaveBeenCalledTimes(1);
+    const { Page, released } = empty();
+    const el = host();
+    el.innerHTML = html;
+    await hydrate(Page as () => Node, el, { strategy: "adopt" });
+    expect(released).not.toHaveBeenCalled();
+    dispose(el);
+    expect(released).toHaveBeenCalledTimes(1);
+    dispose(el);
+    expect(released).toHaveBeenCalledTimes(1);
+  });
+
+  it("hydrate() (replace), a synchronous server document, a micro app and a custom element", () => {
+    const replaced = empty();
+    const el = host();
+    hydrate(replaced.Page, el);
+    dispose(el);
+    expect(replaced.released).toHaveBeenCalledTimes(1);
+    const server = empty();
+    renderToDocument(server.Page);
+    expect(server.released).toHaveBeenCalledTimes(1);
+    const micro = empty();
+    const app = createMicroApp({ name: "root-lifecycle-empty" });
+    app.mount(micro.Page);
+    app.unmount();
+    expect(micro.released).toHaveBeenCalledTimes(1);
+    const custom = empty();
+    defineElement("root-lifecycle-empty-el", () => custom.Page());
+    const ce = document.createElement("root-lifecycle-empty-el");
+    document.body.appendChild(ce);
+    ce.remove();
+    expect(custom.released).toHaveBeenCalledTimes(1);
+  });
+});

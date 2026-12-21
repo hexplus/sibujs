@@ -615,6 +615,13 @@ advanced, and both are checked at the commit boundary.
 | superseded navigation | nothing |
 | navigation after teardown | nothing |
 
+Without the Navigation API, the entry pushed after a refused Back or Forward
+carries the `history.state` the router recorded when it last accepted a
+navigation. A `history.replaceState()` the app made on that entry afterwards
+is not carried over: the browser has already left that entry, and a page
+cannot read the state of an entry it is not on. With the Navigation API the
+browser returns to the entry itself, so its state is kept as it was.
+
 Programmatic navigation, browser navigation, and history mutation are kept
 distinct so a `popstate` cannot feed back into a `pushState` and manufacture
 extra entries.

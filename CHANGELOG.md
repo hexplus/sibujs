@@ -40,10 +40,18 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 - `owned()` and `lifecycleScope()` did nothing at a root (see Upgrade notes):
   a polling query of a page rendered directly, as in its tests, outlived
-  `unmount()`.
+  `unmount()`. A root that returns an empty fragment is released too: an empty
+  comment carries its end in the container, where disposing the container
+  reaches it (an adopt hydration of such a root left it running).
+- `sibujs/testing`: the Cypress adapter's `unmount()` left the nodes of a
+  fragment root in the container, with their bindings alive. It now unmounts
+  as `mount()` does.
 - `when()` / `match()`: a node a factory returned but did not create was
   disposed on the first switch away and came back with its bindings dead, while
-  the dev warning said they were intact (see Upgrade notes). When a factory
+  the dev warning said they were intact (see Upgrade notes). Cleanup the
+  factory registers on such a node no longer makes it the factory's own: a
+  teardown older than the call, on the node or anywhere in it, keeps it alive.
+  When a factory
   hands back a node it created and cached, which is disposed, the warning now
   says that.
 - Router: a guard that refuses Back, Forward or a fragment change (or one that
@@ -51,7 +59,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   opened it (see Upgrade notes). With the Navigation API the browser returns to
   the very entry it left and the history list is unchanged. Without it, the
   current URL is pushed again on top of the entry the browser moved to: after
-  Back that is the same list, less any entries ahead of it.
+  Back that is the same list, less any entries ahead of it. That entry carries
+  the `history.state` the current route was accepted with: a
+  `history.replaceState()` the app made on that route's entry later is lost.
 
 ## [5.2.0] - 2026-12-16
 
