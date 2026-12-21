@@ -5,7 +5,7 @@ import { reactiveBinding } from "../../reactivity/track";
 import { isBlockedElement } from "../../utils/elementPolicy";
 import { isNode } from "../../utils/isNode";
 import { isEventHandlerAttr, sanitizeCSSDeclaration, sanitizeStyleAttribute } from "../../utils/sanitize";
-import { setSafeAttribute } from "../../utils/setSafeAttribute";
+import { setSafeAttribute, writeStyleText } from "../../utils/setSafeAttribute";
 import { styleKeyToProperty } from "../../utils/styleKey";
 import { createScopedElement } from "./adoptScope";
 import { registerDisposer } from "./dispose";
@@ -144,7 +144,7 @@ function applyStyle(el: Element, style: TagProps["style"]) {
       if (value === null || typeof value !== "object") {
         written = [];
         wroteString = true;
-        el.setAttribute("style", sanitizeStyleAttribute(String(value), { element: el }));
+        writeStyleText(el, sanitizeStyleAttribute(String(value), { element: el }));
         return;
       }
       const decl = (el as HTMLElement).style;
@@ -174,7 +174,7 @@ function applyStyle(el: Element, style: TagProps["style"]) {
   }
 
   if (typeof style === "string") {
-    el.setAttribute("style", sanitizeStyleAttribute(style, { element: el }));
+    writeStyleText(el, sanitizeStyleAttribute(style, { element: el }));
     return;
   }
 

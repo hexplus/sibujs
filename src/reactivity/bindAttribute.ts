@@ -10,6 +10,11 @@ import { reactiveBinding } from "./track";
  * Bind a reactive getter to an element attribute.
  * Returns a teardown that stops all future updates.
  *
+ * Nothing owns the binding but the caller: `el` only says where an error is
+ * reported. Tie it to the element, or a signal it reads keeps the element (and
+ * the detached page around it) in memory and goes on writing to it:
+ * `registerDisposer(el, bindAttribute(el, name, getter))`.
+ *
  * Sanitization:
  *  - `on*` event-handler attributes are refused (defense-in-depth).
  *  - URL attributes (href, src, action, etc.) go through protocol
@@ -62,6 +67,11 @@ export function bindAttribute(el: HTMLElement, attr: string, getter: () => unkno
  * When the attribute name changes, the old attribute is removed and the
  * new one is set. Returns a teardown function that stops reactive tracking
  * and removes the current attribute from the element.
+ *
+ * Nothing owns the binding but the caller: `el` only says where an error is
+ * reported. Tie it to the element, or a signal it reads keeps the element (and
+ * the detached page around it) in memory and goes on writing to it:
+ * `registerDisposer(el, bindDynamic(el, name, getter))`.
  */
 export function bindDynamic(
   el: HTMLElement,

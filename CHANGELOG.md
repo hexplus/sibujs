@@ -6,6 +6,37 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Upgrade notes
+
+- No API changes. After a `style` given as text, `getAttribute("style")`
+  returns the browser's serialization: `color: red;` where it was `color: red`.
+  A test or snapshot that compares that attribute text may need the semicolon.
+  Server markup is unchanged.
+
+### Fixed
+
+- `style` text did not apply under a Content-Security-Policy without
+  `'unsafe-inline'` for styles (`style-src 'self'`): a string `style` prop, a
+  getter returning a string, a `style` written by `bindDynamic()` /
+  `bindAttrs()`, and a `style=${…}` expression in `html`. They were written as an
+  attribute, which such a policy blocks, one violation each. They are now
+  written through CSSOM, as style objects already were, and so is the
+  `display: contents` of a component island's wrapper in the browser. Two forms
+  are markup and stay blocked: a static `style="…"` in an `html` template, and
+  the `style` attributes of server-rendered HTML until the page hydrates.
+- `when()` / `match()`: a node built outside the factory was disposed at the
+  switch when the factory registered on it the very function that already was
+  its first teardown. Checking who built a returned node no longer searches the
+  registrations of the call for each node in it.
+
+### Documentation
+
+- `bindDynamic()`, `bindAttribute()`, `bindAttrs()`, `bindBoolAttr()` and
+  `bindData()`: the JSDoc says the caller owns the binding, and how to end it
+  with the element (`registerDisposer(el, teardown)`).
+
 ## [5.3.0] - 2026-12-20
 
 ### Upgrade notes

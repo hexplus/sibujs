@@ -20,6 +20,7 @@
 import { type AdoptScope, inScope } from "../core/rendering/adoptScope";
 import { dispose } from "../core/rendering/dispose";
 import { isServer } from "../core/ssr-context";
+import { writeStyleText } from "../utils/setSafeAttribute";
 import type { EnhanceSetup } from "./enhance";
 import { ADOPT_ID_ATTR, hydrateAdopt } from "./hydrateAdopt";
 import type { IslandStrategy } from "./islands";
@@ -61,7 +62,7 @@ export function componentIsland<P>(
   wrapper.setAttribute("data-sibu-island", name);
   if (options.load) wrapper.setAttribute("data-sibu-load", options.load);
   if (options.media) wrapper.setAttribute("data-sibu-media", options.media);
-  wrapper.setAttribute("style", "display: contents");
+  writeStyleText(wrapper, "display: contents");
   let json: string;
   try {
     json = JSON.stringify(props ?? null);

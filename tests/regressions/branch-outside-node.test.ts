@@ -240,6 +240,27 @@ describe("a factory that returns a node built outside it", () => {
     setShow(false);
     expect(gone).not.toHaveBeenCalled();
   });
+
+  it("registering the node's own first teardown again does not make the node the factory's", async () => {
+    const [show, setShow] = signal(true);
+    const teardown = vi.fn();
+    // Nothing else in the node says it is older than the factory call.
+    const field = span("x");
+    registerDisposer(field, teardown);
+    mount(
+      () =>
+        div([
+          when(show, () => {
+            registerDisposer(field, teardown);
+            return field;
+          }),
+        ]),
+      root,
+    );
+    await tick();
+    setShow(false);
+    expect(teardown).not.toHaveBeenCalled();
+  });
 });
 
 describe("what the factory creates is still its own", () => {
@@ -265,6 +286,35 @@ describe("what the factory creates is still its own", () => {
             const child = document.createElement("i");
             el.append(child);
             registerDisposer(child, gone);
+            return el;
+          }),
+        ]),
+      root,
+    );
+    await tick();
+    setShow(false);
+    expect(gone).toHaveBeenCalledTimes(1);
+  });
+
+  it("a node whose first teardown came from a nested transaction is disposed", async () => {
+    const [show, setShow] = signal(true);
+    const gone = vi.fn();
+    mount(
+      () =>
+        div([
+          when(show, () => {
+            const el = document.createElement("p");
+            const row = document.createElement("i");
+            // The row's render is a transaction inside the branch's own.
+            const list = each(
+              () => [1],
+              () => {
+                registerDisposer(row, gone);
+                return row;
+              },
+              { key: (n) => n },
+            );
+            el.append(list);
             return el;
           }),
         ]),
