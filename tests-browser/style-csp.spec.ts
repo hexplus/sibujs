@@ -57,3 +57,47 @@ test("style props, bindings and template expressions apply without a violation",
   expect(result.second.bound).toBe("inline-block");
   expect(result.violations).toEqual([]);
 });
+
+test("a form with a field named style takes style text without a violation", async ({ page }) => {
+  await page.route(`**${PAGE}`, (route) => route.fulfill({ contentType: "text/html", body: markup }));
+  await page.goto(PAGE);
+  const result = await page.evaluate(async () => {
+    const core = await import(/* @vite-ignore */ `${location.origin}/dist/index.js`);
+    const { div, form, input, html, signal, mount, bindDynamic } = core;
+    const violations: string[] = [];
+    addEventListener("securitypolicyviolation", (e) => violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+
+    const [css, setCss] = signal("display: none");
+    const field = () => input({ name: "style" });
+    const bound = form([field()]);
+    const forms: Record<string, HTMLFormElement> = {
+      // The field is already there when the style is written, and shadows
+      // `form.style`.
+      text: form({ style: "display: none" }, [field()]),
+      getter: form({ style: () => css() }, [field()]),
+      expression: html`<form style=${() => css()}><input name="style"></form>`,
+      bound,
+    };
+    mount(() => div(Object.values(forms)), document.getElementById("root") as HTMLElement);
+    bindDynamic(bound, "style", () => css());
+
+    const display = () =>
+      Object.fromEntries(Object.entries(forms).map(([name, node]) => [name, getComputedStyle(node).display]));
+    const shadowed = Object.values(forms).every((node) => (node.style as unknown) instanceof HTMLInputElement);
+    const first = display();
+    setCss("display: inline-block");
+    const second = display();
+    setCss("display: none");
+    const third = display();
+    await new Promise((r) => setTimeout(r, 50));
+    return { shadowed, first, second, third, violations };
+  });
+
+  expect(result.shadowed).toBe(true);
+  const hidden = { text: "none", getter: "none", expression: "none", bound: "none" };
+  const shown = { text: "none", getter: "inline-block", expression: "inline-block", bound: "inline-block" };
+  expect(result.violations).toEqual([]);
+  expect(result.first).toEqual(hidden);
+  expect(result.second).toEqual(shown);
+  expect(result.third).toEqual(hidden);
+});

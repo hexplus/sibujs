@@ -121,13 +121,14 @@ function setProp(el: Element, key: string, val: unknown): void {
  * its declarations apply. It does not restrict CSSOM, `cssText` included. The
  * attribute then holds the browser's serialization (`color: red;`).
  *
- * An element without a style declaration (another namespace, or a form whose
- * field named "style" shadows the property) gets the attribute.
+ * The declaration is read through the prototype's getter: a form's field named
+ * "style" shadows `form.style`, but not that getter. An element that has none
+ * (another namespace) gets the attribute.
  */
 export function writeStyleText(el: Element, text: string): void {
-  const current: unknown = (el as HTMLElement).style?.cssText;
-  if (typeof current !== "string") el.setAttribute("style", text);
-  else if (current !== `${text};`) (el as HTMLElement).style.cssText = text;
+  const style: CSSStyleDeclaration | undefined = Reflect.get(Object.getPrototypeOf(el), "style", el);
+  if (!style) el.setAttribute("style", text);
+  else if (style.cssText !== `${text};`) style.cssText = text;
 }
 
 /** Add or remove a presence-based (boolean) content attribute. */

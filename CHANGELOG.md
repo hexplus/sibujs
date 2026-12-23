@@ -22,7 +22,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   getter returning a string, a `style` written by `bindDynamic()` /
   `bindAttrs()`, and a `style=${…}` expression in `html`. They were written as an
   attribute, which such a policy blocks, one violation each. They are now
-  written through CSSOM, as style objects already were, and so is the
+  written through CSSOM, as style objects already were, also on a `<form>` with
+  a field named `style` (which shadows `form.style`), and so is the
   `display: contents` of a component island's wrapper in the browser. Two forms
   are markup and stay blocked: a static `style="…"` in an `html` template, and
   the `style` attributes of server-rendered HTML until the page hydrates.

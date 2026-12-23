@@ -101,15 +101,20 @@ describe("style text is written through CSSOM", () => {
   });
 });
 
-describe("elements without a usable style declaration get the attribute", () => {
-  it("a form with a field named style", () => {
-    const node = form({ style: "color: red" }, [input({ name: "style" })]);
-    // The field shadows `form.style` where named access is implemented.
-    expect(node.getAttribute("style")).toMatch(/^color: red;?$/);
+describe("elements whose `style` property is not their declaration", () => {
+  it("a form with a field named style is written through the native getter", () => {
+    const field = input({ name: "style" });
+    const node = form([field]);
+    // What browsers do for a named field; jsdom does not.
+    Object.defineProperty(node, "style", { configurable: true, value: field });
+    setSafeAttribute(node, "style", "color: red");
+    expect(node.getAttribute("style")).toBe("color: red;");
+    expect(writes).toEqual([]);
   });
 
-  it("an element of another namespace", () => {
+  it("an element of another namespace has none, and gets the attribute", () => {
     const node = tagFactory("thing", "urn:example")({ style: "color: red" });
     expect(node.getAttribute("style")).toBe("color: red");
+    expect(writes).toEqual(["color: red"]);
   });
 });
