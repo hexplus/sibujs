@@ -30,11 +30,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 - On a `<form>` with a field named `style`, a style object (or a getter returning
   one) threw `setProperty is not a function`, and `show()` neither hid nor showed
   the form.
-- Server rendering without a DOM library: `style` text that declares a property
-  twice lost an earlier `!important` (`color: red !important; color: blue`
-  rendered `color: blue`), and the repeated property kept its first place in the
-  list, so a shorthand between the two won
-  (`margin-top: 1px; margin: 0; margin-top: 2px`).
+- Server rendering without a DOM library kept one declaration of a property that
+  `style` text declares more than once, though it cannot know which values the
+  browser supports. A fallback was lost (`height: 100vh; height: 100dvh`), and so
+  was an earlier `!important` (`color: red !important; color: blue`). Every
+  allowed declaration is now in the markup, in order.
 - `when()` / `match()`: a node built outside the factory was disposed at the
   switch when the factory registered on it the very function that already was
   its first teardown. Checking who built a returned node no longer searches the

@@ -684,6 +684,26 @@ function blockedDeclarationReason(property: string, value: string): number {
   return -1;
 }
 
+/** One declaration of a `style` attribute: `[property, value, important]`. */
+export type StyleDeclaration = [property: string, value: string, important: boolean];
+
+/**
+ * The declarations of a list that the policy allows, joined. One warning for
+ * each it drops, in development.
+ */
+function joinAllowedDeclarations(declarations: StyleDeclaration[], context?: StyleSanitizerContext): string {
+  const kept: string[] = [];
+  for (const [property, value, important] of declarations) {
+    // The same decision the object form uses: the value on its own, then the
+    // property-qualified constructs on the exact property name. An empty value
+    // on a blocked property is judged too.
+    const reason = blockedDeclarationReason(property, value);
+    if (reason !== -1) warnDroppedDeclaration(value, reason, { property, element: context?.element });
+    else kept.push(`${property}: ${value}${important ? " !important" : ""}`);
+  }
+  return kept.join("; ");
+}
+
 /**
  * Split a `style` attribute into `[property, value, important]` declarations
  * without a CSS engine, or return `null` when the text cannot be read
@@ -702,7 +722,7 @@ function blockedDeclarationReason(property: string, value: string): number {
  * string ends is how a declaration the sanitizer never saw would reach the
  * browser.
  */
-function parseStyleDeclarations(css: string): [string, string, boolean][] | null {
+function parseStyleDeclarations(css: string): StyleDeclaration[] | null {
   const chunks: string[] = [];
   let buf = "";
   let depth = 0;
@@ -741,7 +761,7 @@ function parseStyleDeclarations(css: string): [string, string, boolean][] | null
   if (quote || depth !== 0) return null;
   chunks.push(buf);
 
-  const out: [string, string, boolean][] = [];
+  const out: StyleDeclaration[] = [];
   for (const chunk of chunks) {
     const colon = chunk.indexOf(":");
     if (colon === -1) continue;
@@ -781,16 +801,7 @@ export function sanitizeStyleDeclarationList(cssText: string, context?: StyleSan
     if (blockedCssReason(input) !== -1) warnDroppedDeclaration(input, blockedCssReason(input), context);
     return "";
   }
-  const kept: string[] = [];
-  for (const [property, value, important] of declarations) {
-    const reason = blockedDeclarationReason(property, value);
-    if (reason !== -1) {
-      warnDroppedDeclaration(value, reason, { property, element: context?.element });
-      continue;
-    }
-    kept.push(`${property}: ${value}${important ? " !important" : ""}`);
-  }
-  return kept.join("; ");
+  return joinAllowedDeclarations(declarations, context);
 }
 
 /**
@@ -815,6 +826,10 @@ export function sanitizeStyleDeclarationList(cssText: string, context?: StyleSan
  * `content: 'a;b'`). Custom properties and `!important` survive. The probe
  * element is created detached and never inserted, so assigning to it parses
  * without fetching anything or affecting layout.
+ *
+ * The built-in server DOM has no CSS engine: it does not know which values a
+ * browser supports, so its probe hands over every declaration in order, the
+ * repeated ones included (`color: red; color: oklch(…)`), and the browser picks.
  *
  * Without a DOM (SSR in a bare runtime) there is no CSSOM, so the list is split
  * by {@link sanitizeStyleDeclarationList} instead and each declaration receives
@@ -847,23 +862,16 @@ export function sanitizeStyleAttribute(cssText: string, context?: StyleSanitizer
     return "";
   }
 
-  const declarations: string[] = [];
-  for (let i = 0; i < probe.style.length; i++) {
-    const property = probe.style[i];
-    const value = probe.style.getPropertyValue(property);
-    // The same declaration-level decision the object form uses: the value on
-    // its own, then the property-qualified constructs on the exact property
-    // name. Decided by index, not by an empty-string sentinel, so an empty
-    // value on a blocked property cannot slip through, and announced once.
-    const reason = blockedDeclarationReason(property, value);
-    if (reason !== -1) {
-      warnDroppedDeclaration(value, reason, { property, element: context?.element });
-      continue;
+  const style = probe.style as CSSStyleDeclaration & { _decls?: StyleDeclaration[] };
+  let declarations = style._decls;
+  if (!declarations) {
+    declarations = [];
+    for (let i = 0; i < style.length; i++) {
+      const property = style[i];
+      declarations.push([property, style.getPropertyValue(property), style.getPropertyPriority(property) !== ""]);
     }
-    const priority = probe.style.getPropertyPriority(property);
-    declarations.push(`${property}: ${value}${priority ? ` !${priority}` : ""}`);
   }
-  return declarations.join("; ");
+  return joinAllowedDeclarations(declarations, context);
 }
 
 /**

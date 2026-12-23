@@ -178,37 +178,54 @@ describe("server DOM", () => {
         return el;
       },
     };
+    // The server cannot tell which values a browser accepts, so it keeps every
+    // declaration, in order, and the browser picks.
     const cases = [
-      ["color: red !important; color: blue", "color: red !important"],
-      ["color: red !important; color: blue !important", "color: blue !important"],
-      ["color: red; color: blue !important", "color: blue !important"],
-      ["color: red; color: blue", "color: blue"],
-      ["COLOR: red !important; color: blue", "color: red !important"],
-      ["--a: 1 !important; --a: 2; --A: 3", "--a: 1 !important; --A: 3"],
+      "color: red; color: not-a-color",
+      "color: not-a-color !important; color: red",
+      "color: red !important; color: blue",
+      "color: red !important; color: blue !important",
+      "color: red; color: blue !important",
+      "height: 100vh; opacity: 1; height: 100dvh",
+      "margin-top: 1px; margin: 0; margin-top: 2px",
+      "--a: 1 !important; --a: 2; --A: 3",
     ];
+    /** The declarations a client applies for `style` text. */
+    const applied = (css: string): string => {
+      const el = new JSDOM("").window.document.createElement("div");
+      el.style.cssText = css;
+      return el.style.cssText;
+    };
     for (const [name, build] of Object.entries(forms)) {
-      it.each(cases)(`${name}: %s`, async (css, expected) => {
-        const render = () => renderToStringAsync(() => build(css));
-        const server = await withServerDom(render);
-        expect(server.html).toContain(`style="${expected}"`);
-        expect(server.html).toBe((await withJsdom(render)).html);
+      it.each(cases)(`${name}: %s`, async (css) => {
+        const { html: out } = await withServerDom(() => renderToStringAsync(() => build(css)));
+        expect(out).toContain(`style="${css}"`);
+        // Parsed as a page that never hydrates: the client's own result.
+        expect(new JSDOM(out).window.document.querySelector("div").style.cssText).toBe(applied(css));
       });
     }
 
-    it("the last one also wins over a shorthand before it", async () => {
-      const { html: out } = await withServerDom(() =>
-        renderToStringAsync(() => div({ style: "margin-top: 1px; margin: 0; margin-top: 2px" })),
-      );
-      expect(out).toContain('style="margin: 0; margin-top: 2px"');
+    it("a blocked declaration is dropped alone", async () => {
+      const css = "background: red; background: url(https://evil.example/x.png); background: blue";
+      const { html: out } = await withServerDom(() => renderToStringAsync(() => div({ style: css })));
+      expect(out).toContain('style="background: red; background: blue"');
     });
 
-    it("keeps an `!important` one when another property is written later", async () => {
+    it("reads answer with the winner, and a write replaces every one of them", async () => {
       await withServerDom(async () => {
         const el = document.createElement("div");
-        el.setAttribute("style", "color: red !important; color: blue");
+        el.setAttribute("style", "COLOR: red !important; opacity: 1; color: blue");
         expect(el.style.color).toBe("red");
+        expect(el.style.getPropertyPriority("color")).toBe("important");
+        expect(el.style.length).toBe(2);
+        expect([el.style[0], el.style[1], el.style[2]]).toEqual(["color", "opacity", ""]);
         el.style.display = "none";
-        expect(el.getAttribute("style")).toBe("color: red !important; display: none;");
+        expect(el.getAttribute("style")).toBe("color: red !important; opacity: 1; color: blue; display: none;");
+        el.style.setProperty("color", "green");
+        expect(el.getAttribute("style")).toBe("color: green; opacity: 1; display: none;");
+        el.style.cssText = "color: red; opacity: 1; color: blue";
+        expect(el.style.removeProperty("color")).toBe("blue");
+        expect(el.getAttribute("style")).toBe("opacity: 1;");
       });
     });
   });
