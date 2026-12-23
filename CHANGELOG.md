@@ -13,7 +13,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 - No API changes. After a `style` given as text, `getAttribute("style")`
   returns the browser's serialization: `color: red;` where it was `color: red`.
   A test or snapshot that compares that attribute text may need the semicolon.
-  Server markup is unchanged.
+  Server markup does not get it.
 
 ### Fixed
 
@@ -30,6 +30,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 - On a `<form>` with a field named `style`, a style object (or a getter returning
   one) threw `setProperty is not a function`, and `show()` neither hid nor showed
   the form.
+- Server rendering without a DOM library: `style` text that declares a property
+  twice lost an earlier `!important` (`color: red !important; color: blue`
+  rendered `color: blue`), and the repeated property kept its first place in the
+  list, so a shorthand between the two won
+  (`margin-top: 1px; margin: 0; margin-top: 2px`).
 - `when()` / `match()`: a node built outside the factory was disposed at the
   switch when the factory registered on it the very function that already was
   its first teardown. Checking who built a returned node no longer searches the

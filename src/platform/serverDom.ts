@@ -838,7 +838,14 @@ export class ServerStyle {
         priority = "important";
         value = value.slice(0, bang).trim();
       }
-      this._decls.set(name.startsWith("--") ? name : name.toLowerCase(), { value, priority });
+      const key = name.startsWith("--") ? name : name.toLowerCase();
+      // Of a repeated property the last declaration wins, unless only an earlier
+      // one is `!important`. The winner keeps its own place in the list: this
+      // map does not expand shorthands, so after `margin-top: 1px; margin: 0;
+      // margin-top: 2px` the order is what makes 2px win in the browser.
+      if (!priority && this._decls.get(key)?.priority) continue;
+      this._decls.delete(key);
+      this._decls.set(key, { value, priority });
     }
   }
   /** @internal */

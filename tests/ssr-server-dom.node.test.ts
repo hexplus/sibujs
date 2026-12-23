@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { match, when } from "../src/core/rendering/directives";
 import { each } from "../src/core/rendering/each";
+import { html } from "../src/core/rendering/htm";
 import {
   a,
   button,
@@ -35,6 +36,7 @@ import { query } from "../src/data/query";
 import { installServerDom, isServerDom, type ServerDocument } from "../src/platform/serverDom";
 import { renderToString } from "../src/platform/ssr";
 import { renderToStringAsync } from "../src/platform/ssrAsync";
+import { bindDynamic } from "../src/reactivity/bindAttribute";
 
 const DOM_GLOBALS = [
   "window",
@@ -163,6 +165,52 @@ describe("server DOM", () => {
     expect(html).not.toContain("evil.example");
     expect(html).toContain('<p style="padding: 2px">string style</p>');
     expect(html).toContain('<p style="color: red; margin-top: 4px; --accent: blue">styled</p>');
+  });
+
+  describe("a property declared twice in `style` text", () => {
+    const forms: Record<string, (css: string) => Element> = {
+      text: (css) => div({ style: css }),
+      getter: (css) => div({ style: () => css }),
+      "html expression": (css) => html`<div style=${css}></div>` as Element,
+      bindDynamic: (css) => {
+        const el = div();
+        bindDynamic(el, "style", css);
+        return el;
+      },
+    };
+    const cases = [
+      ["color: red !important; color: blue", "color: red !important"],
+      ["color: red !important; color: blue !important", "color: blue !important"],
+      ["color: red; color: blue !important", "color: blue !important"],
+      ["color: red; color: blue", "color: blue"],
+      ["COLOR: red !important; color: blue", "color: red !important"],
+      ["--a: 1 !important; --a: 2; --A: 3", "--a: 1 !important; --A: 3"],
+    ];
+    for (const [name, build] of Object.entries(forms)) {
+      it.each(cases)(`${name}: %s`, async (css, expected) => {
+        const render = () => renderToStringAsync(() => build(css));
+        const server = await withServerDom(render);
+        expect(server.html).toContain(`style="${expected}"`);
+        expect(server.html).toBe((await withJsdom(render)).html);
+      });
+    }
+
+    it("the last one also wins over a shorthand before it", async () => {
+      const { html: out } = await withServerDom(() =>
+        renderToStringAsync(() => div({ style: "margin-top: 1px; margin: 0; margin-top: 2px" })),
+      );
+      expect(out).toContain('style="margin: 0; margin-top: 2px"');
+    });
+
+    it("keeps an `!important` one when another property is written later", async () => {
+      await withServerDom(async () => {
+        const el = document.createElement("div");
+        el.setAttribute("style", "color: red !important; color: blue");
+        expect(el.style.color).toBe("red");
+        el.style.display = "none";
+        expect(el.getAttribute("style")).toBe("color: red !important; display: none;");
+      });
+    });
   });
 
   it("matches the browser's form-control semantics", async () => {
