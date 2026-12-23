@@ -114,6 +114,16 @@ function setProp(el: Element, key: string, val: unknown): void {
 }
 
 /**
+ * The style declaration of `el`, read through the prototype's getter: a form's
+ * field named "style" shadows `form.style`, but not that getter. Undefined for
+ * an element that has none (another namespace). A DOM implementation may define
+ * `style` on the element itself, where there is nothing to shadow.
+ */
+export function nativeStyle(el: Element): CSSStyleDeclaration {
+  return Reflect.get(Object.getPrototypeOf(el), "style", el) ?? (el as HTMLElement).style;
+}
+
+/**
  * Write a whole `style` declaration list, already sanitized, through CSSOM.
  *
  * A Content-Security-Policy without `'unsafe-inline'` for styles (`style-src
@@ -121,12 +131,10 @@ function setProp(el: Element, key: string, val: unknown): void {
  * its declarations apply. It does not restrict CSSOM, `cssText` included. The
  * attribute then holds the browser's serialization (`color: red;`).
  *
- * The declaration is read through the prototype's getter: a form's field named
- * "style" shadows `form.style`, but not that getter. An element that has none
- * (another namespace) gets the attribute.
+ * An element without a style declaration (another namespace) gets the attribute.
  */
 export function writeStyleText(el: Element, text: string): void {
-  const style: CSSStyleDeclaration | undefined = Reflect.get(Object.getPrototypeOf(el), "style", el);
+  const style: CSSStyleDeclaration | undefined = nativeStyle(el);
   if (!style) el.setAttribute("style", text);
   else if (style.cssText !== `${text};`) style.cssText = text;
 }

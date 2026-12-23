@@ -27,6 +27,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   `display: contents` of a component island's wrapper in the browser. Two forms
   are markup and stay blocked: a static `style="…"` in an `html` template, and
   the `style` attributes of server-rendered HTML until the page hydrates.
+- On a `<form>` with a field named `style`, a style object (or a getter returning
+  one) threw `setProperty is not a function`, and `show()` neither hid nor showed
+  the form.
 - `when()` / `match()`: a node built outside the factory was disposed at the
   switch when the factory registered on it the very function that already was
   its first teardown. Checking who built a returned node no longer searches the

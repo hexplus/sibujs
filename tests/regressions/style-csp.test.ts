@@ -5,6 +5,7 @@
  * real policy is in tests-browser/style-csp.spec.ts.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { show } from "../../src/core/rendering/directives";
 import { html } from "../../src/core/rendering/htm";
 import { div, form, input, svg } from "../../src/core/rendering/html";
 import { tagFactory } from "../../src/core/rendering/tagFactory";
@@ -110,6 +111,17 @@ describe("elements whose `style` property is not their declaration", () => {
     setSafeAttribute(node, "style", "color: red");
     expect(node.getAttribute("style")).toBe("color: red;");
     expect(writes).toEqual([]);
+  });
+
+  it("show() hides and shows that form", () => {
+    const field = input({ name: "style" });
+    const node = form([field]);
+    Object.defineProperty(node, "style", { configurable: true, value: field });
+    const [visible, setVisible] = signal(false);
+    show(visible, node);
+    expect(node.getAttribute("style")).toBe("display: none;");
+    setVisible(true);
+    expect(node.getAttribute("style")).toBeFalsy();
   });
 
   it("an element of another namespace has none, and gets the attribute", () => {

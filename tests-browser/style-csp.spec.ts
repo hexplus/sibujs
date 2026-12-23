@@ -58,16 +58,17 @@ test("style props, bindings and template expressions apply without a violation",
   expect(result.violations).toEqual([]);
 });
 
-test("a form with a field named style takes style text without a violation", async ({ page }) => {
+test("a form with a field named style takes every style form without a violation", async ({ page }) => {
   await page.route(`**${PAGE}`, (route) => route.fulfill({ contentType: "text/html", body: markup }));
   await page.goto(PAGE);
   const result = await page.evaluate(async () => {
     const core = await import(/* @vite-ignore */ `${location.origin}/dist/index.js`);
-    const { div, form, input, html, signal, mount, bindDynamic } = core;
+    const { div, form, input, html, signal, mount, bindDynamic, show } = core;
     const violations: string[] = [];
     addEventListener("securitypolicyviolation", (e) => violations.push(`${e.violatedDirective} ${e.blockedURI}`));
 
-    const [css, setCss] = signal("display: none");
+    const [value, setValue] = signal("none");
+    const css = () => `display: ${value()}`;
     const field = () => input({ name: "style" });
     const bound = form([field()]);
     const forms: Record<string, HTMLFormElement> = {
@@ -76,6 +77,12 @@ test("a form with a field named style takes style text without a violation", asy
       text: form({ style: "display: none" }, [field()]),
       getter: form({ style: () => css() }, [field()]),
       expression: html`<form style=${() => css()}><input name="style"></form>`,
+      object: form({ style: { display: "none" } }, [field()]),
+      objectValue: form({ style: { display: () => value() } }, [field()]),
+      objectGetter: form({ style: () => ({ display: value() }) }, [field()]),
+      // Alternates between the two forms a getter may return.
+      eitherGetter: form({ style: () => (value() === "none" ? css() : { display: value() }) }, [field()]),
+      shown: show(() => value() !== "none", form([field()])),
       bound,
     };
     mount(() => div(Object.values(forms)), document.getElementById("root") as HTMLElement);
@@ -85,19 +92,28 @@ test("a form with a field named style takes style text without a violation", asy
       Object.fromEntries(Object.entries(forms).map(([name, node]) => [name, getComputedStyle(node).display]));
     const shadowed = Object.values(forms).every((node) => (node.style as unknown) instanceof HTMLInputElement);
     const first = display();
-    setCss("display: inline-block");
+    setValue("inline-block");
     const second = display();
-    setCss("display: none");
+    setValue("none");
     const third = display();
     await new Promise((r) => setTimeout(r, 50));
     return { shadowed, first, second, third, violations };
   });
 
   expect(result.shadowed).toBe(true);
-  const hidden = { text: "none", getter: "none", expression: "none", bound: "none" };
-  const shown = { text: "none", getter: "inline-block", expression: "inline-block", bound: "inline-block" };
   expect(result.violations).toEqual([]);
-  expect(result.first).toEqual(hidden);
-  expect(result.second).toEqual(shown);
-  expect(result.third).toEqual(hidden);
+  expect(new Set(Object.values(result.first))).toEqual(new Set(["none"]));
+  expect(result.second).toEqual({
+    text: "none",
+    getter: "inline-block",
+    expression: "inline-block",
+    object: "none",
+    objectValue: "inline-block",
+    objectGetter: "inline-block",
+    eitherGetter: "inline-block",
+    // `show()` leaves the display to the stylesheet.
+    shown: "block",
+    bound: "inline-block",
+  });
+  expect(result.third).toEqual(result.first);
 });

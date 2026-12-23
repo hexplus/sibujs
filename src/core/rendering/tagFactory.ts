@@ -5,7 +5,7 @@ import { reactiveBinding } from "../../reactivity/track";
 import { isBlockedElement } from "../../utils/elementPolicy";
 import { isNode } from "../../utils/isNode";
 import { isEventHandlerAttr, sanitizeCSSDeclaration, sanitizeStyleAttribute } from "../../utils/sanitize";
-import { setSafeAttribute, writeStyleText } from "../../utils/setSafeAttribute";
+import { nativeStyle, setSafeAttribute, writeStyleText } from "../../utils/setSafeAttribute";
 import { styleKeyToProperty } from "../../utils/styleKey";
 import { createScopedElement } from "./adoptScope";
 import { registerDisposer } from "./dispose";
@@ -147,7 +147,7 @@ function applyStyle(el: Element, style: TagProps["style"]) {
         writeStyleText(el, sanitizeStyleAttribute(String(value), { element: el }));
         return;
       }
-      const decl = (el as HTMLElement).style;
+      const decl = nativeStyle(el);
       // Switching from the string form: its declarations are not tracked
       // per property, so start from an empty list.
       if (wroteString) {
@@ -178,7 +178,7 @@ function applyStyle(el: Element, style: TagProps["style"]) {
     return;
   }
 
-  const htmlEl = el as HTMLElement;
+  const decl = nativeStyle(el);
   for (const prop in style as StyleMap) {
     if (!Object.hasOwn(style as StyleMap, prop)) continue;
     const val = (style as StyleMap)[prop];
@@ -186,11 +186,11 @@ function applyStyle(el: Element, style: TagProps["style"]) {
     if (typeof val === "function") {
       const getter = val as () => string | number;
       const teardown = reactiveBinding(() => {
-        htmlEl.style.setProperty(name, sanitizeCSSDeclaration(name, String(getter()), { element: el }));
+        decl.setProperty(name, sanitizeCSSDeclaration(name, String(getter()), { element: el }));
       }, el);
       registerDisposer(el, teardown);
     } else {
-      htmlEl.style.setProperty(name, sanitizeCSSDeclaration(name, String(val), { element: el }));
+      decl.setProperty(name, sanitizeCSSDeclaration(name, String(val), { element: el }));
     }
   }
 }
