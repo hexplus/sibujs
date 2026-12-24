@@ -24,7 +24,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   attribute, which such a policy blocks, one violation each. They are now
   written through CSSOM, as style objects already were, also on a `<form>` with
   a field named `style` (which shadows `form.style`), and so is the
-  `display: contents` of a component island's wrapper in the browser. Two forms
+  `display: contents` of a component island's wrapper: one created in the
+  browser, and a server-rendered one when its island activates. Two forms
   are markup and stay blocked: a static `style="…"` in an `html` template, and
   the `style` attributes of server-rendered HTML until the page hydrates.
 - On a `<form>` with a field named `style`, a style object (or a getter returning

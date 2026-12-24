@@ -117,3 +117,50 @@ test("a form with a field named style takes every style form without a violation
   });
   expect(result.third).toEqual(result.first);
 });
+
+test("the wrapper of a server-rendered island gets its style when the island activates", async ({ page }) => {
+  // Built and rendered as on a server: no DOM library, no browser.
+  const core = await import("../dist/index.js");
+  const { island, renderToStringAsync } = await import("../dist/ssr.js");
+  const Item = (props: { label: string }) => core.div({ class: "item", style: { flex: "1 1 0" } }, props.label);
+  const { html: body } = await renderToStringAsync(() =>
+    core.div({ id: "row" }, [island("item", Item, { label: "one" }, {})]),
+  );
+  expect(body).toContain('style="display: contents"');
+  await page.route(`**${PAGE}`, (route) =>
+    route.fulfill({ contentType: "text/html", body: markup.replace('<div id="root">', `<div id="root">${body}`) }),
+  );
+  await page.goto(PAGE);
+  const result = await page.evaluate(async () => {
+    const { div, registerIsland, mountIslands } = await import(
+      /* @vite-ignore */ `${location.origin}/dist/index.js`
+    );
+    const { islandComponent } = await import(/* @vite-ignore */ `${location.origin}/dist/ssr.js`);
+    const violations: string[] = [];
+    addEventListener("securitypolicyviolation", (e) => violations.push(`${e.violatedDirective} ${e.blockedURI}`));
+
+    const row = document.getElementById("row") as HTMLElement;
+    row.style.cssText = "display: flex; width: 400px";
+    const wrapper = document.querySelector("[data-sibu-island=item]") as HTMLElement;
+    const item = wrapper.firstElementChild as HTMLElement;
+    const read = () => ({
+      wrapper: getComputedStyle(wrapper).display,
+      fillsRow: item.offsetWidth === row.clientWidth,
+    });
+    const before = read();
+    registerIsland(
+      "item",
+      islandComponent((props: { label: string }) => div({ class: "item", style: { flex: "1 1 0" } }, props.label)),
+    );
+    mountIslands();
+    await new Promise((r) => setTimeout(r, 50));
+    return { before, after: read(), adopted: wrapper.firstElementChild === item, violations };
+  });
+
+  // The policy blocks the attribute of the server markup.
+  expect(result.before).toEqual({ wrapper: "block", fillsRow: false });
+  // The item, not the wrapper, is the flex item of the row.
+  expect(result.after).toEqual({ wrapper: "contents", fillsRow: true });
+  expect(result.adopted).toBe(true);
+  expect(result.violations).toEqual([]);
+});
