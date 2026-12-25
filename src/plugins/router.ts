@@ -4893,19 +4893,22 @@ export function RouterLink(
   // The browser's URL, not the route's: open-in-new-tab, copy-link and
   // middle-click follow the href itself, so it carries the base (or, in hash
   // mode, the fragment) that a routed click adds on its own.
-  link.href = kind === "internal" ? _routerRef.current["browserHref"](href) : href;
+  // Written as attributes, not through the `href` / `target` / `rel` properties:
+  // only a browser reflects those, so on the server DOM they never reached the
+  // markup and the link was a bare `<a>`.
+  link.setAttribute("href", kind === "internal" ? _routerRef.current["browserHref"](href) : href);
 
   // Set target and rel for security
   if (target) {
-    link.target = target;
+    link.setAttribute("target", target);
     // Security: Add rel="noopener noreferrer" for external links
     if (target === "_blank") {
-      link.rel = rel ? `${rel} noopener noreferrer` : "noopener noreferrer";
+      link.setAttribute("rel", rel ? `${rel} noopener noreferrer` : "noopener noreferrer");
     } else if (rel) {
-      link.rel = rel;
+      link.setAttribute("rel", rel);
     }
   } else if (rel) {
-    link.rel = rel;
+    link.setAttribute("rel", rel);
   }
 
   // `aria-current` is the caller's if they passed a value for it, in any case.
