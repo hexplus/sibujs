@@ -11,8 +11,8 @@ const OWN = '<link rel="stylesheet" href="/cascade/own.css" data-sibu-head="">';
 const APP_COPY = '<link rel="stylesheet" href="/cascade/app.css" data-sibu-head="">';
 const COLORS: Record<string, string> = { app: "rgb(1, 1, 1)", other: "rgb(2, 2, 2)", own: "rgb(3, 3, 3)" };
 
-/** Serve a page whose route declares own.css and then app.css; the router starts on `__start()`. */
-async function open(page: Page, head: string): Promise<string[]> {
+/** Serve a page whose route declares `sheets`; the router starts on `__start()`. */
+async function open(page: Page, head: string, sheets: string[]): Promise<string[]> {
   const requests: string[] = [];
   await page.route("**/cascade/**", async (route) => {
     const name = new URL(route.request().url()).pathname.split("/").pop() as string;
@@ -28,7 +28,7 @@ async function open(page: Page, head: string): Promise<string[]> {
 <body><p id="probe">x</p><script type="module">
 import { createRouter, navigate, routerReady } from "/dist/plugins.js";
 const component = () => document.createElement("div");
-const link = ["own", "app"].map((n) => ({ rel: "stylesheet", href: "/cascade/" + n + ".css" }));
+const link = ${JSON.stringify(sheets)}.map((n) => ({ rel: "stylesheet", href: "/cascade/" + n + ".css" }));
 window.__go = navigate;
 window.__start = async () => {
   createRouter([{ path: "/cascade/home", component, head: { link } }, { path: "/cascade/plain", component }], { mode: "history" });
@@ -45,12 +45,13 @@ window.__start = async () => {
 const color = (page: Page) =>
   page.evaluate(() => getComputedStyle(document.querySelector("#probe") as Element).color);
 
-for (const [name, template, plain] of [
-  ["the only template sheet", APP, COLORS.app],
-  ["a sheet the template overrides", APP + OTHER, COLORS.other],
-]) {
+for (const [name, template, plain, sheets] of [
+  ["the only template sheet", APP, COLORS.app, ["own", "app"]],
+  ["a sheet the template overrides", APP + OTHER, COLORS.other, ["own", "app"]],
+  ["a sheet the template has turned off", OTHER + APP.replace(">", " disabled>"), COLORS.other, ["app"]],
+] as [string, string, string, string[]][]) {
   test(`taking over a page that shares ${name} never changes its style`, async ({ page }) => {
-    const requests = await open(page, template + OWN + APP_COPY);
+    const requests = await open(page, template + (sheets.includes("own") ? OWN : "") + APP_COPY, sheets);
     await expect.poll(() => color(page)).toBe(COLORS.app);
     const loaded = requests.length;
 

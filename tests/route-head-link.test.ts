@@ -640,3 +640,53 @@ describe("a template link with an hreflang", () => {
     expect(Array.from(document.head.querySelectorAll("link"))).toEqual([own]);
   });
 });
+
+describe("a template stylesheet that is turned off", () => {
+  const theme = '<link rel="stylesheet" href="/theme.css">';
+  const off = '<link rel="stylesheet" href="/theme.css" disabled>';
+  const own = () => Array.from(document.head.querySelectorAll('link[data-sibu-head][href="/theme.css"]'));
+  const routes = (entry: RouteHeadLink = css("/theme.css")): RouteDef[] => [
+    { path: "/", component: Page, head: { link: [entry] } },
+    { path: "/plain", component: Page },
+  ];
+
+  it.each([
+    ["by its attribute", off, false],
+    ["by a script, which leaves no attribute", theme, true],
+  ])("%s does not stand in for the route's", async (_name, html, byScript) => {
+    for (const extra of ["", (await renderRoute(routes(), "/")).head]) {
+      document.head.innerHTML = html + extra;
+      const [template, copy] = Array.from(document.head.querySelectorAll("link"));
+      if (byScript) Object.defineProperty(template, "sheet", { value: { disabled: true } });
+      await at(routes(), "/");
+      expect(own()).toHaveLength(1);
+      expect(own()[0].hasAttribute("disabled")).toBe(false);
+      // The server's own link is kept, not replaced.
+      if (extra) expect(own()[0]).toBe(copy);
+
+      await navigate("/plain");
+      expect(Array.from(document.head.querySelectorAll("link"))).toEqual([template]);
+      expect(template.hasAttribute("disabled")).toBe(!byScript);
+      await navigate("/");
+      expect(own()).toHaveLength(1);
+      destroyRouter();
+      expect(Array.from(document.head.querySelectorAll("link"))).toEqual([template]);
+    }
+  });
+
+  it("does not hide another one of the template that is on", async () => {
+    for (const html of [off + theme, theme + off]) {
+      document.head.innerHTML = html;
+      await at(routes(), "/");
+      expect(own()).toHaveLength(0);
+      expect(document.head.querySelectorAll("link")).toHaveLength(2);
+      destroyRouter();
+    }
+  });
+
+  it("is enough for a route that declares it off too", async () => {
+    document.head.innerHTML = off;
+    await at(routes({ ...css("/theme.css"), disabled: "" }), "/");
+    expect(own()).toHaveLength(0);
+  });
+});

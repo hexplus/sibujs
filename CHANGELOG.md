@@ -34,9 +34,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 - A stylesheet, preload or connection hint in `head.link` that `index.html`
   already links, with the same attributes that identify it, stays the template's:
   the router never moves or removes that element, with its `integrity` and
-  `crossorigin`. It publishes a second link only for a stylesheet whose place in
-  the cascade needs one, as in the server's HTML, so taking a page over does not
-  change its style. An icon or manifest that a route replaces comes back when no
+  `crossorigin`. It publishes a second link only for a stylesheet, when its place
+  in the cascade needs one or the template's is disabled, as in the server's
+  HTML, so taking a page over does not change its style. An icon or manifest that a route replaces comes back when no
   route sets it.
 
 ### Changed

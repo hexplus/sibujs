@@ -175,7 +175,7 @@ export interface RouteHead {
    * Links that load or prepare a resource (`stylesheet`, `preload`,
    * `preconnect`...) and `me` are told apart by their URL too. One the template
    * already links stays the template's; a stylesheet is linked a second time
-   * only when its place in the cascade needs it.
+   * only when its place in the cascade needs it, or the template's is disabled.
    *
    * A `canonical`, or an `alternate` with only an `hreflang`, is the same link
    * as the `canonical` / `alternates` field: the deeper record wins, and in one
@@ -682,6 +682,11 @@ function isStylesheet(el: Element): boolean {
   );
 }
 
+/** Is the stylesheet `el` turned off, by its attribute or by a script? */
+function isOff(el: Element): boolean {
+  return el.hasAttribute("disabled") || (el as HTMLLinkElement).sheet?.disabled === true;
+}
+
 /** An element to publish, and the published one it stands for (itself when nothing changed). */
 interface Placement {
   el: Element;
@@ -790,7 +795,7 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
     for (let next = el.nextElementSibling; next; next = next.nextElementSibling) {
       const sheet = next;
       if (!initial.has(sheet) || sheet.hasAttribute(ROUTE_HEAD_ATTR) || !isStylesheet(sheet)) continue;
-      if (!tags.some((t, i) => i > index && describes(sheet, t.key))) return false;
+      if (!tags.some((t, i) => i >= index && describes(sheet, t.key))) return false;
     }
     return true;
   };
@@ -803,10 +808,13 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
       const template = found.filter((el) => !el.hasAttribute(ROUTE_HEAD_ATTR));
       // The template already loads this very resource. It belongs to the whole
       // application: the router neither replaces it nor removes it later. It
-      // publishes a copy only of a stylesheet, when the cascade needs one.
+      // publishes a copy only of a stylesheet: when the cascade needs one, or
+      // the template's is turned off (a theme loaded ahead) and the route's is not.
       const rel = normalized(tag.attrs.rel);
       const shared = template.length > 0 && PER_URL_RELS.test(rel);
-      const provided = shared && (!STYLESHEET_REL.test(rel) || cascades(template[template.length - 1], tags, index));
+      const active = template.filter((el) => "disabled" in tag.attrs || !isOff(el));
+      const last = active[active.length - 1];
+      const provided = shared && (!STYLESHEET_REL.test(rel) || (last !== undefined && cascades(last, tags, index)));
       for (const el of found) {
         if (shared && template.includes(el)) continue;
         initial.delete(el);
