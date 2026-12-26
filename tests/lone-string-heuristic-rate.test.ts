@@ -17,11 +17,20 @@ import { div, p, span } from "../src/core/rendering/html";
 // corpus containing those the true rate was 29.8%, and a list rendering
 // `item-0` through `item-999` produced a thousand warnings.
 //
-// The rule now requires TWO OR MORE tokens with at least two utility-shaped,
-// which takes measured false positives to zero: every one of those identifiers
-// is a single token, and hyphenated English carries only one utility-shaped
-// token per phrase. The cost is single-token class lists — `div("space-y-6")`
-// no longer warns — and that trade is deliberate and recorded below.
+// The rule then required TWO OR MORE tokens with at least two utility-shaped:
+// every one of those identifiers is a single token, and hyphenated English
+// usually carries one utility-shaped token per phrase. The cost is single-token
+// class lists, `div("space-y-6")` no longer warns, and that trade is deliberate
+// and recorded below.
+//
+// That measured zero on the corpus and was still too wide, because ANY hyphen,
+// colon, slash or digit made a token utility-shaped: `OPT001 to OPT003`, and a
+// compiler message starting with `src/app.css:7:9 UB0004:`, both warned. A
+// utility token now has the shape of one: lower-case words joined by hyphens
+// (`w-1/2`, `p-1.5`), or a variant prefix (`md:flex`).
+//
+// Zero here means zero ON THIS CORPUS, not zero in general. The shapes that
+// still warn wrongly are listed in KNOWN_FALSE_POSITIVES.
 //
 // This is a RATE test with headroom, and the exact misses are listed so a
 // change to the heuristic surfaces as a changed list rather than silent drift.
@@ -177,6 +186,22 @@ const TEXT = [
   "sign-in",
   "follow-up",
   "check-in",
+  // codes, ranges, file positions and versions: several tokens with digits,
+  // colons or slashes, none of them a class
+  "OPT001 to OPT003",
+  "  src/app.css:7:9 UB0004: no tested browser knows the property ",
+  "ERR-404 to ERR-499",
+  "UTF-8 and UTF-16",
+  "Q1 to Q4",
+  "node18 and node20",
+  "v1.2.0 to v1.3.0",
+  "h264 or mp4",
+  "src/app.ts src/main.ts",
+  "my-app/src/main.ts my-app/src/app.ts",
+  "read/write and/or",
+  "localhost:3000 localhost:4000",
+  "note: well-known up-to-date",
+  "Check-in and Check-out",
   // non-English
   "Iniciar sesión",
   "Cerrar sesión",
@@ -233,7 +258,18 @@ const CLASSES = [
   "leading-6",
   "-mt-px",
   "z-10",
+  "w-1/2 h-1/3",
+  "p-1.5 m-0.5",
+  "-mt-2 -ml-4",
+  "bg-black/50 text-white/80",
+  "md:hover:bg-red-500 focus-visible:ring-2",
+  "btn--primary card--active",
 ];
+
+// Prose the rule cannot tell from a class list: two lower-case hyphenated words
+// are what `mt-4 mb-4` is, too. Listed so the claim above stays honest, and so a
+// better rule shows up here as a shorter list.
+const KNOWN_FALSE_POSITIVES = ["opt-in and opt-out", "step-1 of step-3", "end-to-end and real-time"];
 
 // Every miss is a single token, or a pair carrying only ONE utility-shaped
 // token ("btn btn-primary", "sticky top-0"). Accepted in exchange for a zero
@@ -266,6 +302,10 @@ describe("lone-string class heuristic: measured error rate", () => {
   it("flags no prose, identifier, path, URL or version in the corpus", () => {
     const wrong = TEXT.filter(flags);
     expect(wrong).toEqual([]);
+  });
+
+  it("still flags exactly the known ambiguous prose", () => {
+    expect(KNOWN_FALSE_POSITIVES.filter(flags)).toEqual(KNOWN_FALSE_POSITIVES);
   });
 
   it("has a false-negative rate at or below 55% on real class lists", () => {

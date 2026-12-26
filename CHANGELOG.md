@@ -20,6 +20,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   missing keys as `b?: undefined`. An object property of a `JsonLd` value may now
   be `undefined`; it is left out of the output, as before. `undefined` inside an
   array is still a type error, because JSON turns it into `null`.
+- The development warning "looks like a class list" fired for text with codes,
+  ranges or file positions (`span("OPT001 to OPT003")`), because any token with
+  a digit, colon or slash counted as a utility class. A token now counts when it
+  is lower-case words joined by hyphens (`mb-3`, `w-1/2`) or has a variant
+  prefix (`md:flex`). Two lower-case hyphenated words in prose ("opt-in and
+  opt-out") still warn.
 
 ## [5.3.1] - 2026-12-25
 
