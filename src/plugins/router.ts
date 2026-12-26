@@ -432,7 +432,21 @@ export interface LazyRoute extends RouteBase {
   readonly lazy: () => Promise<{ default: Component }>;
 }
 
-export type RouteDef = ComponentRoute | AsyncRoute | RedirectRoute | LazyRoute;
+/**
+ * A route that renders a component: what {@link ComponentRoute} and
+ * {@link AsyncRoute} accept, as ONE member of {@link RouteDef}.
+ *
+ * Two members that both have a `component` made TypeScript report a wrong
+ * field in the wrong place. A record that matches no member of the union is
+ * compared against a single one for the error message, and that was
+ * `AsyncRoute`: an invalid `head` also reported the (valid) `component` as "not
+ * assignable to type 'AsyncComponent | LazyComponent'".
+ */
+export interface PageRoute extends RouteBase {
+  readonly component: Component | AsyncComponent | LazyComponent;
+}
+
+export type RouteDef = PageRoute | RedirectRoute | LazyRoute;
 
 export interface RouterOptions {
   /**

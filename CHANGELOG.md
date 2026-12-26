@@ -6,6 +6,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A route record with an invalid field, such as `head: { jsonLd: 5 }`, also
+  reported its valid `component` as "not assignable to type 'AsyncComponent |
+  LazyComponent'". TypeScript now reports the invalid field only. `RouteDef` has
+  one member for a record with a `component`, the new exported type `PageRoute`;
+  `ComponentRoute` and `AsyncRoute` are unchanged and assignable to it.
+
 ## [5.3.1] - 2026-12-25
 
 ### Upgrade notes
