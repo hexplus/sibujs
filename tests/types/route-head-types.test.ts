@@ -4,7 +4,14 @@
 // any other line of the same record (its `component`, say) is not covered by
 // it, so the file stops compiling when an error lands in the wrong place.
 import { describe, expect, it } from "vitest";
-import { type JsonLd, jsonLdScript, type RouteDef, serializeJsonLd } from "../../plugins";
+import {
+  type JsonLd,
+  jsonLdScript,
+  type RouteDef,
+  type RouteHead,
+  type RouteHeadImage,
+  serializeJsonLd,
+} from "../../plugins";
 import { div } from "../../src/core/rendering/html";
 import { renderRoute } from "../../src/platform/renderRoute";
 
@@ -108,5 +115,26 @@ describe("jsonLd accepts objects of different shapes", () => {
     // @ts-expect-error: still not JSON
     const fn: JsonLd = { "@type": "A", run: () => 1 };
     expect(serializeJsonLd(fn)).toBe('{"@type":"A"}');
+  });
+});
+
+describe("og.image", () => {
+  it("is a URL, null, a getter, or an object whose fields take the same", () => {
+    const image: RouteHeadImage = { url: (r) => `/${r.params.id}.png`, width: 1200, height: "630", type: null };
+    const heads: RouteHead[] = [
+      { og: { image: "https://x.test/a.png", locale: "en_US" } },
+      { og: { image: null, locale: (r) => r.params.locale } },
+      { og: { image: (r) => r.params.image } },
+      { og: { image } },
+      { og: { image: { url: "/a.png", width: () => 1, height: () => "2", alt: () => undefined } } },
+      { twitter: { imageAlt: () => "A photo" } },
+      // @ts-expect-error: the details need the image they describe
+      { og: { image: { width: 1200 } } },
+      // @ts-expect-error: not a field of the image
+      { og: { image: { url: "/a.png", size: 1 } } },
+      // @ts-expect-error: text, not a number
+      { og: { image: { url: "/a.png", alt: 5 } } },
+    ];
+    expect(heads).toHaveLength(9);
   });
 });

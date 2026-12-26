@@ -8,6 +8,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Route `head`: Open Graph image details. `og.image` also takes
+  `{ url, type, width, height, alt }`, each a value or a getter, and renders
+  `og:image:type`, `:width`, `:height` and `:alt` right after `og:image`. The
+  object is one value: a nested route's `image` replaces all of it, `null`
+  clears all of it, and a URL the policy refuses leaves the details out too. An
+  explicit `meta` entry for the same key still wins, in the same record or a
+  deeper one; one from an outer record does not describe the new image and is
+  left out. Also new: `og.locale` (`og:locale`) and `twitter.imageAlt`
+  (`twitter:image:alt`), which defaults to the image's `alt` when the Twitter
+  image is that same image. New types: `RouteHeadImage` and `RouteHeadSize`.
+
 ### Fixed
 
 - A route record with an invalid field, such as `head: { jsonLd: 5 }`, also

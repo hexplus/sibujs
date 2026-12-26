@@ -33,7 +33,10 @@ export const routes: RouteDef[] = [
       title: "Inicio",
       description: "Estampado DTF, vinil y bordado.",
       canonical: `${ORIGIN}/`,
-      og: { image: `${ORIGIN}/og/home.png` },
+      og: {
+        locale: "es_MX",
+        image: { url: `${ORIGIN}/og/home.png`, width: 1200, height: 630, type: "image/png", alt: "Taza estampada" },
+      },
       alternates: [
         { hreflang: "es", href: `${ORIGIN}/` },
         { hreflang: "en", href: `${ORIGIN}/en/` },

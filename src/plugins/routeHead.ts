@@ -26,20 +26,51 @@ import type { RouteContext, RouteDef } from "./router";
  */
 export type RouteHeadValue = string | null | undefined | ((route: RouteContext) => string | null | undefined);
 
+/** A head value that may also be a number (a width in pixels). */
+export type RouteHeadSize =
+  | string
+  | number
+  | null
+  | undefined
+  | ((route: RouteContext) => string | number | null | undefined);
+
+/**
+ * The Open Graph image with its details. The object is ONE value: a deeper
+ * record's `image` replaces all of it, so a page with its own image never
+ * inherits the size or the `alt` of another one.
+ */
+export interface RouteHeadImage {
+  /** `og:image`: an ABSOLUTE URL. Without an accepted URL the details are left out too. */
+  url: RouteHeadValue;
+  /** `og:image:type`, e.g. `"image/png"`. */
+  type?: RouteHeadValue;
+  /** `og:image:width`, in pixels. */
+  width?: RouteHeadSize;
+  /** `og:image:height`, in pixels. */
+  height?: RouteHeadSize;
+  /** `og:image:alt`: a description of the image. */
+  alt?: RouteHeadValue;
+}
+
 /** Open Graph tags a route can set. */
 export interface RouteHeadOpenGraph {
   /** `og:title`. Defaults to the route's title (without `titleTemplate`). */
   title?: RouteHeadValue;
   /** `og:description`. Defaults to the route's description. */
   description?: RouteHeadValue;
-  /** `og:image` — use an ABSOLUTE URL; link-preview bots do not resolve relative ones. */
-  image?: RouteHeadValue;
+  /**
+   * `og:image` — use an ABSOLUTE URL; link-preview bots do not resolve relative
+   * ones. An object adds `og:image:type`, `:width`, `:height` and `:alt`.
+   */
+  image?: RouteHeadValue | RouteHeadImage;
   /** `og:url`. Defaults to the canonical URL. */
   url?: RouteHeadValue;
   /** `og:type`, e.g. `"website"` or `"article"`. */
   type?: RouteHeadValue;
   /** `og:site_name`. */
   siteName?: RouteHeadValue;
+  /** `og:locale`, in the `language_TERRITORY` form Open Graph uses: `"en_US"`. */
+  locale?: RouteHeadValue;
 }
 
 /** Twitter card tags a route can set (`twitter:*`). Declaring any turns on the fallbacks below. */
@@ -56,6 +87,12 @@ export interface RouteHeadTwitter {
   description?: RouteHeadValue;
   /** `twitter:image` (absolute URL). Defaults to `og:image`. */
   image?: RouteHeadValue;
+  /**
+   * `twitter:image:alt`. Defaults to the `alt` of `og.image` when the Twitter
+   * image is that same image. It belongs to the image of its record: a deeper
+   * record that sets another one does not inherit it.
+   */
+  imageAlt?: RouteHeadValue;
 }
 
 /** One `<link rel="alternate" hreflang>` translation of the page. */
@@ -143,10 +180,19 @@ const OG_FIELDS: [keyof RouteHeadOpenGraph, string][] = [
   ["url", "og:url"],
   ["type", "og:type"],
   ["siteName", "og:site_name"],
+  ["locale", "og:locale"],
+];
+
+/** The details of an Open Graph image, in the order they follow `og:image`. */
+const IMAGE_DETAILS: [Exclude<keyof RouteHeadImage, "url">, string][] = [
+  ["type", "og:image:type"],
+  ["width", "og:image:width"],
+  ["height", "og:image:height"],
+  ["alt", "og:image:alt"],
 ];
 
 /** Open Graph properties whose content is a URL. */
-const OG_URL_PROPERTIES = new Set(["og:image", "og:url", "twitter:image"]);
+const OG_URL_PROPERTIES = new Set(["og:url", "twitter:image"]);
 
 const TWITTER_FIELDS: [keyof RouteHeadTwitter, string][] = [
   ["card", "twitter:card"],
@@ -155,6 +201,7 @@ const TWITTER_FIELDS: [keyof RouteHeadTwitter, string][] = [
   ["title", "twitter:title"],
   ["description", "twitter:description"],
   ["image", "twitter:image"],
+  ["imageAlt", "twitter:image:alt"],
 ];
 
 /** Marker identifying a JSON-LD script the router publishes (its index). */
@@ -202,10 +249,20 @@ export function routeHasHead(matched: readonly RouteDef[], defaults: RouterHeadO
   return false;
 }
 
-function resolveValue(value: RouteHeadValue, route: RouteContext): string | null {
+function resolveValue(value: RouteHeadValue | RouteHeadSize, route: RouteContext): string | null {
   if (value == null) return null;
   const v = typeof value === "function" ? value(route) : value;
   return v == null ? null : String(v);
+}
+
+/** The object form of `og.image`, or null for a plain URL (or none). */
+function imageObject(image: RouteHeadOpenGraph["image"]): RouteHeadImage | null {
+  return typeof image === "object" ? image : null;
+}
+
+/** Copy the fields `from` sets. */
+function mergeFields<T extends object>(fields: readonly [keyof T, string][], into: T, from: T): void {
+  for (const [field] of fields) if (from[field] !== undefined) into[field] = from[field];
 }
 
 /** Merge the defaults and the matched chain, deepest record winning per field. */
@@ -227,13 +284,25 @@ function mergeHeads(route: RouteContext, defaults: RouterHeadOptions | undefined
     if (layer.robots !== undefined) merged.robots = layer.robots;
     if (layer.alternates !== undefined) merged.alternates = layer.alternates;
     if (layer.jsonLd !== undefined) merged.jsonLd = layer.jsonLd;
+    // An inherited `imageAlt` describes the inherited Twitter image, which is
+    // the Open Graph one unless a record set its own.
+    if (
+      twitter &&
+      (layer.twitter?.image !== undefined || (layer.og?.image !== undefined && twitter.image === undefined))
+    ) {
+      twitter.imageAlt = undefined;
+    }
     if (layer.og) {
-      for (const [field] of OG_FIELDS) if (layer.og[field] !== undefined) og[field] = layer.og[field];
+      mergeFields(OG_FIELDS, og, layer.og);
+      // `meta` entries of outer records describe the image this one replaces.
+      // Only for the object form: a plain URL keeps them, as it always has.
+      if (imageObject(layer.og.image)) {
+        for (const id of Array.from(meta.keys())) if (/^property:og:image(:|$)/.test(id)) meta.delete(id);
+      }
     }
     if (layer.twitter) {
       twitter ??= {};
-      for (const [field] of TWITTER_FIELDS)
-        if (layer.twitter[field] !== undefined) twitter[field] = layer.twitter[field];
+      mergeFields(TWITTER_FIELDS, twitter, layer.twitter);
     }
     for (const entry of layer.meta ?? []) {
       const id = metaIdentity(entry);
@@ -280,10 +349,29 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
   const description = resolveValue(merged.description, route);
   const canonical = resolveValue(merged.canonical, route);
 
+  // Resolved first: an explicit entry decides which image the tags describe.
+  const metaEntries = new Map<string, Record<string, string>>();
+  for (const entry of merged.meta ?? []) {
+    const id = metaIdentity(entry);
+    if (!id) continue;
+    const attrs: Record<string, string> = {};
+    for (const [name, v] of Object.entries(entry)) {
+      const resolved = resolveValue(v, route);
+      if (resolved !== null) attrs[name] = resolved;
+    }
+    metaEntries.set(id, attrs);
+  }
+  /** The image URL the page ends up with: the explicit entry's, else `url`. */
+  const publishedImage = (id: string, url: string): string => {
+    const explicit = metaEntries.get(id);
+    return explicit ? sanitizeUrl(explicit.content ?? "") : url;
+  };
+
   const tags: ResolvedHeadTag[] = [];
+  /** Keys whose tag is replaced where it stands; any other moves to the end. */
+  const pinned = new Set<string>();
   const push = (key: string, tag: "meta" | "link", attrs: Record<string, string>): void => {
-    // Deepest record wins: a free-form `meta` entry for the same key replaces
-    // a field-derived one, keeping the first one's position.
+    // A free-form `meta` entry for the same key replaces a field-derived one.
     const existing = tags.findIndex((t) => t.key === key);
     if (existing !== -1) tags.splice(existing, 1);
     const plan =
@@ -293,7 +381,7 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
     // A link whose URL the policy refused describes nothing; drop it rather
     // than publish `<link rel="canonical">` with no href.
     if (tag === "link" && !planned.href) return;
-    tags.push({ key, tag, attrs: planned });
+    tags.splice(existing !== -1 && pinned.has(key) ? existing : tags.length, 0, { key, tag, attrs: planned });
   };
 
   if (description !== null) push("meta:name:description", "meta", { name: "description", content: description });
@@ -309,7 +397,25 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
   }
 
   const og = merged.og ?? {};
+  const image = imageObject(og.image);
+  const imageUrl = sanitizeUrl(resolveValue(image ? image.url : (og.image as RouteHeadValue), route) ?? "");
+  // Read only for an image that is published: a refused one has no details.
+  const imageDetails = imageUrl && image ? IMAGE_DETAILS.map(([f]) => resolveValue(image[f], route)) : [];
   for (const [field, property] of OG_FIELDS) {
+    if (field === "image") {
+      if (imageUrl === "") continue;
+      const key = `meta:property:${property}`;
+      if (image) pinned.add(key);
+      push(key, "meta", { property, content: imageUrl });
+      if (publishedImage(`property:${property}`, imageUrl) !== imageUrl) continue;
+      imageDetails.forEach((content, i) => {
+        if (content === null) return;
+        const detail = IMAGE_DETAILS[i][1];
+        pinned.add(`meta:property:${detail}`);
+        push(`meta:property:${detail}`, "meta", { property: detail, content });
+      });
+      continue;
+    }
     let value = og[field] === undefined ? undefined : resolveValue(og[field], route);
     // Fallbacks keep the common case to one declaration per fact: a page's
     // title, description and canonical URL are also what a link preview shows.
@@ -329,15 +435,22 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
 
   if (merged.twitter) {
     const tw = merged.twitter;
-    const ogValue = (field: keyof RouteHeadOpenGraph): string | null => {
+    const ogValue = (field: "title" | "description"): string | null => {
       const fromOg = og[field] === undefined ? undefined : resolveValue(og[field], route);
       if (fromOg !== undefined) return fromOg;
-      return field === "title" ? ownTitle : field === "description" ? description : null;
+      return field === "title" ? ownTitle : description;
     };
+    let twitterImage = "";
     for (const [field, name] of TWITTER_FIELDS) {
       let value = tw[field] === undefined ? undefined : resolveValue(tw[field], route);
-      if (value === undefined && (field === "title" || field === "description" || field === "image")) {
-        value = ogValue(field);
+      if (field === "title" || field === "description") value = value === undefined ? ogValue(field) : value;
+      else if (field === "image") {
+        if (value === undefined) value = imageUrl;
+        twitterImage = publishedImage(`name:${name}`, sanitizeUrl(value ?? ""));
+      } else if (field === "imageAlt") {
+        if (twitterImage === "") continue;
+        // `alt` is the last of the details.
+        if (value === undefined && twitterImage === imageUrl) value = imageDetails[IMAGE_DETAILS.length - 1];
       }
       if (value == null) continue;
       if (OG_URL_PROPERTIES.has(name)) {
@@ -348,16 +461,7 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
     }
   }
 
-  for (const entry of merged.meta ?? []) {
-    const id = metaIdentity(entry);
-    if (!id) continue;
-    const attrs: Record<string, string> = {};
-    for (const [name, v] of Object.entries(entry)) {
-      const resolved = resolveValue(v, route);
-      if (resolved !== null) attrs[name] = resolved;
-    }
-    push(`meta:${id}`, "meta", attrs);
-  }
+  for (const [id, attrs] of metaEntries) push(`meta:${id}`, "meta", attrs);
 
   const ld = typeof merged.jsonLd === "function" ? merged.jsonLd(route) : merged.jsonLd;
   const ldList = ld == null ? [] : Array.isArray(ld) ? ld : [ld];

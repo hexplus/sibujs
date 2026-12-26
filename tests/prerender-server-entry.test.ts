@@ -105,6 +105,19 @@ describe("prerender from a server entry", () => {
     expect(home.match(/<article class="card"/g)?.length).toBe(3);
     expect(home).toContain('<title data-sibu-base-title="Estampados Sibu">Inicio · Estampados Sibu</title>');
     expect(home).toContain('<meta property="og:image" content="https://fixture.test/og/home.png" data-sibu-head="" />');
+    // The image's details follow it, and the Twitter card describes the same one.
+    expect(home.match(/<meta (property|name)="(og|twitter):(image|locale)[^>]*content="[^"]*"/g)).toEqual([
+      '<meta property="og:image" content="https://fixture.test/og/home.png"',
+      '<meta property="og:image:type" content="image/png"',
+      '<meta property="og:image:width" content="1200"',
+      '<meta property="og:image:height" content="630"',
+      '<meta property="og:image:alt" content="Taza estampada"',
+      '<meta property="og:locale" content="es_MX"',
+      '<meta name="twitter:image" content="https://fixture.test/og/home.png"',
+      '<meta name="twitter:image:alt" content="Taza estampada"',
+    ]);
+    // Another page sets no image of its own: the default one, without details.
+    expect(await page("cotizar/index.html")).not.toContain("og:image:");
     expect(home).toContain('<link rel="alternate" hreflang="en" href="https://fixture.test/en/" data-sibu-head="" />');
     expect(home).toContain('<script type="application/ld+json"');
     expect(home).toContain("window.__SIBU_TRANSFER__=");
