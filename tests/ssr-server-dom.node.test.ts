@@ -37,6 +37,7 @@ import { installServerDom, isServerDom, type ServerDocument } from "../src/platf
 import { renderToString } from "../src/platform/ssr";
 import { renderToStringAsync } from "../src/platform/ssrAsync";
 import { bindDynamic } from "../src/reactivity/bindAttribute";
+import { sanitizeStyleAttribute } from "../src/utils/sanitize";
 
 const DOM_GLOBALS = [
   "window",
@@ -90,6 +91,25 @@ async function withServerDom<T>(fn: () => Promise<T>): Promise<T> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+/** `style` text on the server DOM of 5.3.0, which keeps its declarations in a Map. */
+it("reads the style of an older sibujs server DOM registered first in the process", () => {
+  const declarations = new Map([["color", { value: "red", priority: "important" }]]);
+  const style = {
+    cssText: "",
+    length: 1,
+    0: "color",
+    _decls: declarations,
+    getPropertyValue: (name: string) => declarations.get(name)?.value ?? "",
+    getPropertyPriority: (name: string) => declarations.get(name)?.priority ?? "",
+  };
+  vi.stubGlobal("document", { createElement: () => ({ style }) });
+  try {
+    expect(sanitizeStyleAttribute("color: red !important")).toBe("color: red !important");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 const delay = <T>(ms: number, value: T): Promise<T> => new Promise((r) => setTimeout(() => r(value), ms));

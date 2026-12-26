@@ -106,10 +106,15 @@ export function componentIsland<P>(
  * applied. Always the wrapper's own style, never the attribute's text: that
  * comes from the page, and the policy may have blocked it for a reason (Firefox
  * does not even hand it over). Any style that did apply is left alone, and so
- * is a wrapper written by hand without one.
+ * is a wrapper written by hand: one without the props `componentIsland()`
+ * always writes, or whose blocked text can be read and is another one.
  */
 function restoreWrapperStyle(root: HTMLElement): void {
-  if (root.hasAttribute("style") && !nativeStyle(root).cssText) writeStyleText(root, WRAPPER_STYLE);
+  const text = root.getAttribute("style");
+  if (text === null || !root.hasAttribute(ISLAND_PROPS_ATTR) || nativeStyle(root).cssText) return;
+  // Without spaces and `;`, which a minifier may have changed.
+  if (text && text.replace(/[\s;]/g, "") !== "display:contents") return;
+  writeStyleText(root, WRAPPER_STYLE);
 }
 
 function readProps(root: Element): unknown {

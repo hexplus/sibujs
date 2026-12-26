@@ -862,9 +862,11 @@ export function sanitizeStyleAttribute(cssText: string, context?: StyleSanitizer
     return "";
   }
 
-  const style = probe.style as CSSStyleDeclaration & { _decls?: StyleDeclaration[] };
-  let declarations = style._decls;
-  if (!declarations) {
+  // A list only on this version's server DOM: another copy of sibujs in the
+  // process may have registered an older one, which keeps a Map there.
+  const style = probe.style as CSSStyleDeclaration & { _decls?: unknown };
+  let declarations = style._decls as StyleDeclaration[];
+  if (!Array.isArray(declarations)) {
     declarations = [];
     for (let i = 0; i < style.length; i++) {
       const property = style[i];

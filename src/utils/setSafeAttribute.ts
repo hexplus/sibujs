@@ -123,6 +123,9 @@ export function nativeStyle(el: Element): CSSStyleDeclaration {
   return Reflect.get(Object.getPrototypeOf(el), "style", el) ?? (el as HTMLElement).style;
 }
 
+/** What `writeStyleText` last wrote to an element, and how the browser serialized it. */
+const lastStyleText = new WeakMap<Element, [text: string, cssText: string]>();
+
 /**
  * Write a whole `style` declaration list, already sanitized, through CSSOM.
  *
@@ -132,11 +135,22 @@ export function nativeStyle(el: Element): CSSStyleDeclaration {
  * attribute then holds the browser's serialization (`color: red;`).
  *
  * An element without a style declaration (another namespace) gets the attribute.
+ *
+ * A text already in place is not written again. The browser's serialization may
+ * differ from it (`margin-top: 4px; margin-right: …` reads back as
+ * `margin: 4px;`), so the last write is remembered as well.
  */
 export function writeStyleText(el: Element, text: string): void {
   const style: CSSStyleDeclaration | undefined = nativeStyle(el);
-  if (!style) el.setAttribute("style", text);
-  else if (style.cssText !== `${text};`) style.cssText = text;
+  if (!style) {
+    el.setAttribute("style", text);
+    return;
+  }
+  const now = style.cssText;
+  const last = lastStyleText.get(el);
+  if (now === `${text};` || (last && last[0] === text && last[1] === now)) return;
+  style.cssText = text;
+  lastStyleText.set(el, [text, style.cssText]);
 }
 
 /** Add or remove a presence-based (boolean) content attribute. */

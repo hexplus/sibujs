@@ -160,6 +160,18 @@ describe("component islands from a server render", () => {
       expect(await activate((w) => w.setAttribute("style", "color: red"))).toBe("color: red");
     });
 
+    it("is not given to a wrapper written by hand whose own style was blocked", async () => {
+      // Without the props `componentIsland()` always writes.
+      const byHand = (w: HTMLElement) => {
+        w.removeAttribute("data-sibu-props");
+        w.setAttribute("style", "");
+      };
+      expect(await activate(byHand)).toBe("");
+      // With them, but blocked text that can be read and is not the wrapper's
+      // (here one that jsdom does not apply).
+      expect(await activate((w) => w.setAttribute("style", "not a declaration"))).toBe("not a declaration");
+    });
+
     it("is not given to a wrapper without one", async () => {
       expect(await activate((w) => w.removeAttribute("style"))).toBeNull();
     });

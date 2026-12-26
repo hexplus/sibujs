@@ -583,16 +583,17 @@ describe.skipIf(!built && !onCI)("the default CDN global", () => {
     // and 15,932 B to 15,950 B (+18 B). The CDN core went down (37,949 B to
     // 37,924 B gzip, `createdDuring()` is simpler), so its caps stay.
     //
-    // Raw cap 104,387 B to 104,620 B and gzip cap 38,249 B to 38,364 B:
+    // Raw cap 104,387 B to 104,646 B and gzip cap 38,249 B to 38,382 B:
     // `style` text is written through CSSOM, which a strict `style-src` allows
-    // (`writeStyleText()`), every style write reads the declaration through the
+    // (`writeStyleText()`, which remembers its last write so that a text the
+    // browser serializes differently is not written again), every style write reads the declaration through the
     // prototype's getter, which a form field named "style" cannot shadow
     // (`nativeStyle()`), and `createdDuring()` records which nodes held no
     // teardown before the call instead of searching its registrations.
-    // Measured: raw 104,276 B to 104,509 B, gzip 37,924 B to 38,039 B (+233 B
-    // raw, +115 B gzip). The bundled apps, each limit raised by what was
-    // measured: "signal, div, mount" 14,028 B to 14,125 B (+97 B), "signal,
-    // each, li, ul, mount" 15,950 B to 16,044 B (+94 B). "signal only" is
+    // Measured: raw 104,276 B to 104,535 B, gzip 37,924 B to 38,057 B (+259 B
+    // raw, +133 B gzip). The bundled apps, each limit raised by what was
+    // measured: "signal, div, mount" 14,028 B to 14,160 B (+132 B), "signal,
+    // each, li, ul, mount" 15,950 B to 16,084 B (+134 B). "signal only" is
     // unchanged.
     //
     // The numbers live in `scripts/size-budgets.json`, shared with the

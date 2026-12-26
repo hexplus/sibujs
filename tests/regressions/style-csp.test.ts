@@ -95,6 +95,28 @@ describe("style text is written through CSSOM", () => {
     records.disconnect();
   });
 
+  // The browser reads these back in another form than the text written.
+  it.each(["margin: 4px", "background: red", "border: 1px solid red", ""])("an equal %j writes nothing", (text) => {
+    const [other, setOther] = signal(0);
+    const node = el();
+    const stop = bindDynamic(node, "style", () => {
+      other();
+      return text;
+    });
+    const written = node.getAttribute("style");
+    const records = new MutationObserver(() => {});
+    records.observe(node, { attributes: true });
+    setOther(1);
+    setOther(2);
+    expect(records.takeRecords()).toEqual([]);
+    // Changed from outside in between: written again.
+    node.style.cssText = "color: green";
+    setOther(3);
+    expect(node.getAttribute("style")).toBe(written);
+    records.disconnect();
+    stop();
+  });
+
   it("keeps !important, and still drops blocked declarations", () => {
     const node = div({ style: "color: red !important; background: url(https://attacker.example/x)" });
     expect(node.style.getPropertyPriority("color")).toBe("important");

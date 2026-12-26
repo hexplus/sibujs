@@ -164,3 +164,28 @@ test("the wrapper of a server-rendered island gets its style when the island act
   expect(result.adopted).toBe(true);
   expect(result.violations).toEqual([]);
 });
+
+test("a wrapper written by hand keeps its own box when its style was blocked", async ({ page }) => {
+  const body = `${markup}<div id="hand" data-sibu-island="hand" style="--accent: red">text</div>`;
+  await page.route(`**${PAGE}`, (route) => route.fulfill({ contentType: "text/html", body }));
+  await page.goto(PAGE);
+  const result = await page.evaluate(async () => {
+    const { div, registerIsland, mountIslands } = await import(
+      /* @vite-ignore */ `${location.origin}/dist/index.js`
+    );
+    const { islandComponent } = await import(/* @vite-ignore */ `${location.origin}/dist/ssr.js`);
+    const wrapper = document.getElementById("hand") as HTMLElement;
+    const read = () => [getComputedStyle(wrapper).display, wrapper.getAttribute("style")];
+    const before = read();
+    registerIsland(
+      "hand",
+      islandComponent(() => div("text")),
+    );
+    mountIslands();
+    await new Promise((r) => setTimeout(r, 50));
+    return { before, after: read(), active: wrapper.hasAttribute("data-sibu-hydrated") };
+  });
+  expect(result.active).toBe(true);
+  expect(result.before[0]).toBe("block");
+  expect(result.after).toEqual(result.before);
+});
