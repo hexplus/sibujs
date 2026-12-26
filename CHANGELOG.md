@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [5.3.1] - 2026-12-25
 
 ### Upgrade notes
 
@@ -17,6 +17,10 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `RouterLink` rendered an `<a>` without `href`, `target` or `rel` when the
+  server rendered without a DOM library: `renderRoute()`, and pre-rendering with
+  a server entry. The links worked only once the page had hydrated, so crawlers
+  and visitors without JavaScript could not follow them.
 - `style` text did not apply under a Content-Security-Policy without
   `'unsafe-inline'` for styles (`style-src 'self'`): a string `style` prop, a
   getter returning a string, a `style` written by `bindDynamic()` /
