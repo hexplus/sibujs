@@ -119,6 +119,13 @@ describe("prerender from a server entry", () => {
     // Another page sets no image of its own: the default one, without details.
     expect(await page("cotizar/index.html")).not.toContain("og:image:");
     expect(home).toContain('<link rel="alternate" hreflang="en" href="https://fixture.test/en/" data-sibu-head="" />');
+    expect(home).toContain(
+      '<link rel="alternate" type="text/markdown" href="https://fixture.test/index.md" data-sibu-head="" />',
+    );
+    expect(home).toContain(
+      '<link rel="alternate" type="application/rss+xml" title="Novedades" href="https://fixture.test/feed.xml" data-sibu-head="" />',
+    );
+    expect(await page("cotizar/index.html")).not.toContain("text/markdown");
     expect(home).toContain('<script type="application/ld+json"');
     expect(home).toContain("window.__SIBU_TRANSFER__=");
     expect(home).toContain('data-sibu-h="');

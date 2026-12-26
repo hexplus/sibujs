@@ -41,6 +41,10 @@ export const routes: RouteDef[] = [
         { hreflang: "es", href: `${ORIGIN}/` },
         { hreflang: "en", href: `${ORIGIN}/en/` },
       ],
+      link: [
+        { rel: "alternate", type: "text/markdown", href: `${ORIGIN}/index.md` },
+        { rel: "alternate", type: "application/rss+xml", title: "Novedades", href: () => `${ORIGIN}/feed.xml` },
+      ],
       jsonLd: { "@context": "https://schema.org", "@type": "Organization", name: "Estampados Sibu", url: ORIGIN },
     },
   },

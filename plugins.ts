@@ -16,6 +16,7 @@ export {
   type RouteHead,
   type RouteHeadAlternate,
   type RouteHeadImage,
+  type RouteHeadLink,
   type RouteHeadOpenGraph,
   type RouteHeadSize,
   type RouteHeadTwitter,

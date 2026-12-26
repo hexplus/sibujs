@@ -10,6 +10,7 @@ import {
   type RouteDef,
   type RouteHead,
   type RouteHeadImage,
+  type RouteHeadLink,
   serializeJsonLd,
 } from "../../plugins";
 import { div } from "../../src/core/rendering/html";
@@ -136,5 +137,23 @@ describe("og.image", () => {
       { og: { image: { url: "/a.png", alt: 5 } } },
     ];
     expect(heads).toHaveLength(9);
+  });
+});
+
+describe("link", () => {
+  it("is a list, or a getter, of attributes that are values or getters", () => {
+    const feed: RouteHeadLink = { rel: "alternate", type: "application/rss+xml", title: () => "Blog", href: "/feed" };
+    const heads: RouteHead[] = [
+      { link: [feed, { rel: "icon", sizes: "32x32", href: null }] },
+      { link: (r) => [{ ...feed, href: `/${r.params.lang}/feed` }] },
+      { link: () => null },
+      // @ts-expect-error: a link needs a rel
+      { link: [{ href: "/feed" }] },
+      // @ts-expect-error: a list, even for one link
+      { link: feed },
+      // @ts-expect-error: attribute values are strings
+      { link: [{ rel: "icon", sizes: 32 }] },
+    ];
+    expect(heads).toHaveLength(6);
   });
 });

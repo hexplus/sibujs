@@ -1,9 +1,16 @@
+import { devWarnLazy } from "../core/dev";
 import { effect } from "../core/signals/effect";
 import { signal } from "../core/signals/signal";
 import type { ServerHeadLayer } from "../platform/serverHead";
 import { untracked } from "../reactivity/track";
 import { acquireTitle, type ResourceLease } from "../utils/documentResources";
-import { planHeadElementEntry, planMetaEntry, STATIC_VALUE_RESOLVER, serializeHeadEntry } from "../utils/headEntry";
+import {
+  canonicalAttrName,
+  planHeadElementEntry,
+  planMetaEntry,
+  STATIC_VALUE_RESOLVER,
+  serializeHeadEntry,
+} from "../utils/headEntry";
 import { sanitizeUrl } from "../utils/sanitize";
 import type { RouteContext, RouteDef } from "./router";
 
@@ -104,6 +111,19 @@ export interface RouteHeadAlternate {
 }
 
 /**
+ * Any other `<link>`: its attributes by name, each a value or a getter. An
+ * attribute that resolves to `null` is left out.
+ *
+ * TRUST BOUNDARY: as in `Head({ link })`, the URL passes the scheme allowlist,
+ * but `{ rel: "stylesheet", href }` applies whatever that URL serves. Name
+ * first-party or pinned stylesheets only.
+ */
+export interface RouteHeadLink {
+  rel: RouteHeadValue;
+  [attribute: string]: RouteHeadValue;
+}
+
+/**
  * A JSON-LD object (`{ "@context": "https://schema.org", "@type": "Product", … }`).
  * Serialized with `JSON.stringify` and the script escaping `serializeState`
  * uses, so `</script>`, `<!--` and U+2028/U+2029 in the data cannot leave the
@@ -144,6 +164,19 @@ export interface RouteHead {
   twitter?: RouteHeadTwitter;
   /** Translations of the page (`<link rel="alternate" hreflang>`), identified by `hreflang`. */
   alternates?: RouteHeadAlternate[] | ((route: RouteContext) => RouteHeadAlternate[]);
+  /**
+   * Any other `<link>` elements: feeds, a Markdown version, icons, a manifest.
+   *
+   * Two entries are the same link when their `rel`, `type`, `hreflang`, `media`,
+   * `sizes` and `title` match; a deeper record then replaces the outer one, or
+   * clears it with `href: null`. Links that load or prepare a resource
+   * (`stylesheet`, `preload`, `preconnect`...) and `me` are told apart by their
+   * URL too. A `canonical`, or an `alternate` with only an `hreflang`, is the
+   * same link as the `canonical` / `alternates` field: the deeper record wins,
+   * and in one record the `link` entry does. A deeper `alternates` replaces the
+   * outer translations however they were declared.
+   */
+  link?: RouteHeadLink[] | ((route: RouteContext) => RouteHeadLink[] | null | undefined);
   /** Structured data: one or more JSON-LD objects, or a getter returning them. */
   jsonLd?: JsonLd | JsonLd[] | ((route: RouteContext) => JsonLd | JsonLd[] | null | undefined);
 }
@@ -265,15 +298,80 @@ function mergeFields<T extends object>(fields: readonly [keyof T, string][], int
   for (const [field] of fields) if (from[field] !== undefined) into[field] = from[field];
 }
 
+/** Resolve the attributes of a `meta` or `link` entry, leaving out the ones with no value. */
+function resolveEntry(entry: Record<string, RouteHeadValue>, route: RouteContext): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const [name, v] of Object.entries(entry)) {
+    const resolved = resolveValue(v, route);
+    if (resolved !== null) attrs[name] = resolved;
+  }
+  return attrs;
+}
+
+const CANONICAL_KEY = "link:rel:canonical";
+const HREFLANG_KEY = "link:hreflang:";
+/** Prefix of the key of any other link; the JSON of its identity follows. */
+const LINK_KEY = "link:[";
+
+/** Rels a page has many of, each for its own URL: the URL is part of the identity. */
+const PER_URL_RELS = /(^| )(stylesheet|preload|modulepreload|prefetch|prerender|preconnect|dns-prefetch|me)( |$)/;
+
+/**
+ * What a link describes, from its attributes: an authored entry's, or those of
+ * an element already in the document. `null` without a `rel`.
+ */
+function linkKey(get: (name: string) => string | null | undefined): string | null {
+  const [rel, type, hreflang, media, sizes] = ["rel", "type", "hreflang", "media", "sizes"].map((name) =>
+    (get(name) ?? "").trim().toLowerCase().replace(/\s+/g, " "),
+  );
+  if (!rel) return null;
+  if (rel === "canonical") return CANONICAL_KEY;
+  const title = (get("title") ?? "").trim();
+  if (rel === "alternate" && hreflang && !(type || media || sizes || title)) return HREFLANG_KEY + hreflang;
+  const identity = [rel, type, hreflang, media, sizes, title];
+  if (PER_URL_RELS.test(rel)) identity.push(sanitizeUrl(get("href") ?? "") || (get("imagesrcset") ?? ""));
+  return `link:${JSON.stringify(identity)}`;
+}
+
+/** Merge one record's `link` list into `links`, which holds the outer records'. */
+function mergeLinks(links: Map<string, Record<string, string>>, layer: RouteHead, route: RouteContext): void {
+  // A field set here replaces what an outer record's `link` said about it.
+  if (layer.canonical !== undefined) links.delete(CANONICAL_KEY);
+  if (layer.alternates !== undefined) {
+    for (const key of Array.from(links.keys())) if (key.startsWith(HREFLANG_KEY)) links.delete(key);
+  }
+  const list = typeof layer.link === "function" ? layer.link(route) : layer.link;
+  const keys: string[] = [];
+  for (const entry of list ?? []) {
+    const attrs = resolveEntry(entry, route);
+    const byName = new Map(Object.entries(attrs).map(([name, value]) => [canonicalAttrName(name), value]));
+    const key = linkKey((name) => byName.get(name));
+    if (key === null) continue;
+    links.set(key, attrs);
+    keys.push(key);
+  }
+  devWarnLazy(() => {
+    const repeated = keys.find((key, i) => keys.indexOf(key) !== i);
+    if (repeated === undefined) return "";
+    return (
+      `route head: \`link\` declares the same link twice (${repeated.slice(5)}); the last one is used. ` +
+      "Give each a different `title` (or type, hreflang, media, sizes)."
+    );
+  });
+}
+
 /** Merge the defaults and the matched chain, deepest record winning per field. */
-function mergeHeads(route: RouteContext, defaults: RouterHeadOptions | undefined): RouteHead {
+function mergeHeads(
+  route: RouteContext,
+  defaults: RouterHeadOptions | undefined,
+): Omit<RouteHead, "link"> & { links: Map<string, Record<string, string>> } {
   const layers: RouteHead[] = [];
   if (defaults) layers.push(defaults);
   for (const record of route.matched) {
     const head = (record as { head?: RouteHead }).head;
     if (head) layers.push(head);
   }
-  const merged: RouteHead = {};
+  const merged: ReturnType<typeof mergeHeads> = { links: new Map() };
   const og: RouteHeadOpenGraph = {};
   const meta = new Map<string, Record<string, RouteHeadValue>>();
   let twitter: RouteHeadTwitter | undefined;
@@ -284,6 +382,7 @@ function mergeHeads(route: RouteContext, defaults: RouterHeadOptions | undefined
     if (layer.robots !== undefined) merged.robots = layer.robots;
     if (layer.alternates !== undefined) merged.alternates = layer.alternates;
     if (layer.jsonLd !== undefined) merged.jsonLd = layer.jsonLd;
+    mergeLinks(merged.links, layer, route);
     // An inherited `imageAlt` describes the inherited Twitter image, which is
     // the Open Graph one unless a record set its own.
     if (
@@ -353,13 +452,7 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
   const metaEntries = new Map<string, Record<string, string>>();
   for (const entry of merged.meta ?? []) {
     const id = metaIdentity(entry);
-    if (!id) continue;
-    const attrs: Record<string, string> = {};
-    for (const [name, v] of Object.entries(entry)) {
-      const resolved = resolveValue(v, route);
-      if (resolved !== null) attrs[name] = resolved;
-    }
-    metaEntries.set(id, attrs);
+    if (id) metaEntries.set(id, resolveEntry(entry, route));
   }
   /** The image URL the page ends up with: the explicit entry's, else `url`. */
   const publishedImage = (id: string, url: string): string => {
@@ -379,21 +472,29 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
     if (plan.kind === "drop") return;
     const planned = Object.fromEntries(plan.attributes);
     // A link whose URL the policy refused describes nothing; drop it rather
-    // than publish `<link rel="canonical">` with no href.
-    if (tag === "link" && !planned.href) return;
+    // than publish `<link rel="canonical">` with no href. Only a preload that
+    // never had an `href` may do without one, for its `imagesrcset`.
+    if (tag === "link" && !planned.href) {
+      const refused = Object.keys(attrs).some((name) => canonicalAttrName(name) === "href");
+      if (refused || !planned.imagesrcset) return;
+    }
     tags.splice(existing !== -1 && pinned.has(key) ? existing : tags.length, 0, { key, tag, attrs: planned });
   };
 
   if (description !== null) push("meta:name:description", "meta", { name: "description", content: description });
   const robots = resolveValue(merged.robots, route);
   if (robots !== null) push("meta:name:robots", "meta", { name: "robots", content: robots });
-  if (canonical !== null) push("link:rel:canonical", "link", { rel: "canonical", href: canonical });
+  if (canonical !== null) push(CANONICAL_KEY, "link", { rel: "canonical", href: canonical });
 
   const alternates = typeof merged.alternates === "function" ? merged.alternates(route) : merged.alternates;
   for (const alt of alternates ?? []) {
     const href = resolveValue(alt.href, route);
     if (href === null || !alt.hreflang) continue;
-    push(`link:hreflang:${alt.hreflang.toLowerCase()}`, "link", { rel: "alternate", hreflang: alt.hreflang, href });
+    push(HREFLANG_KEY + alt.hreflang.toLowerCase(), "link", { rel: "alternate", hreflang: alt.hreflang, href });
+  }
+  for (const [key, attrs] of merged.links) {
+    pinned.add(key);
+    push(key, "link", attrs);
   }
 
   const og = merged.og ?? {};
@@ -544,6 +645,16 @@ function selectorFor(key: string): string {
   return `${tag}[${attr}="${value}" i]`;
 }
 
+/** Does `el`, found in the document, describe the same thing as `key`? */
+function describes(el: Element, key: string): boolean {
+  // A link the server published carries its exact identity. A template's
+  // `hreflang` link is matched by that attribute alone.
+  if (key.startsWith(LINK_KEY) || (key.startsWith(HREFLANG_KEY) && el.hasAttribute(ROUTE_HEAD_ATTR))) {
+    return el.localName === "link" && linkKey((name) => el.getAttribute(name)) === key;
+  }
+  return el.matches(selectorFor(key));
+}
+
 /**
  * Keeps `document.title` and the route's head tags in step with the committed
  * route. Created by the router the first time a route (or the router) declares
@@ -573,17 +684,32 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
   let titleLease: ResourceLease<string> | null = null;
   let firstApply = true;
 
-  const publish = (tag: ResolvedHeadTag): void => {
-    const existing = owned.get(tag.key);
-    if (existing && sameAttrs(existing, tag.attrs) && (tag.text === undefined || existing.textContent === tag.text))
-      return;
+  /** `stale`: published tags the new head does not set, about to be removed. */
+  const publish = (tag: ResolvedHeadTag, stale: Map<string, Element>): void => {
+    let existing = owned.get(tag.key);
     if (!existing) {
-      for (const el of Array.from(document.head.querySelectorAll(selectorFor(tag.key)))) {
-        if (initial.has(el)) {
-          el.remove();
-          initial.delete(el);
-        }
+      for (const el of Array.from(initial)) {
+        if (el.parentNode !== document.head || !describes(el, tag.key)) continue;
+        initial.delete(el);
+        // The server's own tag, already right, is kept as it is: replacing a
+        // stylesheet or a preload would fetch and apply it again.
+        if (!existing && el.hasAttribute(ROUTE_HEAD_ATTR) && isPublished(el, tag)) existing = el;
+        else el.remove();
       }
+    }
+    if (!existing && tag.key.startsWith(LINK_KEY)) {
+      // A getter changed an attribute that is part of the identity (a
+      // translated `title`): the link is updated where it is.
+      for (const [key, el] of stale) {
+        if (!key.startsWith(LINK_KEY) || el.getAttribute("rel") !== tag.attrs.rel) continue;
+        existing = el;
+        stale.delete(key);
+        break;
+      }
+    }
+    if (existing && isPublished(existing, tag)) {
+      owned.set(tag.key, existing);
+      return;
     }
     // Built detached and swapped in with one operation, as `Head()` does, so no
     // half-updated element is ever connected.
@@ -603,22 +729,17 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
       // Pre-rendered route tags are this router's by construction; any the
       // current route does not set again would otherwise linger forever.
       for (const el of Array.from(document.head.querySelectorAll(`[${ROUTE_HEAD_ATTR}]`))) {
-        if (initial.has(el) && !head.tags.some((t) => el.matches(selectorFor(t.key)))) {
+        if (initial.has(el) && !head.tags.some((t) => describes(el, t.key))) {
           el.remove();
           initial.delete(el);
         }
       }
     }
-    const keep = new Set<string>();
-    for (const tag of head.tags) {
-      keep.add(tag.key);
-      publish(tag);
-    }
-    for (const [key, el] of owned) {
-      if (keep.has(key)) continue;
-      el.remove();
-      owned.delete(key);
-    }
+    const stale = new Map(owned);
+    for (const tag of head.tags) stale.delete(tag.key);
+    for (const key of stale.keys()) owned.delete(key);
+    for (const tag of head.tags) publish(tag, stale);
+    for (const el of stale.values()) el.remove();
     const title = head.title ?? baseTitle;
     if (titleLease) titleLease.set(title);
     else titleLease = acquireTitle(title);
@@ -643,6 +764,11 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
       titleLease = null;
     },
   };
+}
+
+/** Does the published `el` already say what `tag` does? */
+function isPublished(el: Element, tag: ResolvedHeadTag): boolean {
+  return sameAttrs(el, tag.attrs) && (tag.text === undefined || el.textContent === tag.text);
 }
 
 function sameAttrs(el: Element, attrs: Record<string, string>): boolean {

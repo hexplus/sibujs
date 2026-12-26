@@ -20,6 +20,22 @@ This project follows [Semantic Versioning](https://semver.org/).
   left out. Also new: `og.locale` (`og:locale`) and `twitter.imageAlt`
   (`twitter:image:alt`), which defaults to the image's `alt` when the Twitter
   image is that same image. New types: `RouteHeadImage` and `RouteHeadSize`.
+- Route `head`: `link`, a list (or a getter returning one) of any other `<link>`
+  elements, such as a feed or a Markdown version of the page. Attribute values
+  take getters, and the entries follow the policy of `Head({ link })`; a link
+  whose URL is refused is left out. Links are told apart by `rel`, `type`,
+  `hreflang`, `media`, `sizes` and `title` (stylesheets, preloads, connection
+  hints and `me` also by URL), so several `alternate` links coexist and a
+  nested route replaces the same one, or clears it with `href: null`. A `link`
+  that repeats `canonical` or an `alternates` translation is that same tag, never
+  a second one: the deeper record wins, and in one record the `link` entry does.
+  New type: `RouteHeadLink`.
+
+### Changed
+
+- On start-up the router keeps the head elements the server rendered when they
+  are already right, instead of replacing each with an equal one. A stylesheet or
+  preload in `head.link` is not fetched twice.
 
 ### Fixed
 

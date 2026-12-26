@@ -329,9 +329,10 @@ export interface RouteBase {
   readonly meta?: RouteMeta;
   /**
    * The document head while this route is committed: `title`, `description`,
-   * `canonical`, Open Graph (`og`) and extra `meta` entries. Values may be
-   * getters `(route) => string`, evaluated reactively. Nested records merge,
-   * the deepest winning; `createRouter({ head })` provides the defaults.
+   * `canonical`, Open Graph (`og`), Twitter cards, translations (`alternates`),
+   * JSON-LD, and extra `meta` and `link` entries. Values may be getters
+   * `(route) => string`, evaluated reactively. Nested records merge, the
+   * deepest winning; `createRouter({ head })` provides the defaults.
    *
    * The router manages the head only once some route (or the router) declares
    * one, so an app without `head` is never touched.

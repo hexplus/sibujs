@@ -554,7 +554,7 @@ definition:
 |---|---|
 | `Head({ script: [{ src }] })`, `renderToDocument({ scripts })`, `renderRouteToDocument({ scripts })` | The script URL (after the scheme allowlist) |
 | `Head({ base: { href } })` | The base URL every relative URL resolves against |
-| `Head({ link: [{ rel: "stylesheet", href }] })`, `renderToDocument({ links })`, `renderRouteToDocument({ links })` | The stylesheet URL — the explicit API for a runtime-chosen stylesheet |
+| `Head({ link: [{ rel: "stylesheet", href }] })`, a route's `head: { link: [{ rel: "stylesheet", href }] }`, `renderToDocument({ links })`, `renderRouteToDocument({ links })` | The stylesheet URL — the explicit API for a runtime-chosen stylesheet |
 | The text of a `style()` element, `customElement({ styles })` | Stylesheet source, applied unsanitized as a stylesheet shipped with the app would be. Runtime CSS belongs in `style` props (sanitized per declaration) |
 | `trustHTML()` → `renderToDocument({ headExtra })`, `staticTemplate` / `precompile` | Raw HTML, parsed as markup |
 | `loadRemoteModule`, `wasm()` and friends | The module origin — **required** via `allowedOrigins`, or waived with `unsafelyAllowAnyOrigin` |
