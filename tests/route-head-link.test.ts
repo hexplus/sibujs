@@ -522,3 +522,121 @@ describe("og:url when `link` sets the canonical URL", () => {
     expect(await ogUrl([{ og: { url: null }, ...canonical("https://x.test/new") }])).toBeUndefined();
   });
 });
+
+describe("the cascade when the template links a route's stylesheet", () => {
+  /** The sheets that decide the cascade: each one's last position. */
+  const cascade = (root: ParentNode = document.head) => {
+    const all = Array.from(root.querySelectorAll('style, link[rel="stylesheet"]'), (el) =>
+      el.localName === "style" ? "style" : (el.getAttribute("href") as string),
+    );
+    return all.filter((name, i) => all.lastIndexOf(name) === i);
+  };
+  const app = '<link rel="stylesheet" href="/app.css" integrity="sha384-x" crossorigin="anonymous">';
+  const other = '<link rel="stylesheet" href="/other.css">';
+  const cases: [name: string, template: string, link: RouteHeadLink[], order: string[], copies: number][] = [
+    ["declared last", app, [css("/own.css"), css("/app.css")], ["/own.css", "/app.css"], 1],
+    ["declared first", app, [css("/app.css"), css("/own.css")], ["/app.css", "/own.css"], 0],
+    ["declared between two", app, [css("/a.css"), css("/app.css"), css("/b.css")], ["/a.css", "/app.css", "/b.css"], 1],
+    ["before another template sheet", app + other, [css("/app.css")], ["/other.css", "/app.css"], 1],
+    ["before a template <style>", `${app}<style>a{}</style>`, [css("/app.css")], ["style", "/app.css"], 1],
+    ["two, in the template's order", app + other, [css("/app.css"), css("/other.css")], ["/app.css", "/other.css"], 0],
+    ["two, reversed", app + other, [css("/other.css"), css("/app.css")], ["/other.css", "/app.css"], 1],
+  ];
+
+  it.each(cases)(
+    "%s: is the server's, on a pre-rendered page and in the browser",
+    async (_n, html, link, order, copies) => {
+      const routes: RouteDef[] = [
+        { path: "/", component: Page, head: { title: "Home", link } },
+        { path: "/plain", component: Page },
+      ];
+      const prerendered = html + (await renderRoute(routes, "/")).head;
+      expect(cascade(parse(prerendered))).toEqual(order);
+
+      for (const source of [prerendered, html]) {
+        document.head.innerHTML = source;
+        const before = Array.from(document.head.querySelectorAll("link"));
+        const template = Array.from(
+          document.head.querySelectorAll('[href="/app.css"], [href="/other.css"], style'),
+        ).filter((el) => !el.hasAttribute("data-sibu-head"));
+        const own = before.filter((el) => /^\/(own|a|b)\.css$/.test(el.getAttribute("href") as string));
+        const moved: Node[] = [];
+        const record = (records: MutationRecord[]) => {
+          for (const r of records) moved.push(...Array.from(r.removedNodes));
+        };
+        const observer = new MutationObserver(record);
+        observer.observe(document.head, { childList: true });
+        await at(routes, "/");
+        record(observer.takeRecords());
+        observer.disconnect();
+        const published = () =>
+          Array.from(document.head.querySelectorAll("link[data-sibu-head]")).filter((el) =>
+            template.some((t) => t.getAttribute("href") === el.getAttribute("href")),
+          );
+
+        expect(cascade()).toEqual(order);
+        expect(published()).toHaveLength(copies);
+        // Hydration reloads nothing that was already right.
+        for (const el of [...template, ...own]) expect(moved).not.toContain(el);
+
+        await navigate("/plain");
+        expect(Array.from(document.head.querySelectorAll("link, style"))).toEqual(template);
+        await navigate("/");
+        expect(cascade()).toEqual(order);
+        expect(published()).toHaveLength(copies);
+        destroyRouter();
+        expect(Array.from(document.head.querySelectorAll("link, style"))).toEqual(template);
+      }
+    },
+  );
+});
+
+describe("a template link with an hreflang", () => {
+  const es = { rel: "alternate", hreflang: "es", href: "/es" };
+  const FEED = '<link rel="alternate" type="application/rss+xml" hreflang="es" href="/feed">';
+  const MOBILE = '<link rel="alternate" media="only screen and (max-width: 640px)" hreflang="es" href="/m">';
+
+  it.each([
+    ["link", { link: [es] }],
+    ["alternates", { alternates: [{ hreflang: "es", href: "/es" }] }],
+  ] as [string, RouteHead][])("is left alone when it is not the translation `%s` sets", async (_name, head) => {
+    const routes: RouteDef[] = [
+      { path: "/", component: Page, head },
+      { path: "/plain", component: Page },
+    ];
+    for (const extra of ["", (await renderRoute(routes, "/")).head]) {
+      document.head.innerHTML = FEED + MOBILE + extra;
+      const template = Array.from(document.head.children).slice(0, 2);
+      await at(routes, "/");
+      expect(hrefs()).toEqual(["/feed", "/m", "/es"]);
+      expect(Array.from(document.head.children).slice(0, 2)).toEqual(template);
+      await navigate("/plain");
+      expect(hrefs()).toEqual(["/feed", "/m"]);
+      destroyRouter();
+      expect(hrefs()).toEqual(["/feed", "/m"]);
+    }
+  });
+
+  it.each([
+    ["as the router writes it", ""],
+    ["with a title", 'title="Español"'],
+    ["with the type of a page", 'type="text/html"'],
+  ])("is replaced when it is that translation (%s), and comes back", async (_name, attrs) => {
+    document.head.innerHTML = `<link rel="alternate" hreflang="ES" ${attrs} href="/old-es">`;
+    const own = document.head.children[0];
+    await at(
+      [
+        { path: "/", component: Page, head: { alternates: [{ hreflang: "es", href: "/es" }] } },
+        { path: "/plain", component: Page },
+      ],
+      "/",
+    );
+    expect(hrefs()).toEqual(["/es"]);
+    await navigate("/plain");
+    expect(Array.from(document.head.querySelectorAll("link"))).toEqual([own]);
+    await navigate("/");
+    expect(hrefs()).toEqual(["/es"]);
+    destroyRouter();
+    expect(Array.from(document.head.querySelectorAll("link"))).toEqual([own]);
+  });
+});

@@ -170,13 +170,17 @@ export interface RouteHead {
    * Two entries are the same link when their `rel`, `type`, `hreflang`, `media`,
    * `sizes` and `title` match; a deeper record then replaces the outer one, or
    * clears it with `href: null`. A template's link comes back when no route
-   * replaces it. Links that load or prepare a resource
-   * (`stylesheet`, `preload`, `preconnect`...) and `me` are told apart by their
-   * URL too, and one the template already links is used as it is, where it is.
-   * A `canonical`, or an `alternate` with only an `hreflang`, is the
-   * same link as the `canonical` / `alternates` field: the deeper record wins,
-   * and in one record the `link` entry does. A deeper `alternates` replaces the
-   * outer translations however they were declared.
+   * replaces it.
+   *
+   * Links that load or prepare a resource (`stylesheet`, `preload`,
+   * `preconnect`...) and `me` are told apart by their URL too. One the template
+   * already links stays the template's; a stylesheet is linked a second time
+   * only when its place in the cascade needs it.
+   *
+   * A `canonical`, or an `alternate` with only an `hreflang`, is the same link
+   * as the `canonical` / `alternates` field: the deeper record wins, and in one
+   * record the `link` entry does. A deeper `alternates` replaces the outer
+   * translations however they were declared.
    */
   link?: RouteHeadLink[] | ((route: RouteContext) => RouteHeadLink[] | null | undefined);
   /** Structured data: one or more JSON-LD objects, or a getter returning them. */
@@ -317,6 +321,8 @@ const LINK_KEY = "link:[";
 
 /** Rels a page has many of, each for its own URL: the URL is part of the identity. */
 const PER_URL_RELS = /(^| )(stylesheet|preload|modulepreload|prefetch|prerender|preconnect|dns-prefetch|me)( |$)/;
+
+const STYLESHEET_REL = /(^| )stylesheet( |$)/;
 
 /** A `rel`, `type`... in the form it is compared in: they are case-insensitive. */
 function normalized(value: string | null | undefined): string {
@@ -656,12 +662,24 @@ function selectorFor(key: string): string {
 
 /** Does `el`, found in the document, describe the same thing as `key`? */
 function describes(el: Element, key: string): boolean {
-  // A link the server published carries its exact identity. A template's
-  // `hreflang` link is matched by that attribute alone.
-  if (key.startsWith(LINK_KEY) || (key.startsWith(HREFLANG_KEY) && el.hasAttribute(ROUTE_HEAD_ATTR))) {
-    return el.localName === "link" && linkKey((name) => el.getAttribute(name)) === key;
+  const translation = key.startsWith(HREFLANG_KEY);
+  if (translation || key.startsWith(LINK_KEY)) {
+    // A template may write a translation with a `title` or the type of a page;
+    // with any other type it is something else, such as that language's feed.
+    const plain = translation && !el.hasAttribute(ROUTE_HEAD_ATTR);
+    const read = (name: string) => {
+      const value = el.getAttribute(name);
+      return plain && (name === "title" || (name === "type" && normalized(value) === "text/html")) ? null : value;
+    };
+    return el.localName === "link" && linkKey(read) === key;
   }
   return el.matches(selectorFor(key));
+}
+
+function isStylesheet(el: Element): boolean {
+  return (
+    el.localName === "style" || (el.localName === "link" && STYLESHEET_REL.test(normalized(el.getAttribute("rel"))))
+  );
 }
 
 /** An element to publish, and the published one it stands for (itself when nothing changed). */
@@ -738,8 +756,8 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
   // replaces one the first time it publishes the same key. Elements added
   // later (a component's `Head()`) are never touched.
   const initial = new Set<Element>(Array.from(document.head.children));
-  // The template's links the router stands in for (an icon, a manifest), by
-  // key: they come back when no route sets that link.
+  // The template's links the router stands in for (an icon, a manifest, a
+  // translation), by key: they come back when no route sets that link.
   const displaced = new Map<string, Element[]>();
   const titleEl = document.head.querySelector("title");
   // On a pre-rendered page `<title>` holds that route's title; the template's
@@ -760,17 +778,37 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
     el.remove();
   };
 
+  /**
+   * Does the template's own stylesheet `el` give the cascade of the server's
+   * page, where the route's sheets follow all of the template's? Not when a
+   * sheet the route declares earlier, or one of the template's that the route
+   * does not declare later, comes after `el`: the route's copy then has a say.
+   */
+  const cascades = (el: Element, tags: readonly ResolvedHeadTag[], index: number): boolean => {
+    if (tags.some((t, i) => i < index && STYLESHEET_REL.test(normalized(t.attrs.rel)) && owned.has(t.key)))
+      return false;
+    for (let next = el.nextElementSibling; next; next = next.nextElementSibling) {
+      const sheet = next;
+      if (!initial.has(sheet) || sheet.hasAttribute(ROUTE_HEAD_ATTR) || !isStylesheet(sheet)) continue;
+      if (!tags.some((t, i) => i > index && describes(sheet, t.key))) return false;
+    }
+    return true;
+  };
+
   /** The element that publishes `tag`, not placed yet, or `null` when the template's own does. */
-  const prepare = (tag: ResolvedHeadTag): Placement | null => {
+  const prepare = (tag: ResolvedHeadTag, index: number, tags: readonly ResolvedHeadTag[]): Placement | null => {
     let was = owned.get(tag.key);
     if (!was) {
       const found = Array.from(initial).filter((el) => el.parentNode === document.head && describes(el, tag.key));
       const template = found.filter((el) => !el.hasAttribute(ROUTE_HEAD_ATTR));
       // The template already loads this very resource. It belongs to the whole
-      // application: the router neither replaces it nor removes it later.
-      const provided = template.length > 0 && PER_URL_RELS.test(normalized(tag.attrs.rel));
+      // application: the router neither replaces it nor removes it later. It
+      // publishes a copy only of a stylesheet, when the cascade needs one.
+      const rel = normalized(tag.attrs.rel);
+      const shared = template.length > 0 && PER_URL_RELS.test(rel);
+      const provided = shared && (!STYLESHEET_REL.test(rel) || cascades(template[template.length - 1], tags, index));
       for (const el of found) {
-        if (provided && template.includes(el)) continue;
+        if (shared && template.includes(el)) continue;
         initial.delete(el);
         // The server's own tag, already right, is kept as it is: replacing a
         // stylesheet or a preload would fetch and apply it again.
@@ -778,7 +816,8 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
         else el.remove();
       }
       if (provided) return null;
-      if (template.length > 0 && tag.key.startsWith(LINK_KEY)) displaced.set(tag.key, template);
+      const restorable = tag.key.startsWith(LINK_KEY) || tag.key.startsWith(HREFLANG_KEY);
+      if (template.length > 0 && !shared && restorable) displaced.set(tag.key, template);
     }
     let el = was;
     if (!el || !isPublished(el, tag)) {

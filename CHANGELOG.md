@@ -32,10 +32,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   The default `og:url` follows the canonical URL the page ends up with.
   New type: `RouteHeadLink`.
 - A stylesheet, preload or connection hint in `head.link` that `index.html`
-  already links, with the same attributes that identify it, is used as it is:
-  the router publishes no copy and never moves or removes the template's element,
-  with its `integrity` and `crossorigin`. An icon or manifest that a route
-  replaces comes back when no route sets it.
+  already links, with the same attributes that identify it, stays the template's:
+  the router never moves or removes that element, with its `integrity` and
+  `crossorigin`. It publishes a second link only for a stylesheet whose place in
+  the cascade needs one, as in the server's HTML, so taking a page over does not
+  change its style. An icon or manifest that a route replaces comes back when no
+  route sets it.
 
 ### Changed
 
@@ -46,6 +48,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   the order of a server render, which decides between two stylesheets and keeps
   the image details next to their `og:image`. Tags already in order are not
   moved. Before, a tag kept the place where it was first added.
+- A translation in `index.html` that a route's `alternates` replaces comes back
+  when no route sets that language, as on a direct load.
 - Types: `RouteDef` has one member for a record with a `component`, the new
   exported type `PageRoute`, in place of `ComponentRoute` and `AsyncRoute`. Both
   are still exported and assignable to `RouteDef`, and checks such as
@@ -55,6 +59,9 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `alternates` removed any link of `index.html` with the same `hreflang`, such as
+  that language's feed. It now replaces only a translation: no `media`, and no
+  `type` other than `text/html`.
 - A route record with an invalid field, such as `head: { jsonLd: 5 }`, also
   reported its valid `component` as "not assignable to type 'AsyncComponent |
   LazyComponent'". TypeScript now reports the invalid field only.
