@@ -42,6 +42,10 @@ declare const __SIBU_VERSION__: string | undefined;
 /* v8 ignore next */
 const _runtimeVersion = typeof __SIBU_VERSION__ !== "undefined" ? __SIBU_VERSION__ : "dev";
 
+// Defined as `true` in the server bundle the pre-renderer builds for itself
+// (`src/build/prerenderServer.ts`), and nowhere else.
+declare const __SIBU_PRERENDER_DRIVER__: boolean | undefined;
+
 interface ReactiveApi {
   suspendTracking: typeof core.suspendTracking;
   resumeTracking: typeof core.resumeTracking;
@@ -88,20 +92,26 @@ function resolveReactiveApi(): ReactiveApi {
     // copy (reactivity keeps working), but the duplication is wasteful and a
     // sign of a bundler misconfig.
     //
-    // Not under a test runner when the versions match: `vi.resetModules()` /
-    // `jest.resetModules()` evaluates this module again on purpose, the copies
-    // share one runtime (see above), and the only cost the warning reports,
-    // downloaded bytes, does not exist in a test process. A different version
-    // still warns. Vitest and Jest set `VITEST` / `JEST_WORKER_ID` in every
-    // worker. Written inline behind `DEV`, so production builds drop it with
-    // the rest of the branch.
+    // Not when the versions match and the second copy is there on purpose:
+    //
+    // - The pre-renderer's server bundle. `sibujs/build` brought a runtime into
+    //   the Node process with the Vite config, and the app is bundled with its
+    //   own copy. Nothing is downloaded twice, and the app cannot change it.
+    // - A test runner. `vi.resetModules()` / `jest.resetModules()` evaluates
+    //   this module again on purpose, the copies share one runtime (see above),
+    //   and the only cost the warning reports, downloaded bytes, does not exist
+    //   in a test process. Vitest and Jest set `VITEST` / `JEST_WORKER_ID` in
+    //   every worker.
+    //
+    // A different version still warns in both. Written inline behind `DEV`, so
+    // production builds drop it with the rest of the branch.
     if (
       DEV &&
       !existing.__dupWarned &&
       !(
         existing.version === _runtimeVersion &&
-        typeof process !== "undefined" &&
-        (process.env?.VITEST != null || process.env?.JEST_WORKER_ID != null)
+        ((typeof __SIBU_PRERENDER_DRIVER__ !== "undefined" && __SIBU_PRERENDER_DRIVER__) ||
+          (typeof process !== "undefined" && (process.env?.VITEST != null || process.env?.JEST_WORKER_ID != null)))
       )
     ) {
       existing.__dupWarned = true;

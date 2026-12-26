@@ -26,6 +26,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   is lower-case words joined by hyphens (`mb-3`, `w-1/2`) or has a variant
   prefix (`md:flex`). Two lower-case hyphenated words in prose ("opt-in and
   opt-out") still warn.
+- A development build with `prerender.server` (`vite build --mode development`)
+  warned about "Multiple instances of the reactive runtime": the pre-renderer's
+  own server bundle was the second copy. It no longer reports itself when both
+  copies have the same version. Different versions still warn, and so does a
+  duplicate in the browser.
 
 ## [5.3.1] - 2026-12-25
 

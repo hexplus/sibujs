@@ -303,6 +303,11 @@ export async function prerenderFromServerEntry(
       root: ctx.root,
       mode: ctx.mode,
       logLevel: "warn",
+      // This process already has the runtime `sibujs/build` loaded with the Vite
+      // config, and the driver bundles the app's copy: expected, so the
+      // duplicate-runtime warning only reports it when the versions differ (see
+      // `src/reactivity/track.ts`).
+      define: { __SIBU_PRERENDER_DRIVER__: "true" },
       plugins: [
         {
           name: "sibu-prerender-driver",
