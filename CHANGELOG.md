@@ -6,7 +6,19 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [5.4.0] - 2026-12-26
+
+### Upgrade notes
+
+- No API removals. Some changes affect routes that do not use the new fields:
+  - In the browser, the route's head tags follow the order of the server's HTML
+    after a navigation. A test that compares their order may need an update.
+  - A translation in `index.html` that a route's `alternates` replaces comes back
+    when no route sets that language, and a feed with the same `hreflang` is no
+    longer removed.
+  - Types: replace `Extract<RouteDef, ComponentRoute>` (or `AsyncRoute`), now
+    `never`, with `Extract<RouteDef, PageRoute>`. A property read from a `JsonLd`
+    object may be `undefined`.
 
 ### Added
 
