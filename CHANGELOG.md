@@ -15,6 +15,11 @@ This project follows [Semantic Versioning](https://semver.org/).
   LazyComponent'". TypeScript now reports the invalid field only. `RouteDef` has
   one member for a record with a `component`, the new exported type `PageRoute`;
   `ComponentRoute` and `AsyncRoute` are unchanged and assignable to it.
+- `jsonLd`, `serializeJsonLd()` and `jsonLdScript()` rejected an array of
+  differently shaped objects declared in a variable, because TypeScript adds the
+  missing keys as `b?: undefined`. An object property of a `JsonLd` value may now
+  be `undefined`; it is left out of the output, as before. `undefined` inside an
+  array is still a type error, because JSON turns it into `null`.
 
 ## [5.3.1] - 2026-12-25
 

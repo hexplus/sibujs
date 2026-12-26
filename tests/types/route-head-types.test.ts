@@ -4,8 +4,9 @@
 // any other line of the same record (its `component`, say) is not covered by
 // it, so the file stops compiling when an error lands in the wrong place.
 import { describe, expect, it } from "vitest";
-import type { RouteDef } from "../../plugins";
+import { type JsonLd, jsonLdScript, type RouteDef, serializeJsonLd } from "../../plugins";
 import { div } from "../../src/core/rendering/html";
+import { renderRoute } from "../../src/platform/renderRoute";
 
 const Page = () => div("x");
 
@@ -64,5 +65,48 @@ describe("an invalid route head is reported on `head` only", () => {
       { path: "/lazy", lazy: async () => ({ Page }) },
     ];
     expect(routes).toHaveLength(4);
+  });
+});
+
+describe("jsonLd accepts objects of different shapes", () => {
+  // TypeScript widens this array: each element gets the other's keys as
+  // `b?: undefined`.
+  const mixed = [
+    { "@type": "A", a: "1" },
+    { "@type": "B", b: "2", nested: { c: 3 } },
+  ];
+
+  it("as an array, from a getter, nested, and in the serializers", async () => {
+    const routes: RouteDef[] = [
+      { path: "/", component: Page, head: { jsonLd: mixed } },
+      { path: "/getter", component: Page, head: { jsonLd: () => mixed } },
+      { path: "/nested", component: Page, head: { jsonLd: { "@graph": mixed } } },
+    ];
+    const { head } = await renderRoute(routes, "/");
+    expect(head).toContain('data-sibu-ld="0" data-sibu-head="">{"@type":"A","a":"1"}</script>');
+    expect(head).toContain('data-sibu-ld="1" data-sibu-head="">{"@type":"B","b":"2","nested":{"c":3}}</script>');
+    expect(serializeJsonLd(mixed)).toBe('[{"@type":"A","a":"1"},{"@type":"B","b":"2","nested":{"c":3}}]');
+  });
+
+  it("an undefined property leaves the output as if it were not there", () => {
+    const sku: string | undefined = undefined;
+    const product: JsonLd = { "@type": "Product", sku, offers: { price: 5, url: undefined } };
+    expect(serializeJsonLd(product)).toBe('{"@type":"Product","offers":{"price":5}}');
+    expect(jsonLdScript(product)).toBe(
+      '<script type="application/ld+json">{"@type":"Product","offers":{"price":5}}</script>',
+    );
+  });
+
+  it("but not undefined INSIDE an array, which JSON turns into null", () => {
+    const image: string | undefined = undefined as string | undefined;
+    // @ts-expect-error: `[undefined]` serializes as `[null]`; filter it out first
+    const wrong: JsonLd = { "@type": "Product", image: ["https://x.test/a.png", image] };
+    expect(serializeJsonLd(wrong)).toBe('{"@type":"Product","image":["https://x.test/a.png",null]}');
+    // @ts-expect-error: a list of blocks has no holes either
+    const list: JsonLd[] = [{ "@type": "A" }, undefined];
+    expect(list).toHaveLength(2);
+    // @ts-expect-error: still not JSON
+    const fn: JsonLd = { "@type": "A", run: () => 1 };
+    expect(serializeJsonLd(fn)).toBe('{"@type":"A"}');
   });
 });

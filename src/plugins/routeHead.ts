@@ -71,9 +71,14 @@ export interface RouteHeadAlternate {
  * Serialized with `JSON.stringify` and the script escaping `serializeState`
  * uses, so `</script>`, `<!--` and U+2028/U+2029 in the data cannot leave the
  * script element.
+ *
+ * A property may be `undefined`: `JSON.stringify` leaves it out. That is what
+ * an optional value is, and what TypeScript adds to each element of an array of
+ * differently shaped objects. An array ELEMENT may not: it would be published
+ * as `null`.
  */
-export type JsonLd = { [key: string]: JsonLdValue };
-type JsonLdValue = string | number | boolean | null | JsonLdValue[] | { [key: string]: JsonLdValue };
+export type JsonLd = { [key: string]: JsonLdValue | undefined };
+type JsonLdValue = string | number | boolean | null | JsonLdValue[] | JsonLd;
 
 /**
  * The `head` of a route record (and of `createRouter({ head })`, as defaults).
