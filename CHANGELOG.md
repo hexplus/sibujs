@@ -6,6 +6,15 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [5.3.1] - 2026-12-25
+
+### Fixed
+
+- `RouterLink` rendered an `<a>` without `href`, `target` or `rel` when the
+  server rendered without a DOM library: `renderRoute()`, and pre-rendering with
+  a server entry. The links worked only once the page had hydrated, so crawlers
+  and visitors without JavaScript could not follow them.
+
 ## [5.3.0] - 2026-12-20
 
 ### Upgrade notes
