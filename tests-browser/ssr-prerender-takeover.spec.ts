@@ -159,3 +159,35 @@ test("a browser-only route renders from the shell", async ({ page }) => {
   await expect(page).toHaveTitle("Administración · Estampados Sibu");
   expect(errors).toEqual([]);
 });
+
+test("the pre-rendered head is adopted once, and follows navigation and back", async ({ page }) => {
+  // In document order. With `html`, from that page as the server sent it.
+  const read = (html?: string) =>
+    page.evaluate((source) => {
+      const { head } = source ? new DOMParser().parseFromString(source, "text/html") : document;
+      return Array.from(head.querySelectorAll("[data-sibu-head]:not(title)"), (el) => el.outerHTML);
+    }, html);
+  const relevant = (tags: string[]) =>
+    tags.filter((html) => /og:image|og:locale|twitter:image|text\/markdown|rss\+xml/.test(html));
+  await page.goto(`${base}/`);
+  await expect(page.locator("#app")).toHaveAttribute("data-sibu-hydrated", "adopt");
+  const home = await read();
+  expect(home).toEqual(await read(await (await page.request.get(`${base}/`)).text()));
+  // og:image and its four details, og:locale, twitter:image and its alt, two links.
+  expect(relevant(home)).toHaveLength(10);
+
+  // The page has no router link: an entry the browser moves to is a client
+  // navigation too.
+  await page.evaluate(() => {
+    history.pushState(null, "", "/cotizar");
+    dispatchEvent(new PopStateEvent("popstate"));
+  });
+  await expect(page).toHaveTitle(/^Cotizar/);
+  const quote = relevant(await read());
+  expect(quote.join()).toContain("og/default.png");
+  expect(quote).toHaveLength(2);
+
+  await page.goBack();
+  await expect(page).toHaveTitle(/^Inicio/);
+  expect(await read()).toEqual(home);
+});

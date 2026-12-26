@@ -6,6 +6,94 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [5.4.0] - 2026-12-26
+
+### Upgrade notes
+
+- No API removals. Some changes affect routes that do not use the new fields:
+  - In the browser, the route's head tags follow the order of the server's HTML
+    after a navigation. A test that compares their order may need an update.
+  - A translation in `index.html` that a route's `alternates` replaces comes back
+    when no route sets that language, and a feed with the same `hreflang` is no
+    longer removed.
+  - Types: replace `Extract<RouteDef, ComponentRoute>` (or `AsyncRoute`), now
+    `never`, with `Extract<RouteDef, PageRoute>`. A property read from a `JsonLd`
+    object may be `undefined`.
+
+### Added
+
+- Route `head`: Open Graph image details. `og.image` also takes
+  `{ url, type, width, height, alt }`, each a value or a getter, and renders
+  `og:image:type`, `:width`, `:height` and `:alt` right after `og:image`. The
+  object is one value: a nested route's `image` replaces all of it, `null`
+  clears all of it, and a URL the policy refuses leaves the details out too. An
+  explicit `meta` entry for the same key still wins, in the same record or a
+  deeper one; one from an outer record does not describe the new image and is
+  left out. Also new: `og.locale` (`og:locale`) and `twitter.imageAlt`
+  (`twitter:image:alt`), which defaults to the image's `alt` when the Twitter
+  image is that same image. New types: `RouteHeadImage` and `RouteHeadSize`.
+- Route `head`: `link`, a list (or a getter returning one) of any other `<link>`
+  elements, such as a feed or a Markdown version of the page. Attribute values
+  take getters, and the entries follow the policy of `Head({ link })`; a link
+  whose URL is refused is left out. Links are told apart by `rel`, `type`,
+  `hreflang`, `media`, `sizes` and `title` (stylesheets, preloads, connection
+  hints and `me` also by URL), so several `alternate` links coexist and a
+  nested route replaces the same one, or clears it with `href: null`. A `link`
+  that repeats `canonical` or an `alternates` translation is that same tag, never
+  a second one: the deeper record wins, and in one record the `link` entry does.
+  The default `og:url` follows the canonical URL the page ends up with.
+  New type: `RouteHeadLink`.
+- A stylesheet, preload or connection hint in `head.link` that `index.html`
+  already links, with the same attributes that identify it, stays the template's:
+  the router never moves or removes that element, with its `integrity` and
+  `crossorigin`. It publishes a second link only for a stylesheet, when its place
+  in the cascade needs one or the template's is disabled, as in the server's
+  HTML, so taking a page over does not change its style. An icon or manifest that a route replaces comes back when no
+  route sets it.
+
+### Changed
+
+- On start-up the router keeps the head elements the server rendered when they
+  are already right, instead of replacing each with an equal one. A stylesheet or
+  preload in `head.link` is not fetched twice.
+- After a client navigation or a reactive update, the route's head tags are in
+  the order of a server render, which decides between two stylesheets and keeps
+  the image details next to their `og:image`. Tags already in order are not
+  moved. Before, a tag kept the place where it was first added.
+- A translation in `index.html` that a route's `alternates` replaces comes back
+  when no route sets that language, as on a direct load.
+- Types: `RouteDef` has one member for a record with a `component`, the new
+  exported type `PageRoute`, in place of `ComponentRoute` and `AsyncRoute`. Both
+  are still exported and assignable to `RouteDef`, and checks such as
+  `"component" in route` narrow as before. A type that selects the member by
+  name does not: replace `Extract<RouteDef, ComponentRoute>`, now `never`, with
+  `Extract<RouteDef, PageRoute>`.
+
+### Fixed
+
+- `alternates` removed any link of `index.html` with the same `hreflang`, such as
+  that language's feed. It now replaces only a translation: no `media`, and no
+  `type` other than `text/html`.
+- A route record with an invalid field, such as `head: { jsonLd: 5 }`, also
+  reported its valid `component` as "not assignable to type 'AsyncComponent |
+  LazyComponent'". TypeScript now reports the invalid field only.
+- `jsonLd`, `serializeJsonLd()` and `jsonLdScript()` rejected an array of
+  differently shaped objects declared in a variable, because TypeScript adds the
+  missing keys as `b?: undefined`. An object property of a `JsonLd` value may now
+  be `undefined`; it is left out of the output, as before. `undefined` inside an
+  array is still a type error, because JSON turns it into `null`.
+- The development warning "looks like a class list" fired for text with codes,
+  ranges or file positions (`span("OPT001 to OPT003")`), because any token with
+  a digit, colon or slash counted as a utility class. A token now counts when it
+  is lower-case words joined by hyphens (`mb-3`, `w-1/2`) or has a variant
+  prefix (`md:flex`). Two lower-case hyphenated words in prose ("opt-in and
+  opt-out") still warn.
+- A development build with `prerender.server` (`vite build --mode development`)
+  warned about "Multiple instances of the reactive runtime": the pre-renderer's
+  own server bundle was the second copy. It no longer reports itself when both
+  copies have the same version. Different versions still warn, and so does a
+  duplicate in the browser.
+
 ## [5.3.1] - 2026-12-25
 
 ### Upgrade notes

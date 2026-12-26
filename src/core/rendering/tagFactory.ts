@@ -448,23 +448,35 @@ export function tagFactory(tag: string, ns?: string): TagFunction<Element> {
         // rate was 29.8%, and a list rendering `item-0`…`item-999` produced a
         // thousand warnings.
         //
-        // Requiring two utility-shaped tokens takes measured false positives to
-        // 0% (131 strings), because every one of those identifiers is a single
-        // token, and hyphenated English ("state-of-the-art design", "read-only
-        // field") carries only one. The cost is single-token class lists:
+        // Every one of those identifiers is a single token, and hyphenated
+        // English ("state-of-the-art design", "read-only field") usually
+        // carries only one. The cost is single-token class lists:
         // `div("space-y-6")` and `div("truncate")` no longer warn. That is a
         // deliberate trade — a warning developers learn to ignore protects
         // nobody, and the multi-token form is both the reported bug and the
         // dominant real-world shape.
+        //
+        // Utility-shaped means lower-case words joined by hyphens (`h-6`,
+        // `w-1/2`, `p-1.5`, `card--active`) or behind a variant prefix
+        // (`md:flex`). A digit, slash or colon alone is not enough: that counted
+        // codes, ranges and file positions ("OPT001 to OPT003",
+        // "src/app.css:7:9 UB0004: ..."). On the corpus of
+        // `tests/lone-string-heuristic-rate.test.ts` nothing warns wrongly; the
+        // prose it still cannot tell apart, two lower-case hyphenated words
+        // ("opt-in and opt-out"), is listed there.
         if (tokens.length < 2) return "";
         let utilityTokens = 0;
         for (let i = 0; i < tokens.length; i++) {
           const tok = tokens[i];
-          // Every token must be a plausible CSS class token.
-          if (!/^-?[A-Za-z_][A-Za-z0-9_:/.-]*$/.test(tok)) return "";
-          // A hyphen / colon / slash / digit marks a utility-class token
-          // (h-6, md:flex, w-1/2). Plain words ("flex", "border") do not.
-          if (/[-:/0-9]/.test(tok)) utilityTokens++;
+          // Every token must be a plausible CSS class token, which does not
+          // end in punctuation ("note:").
+          if (!/^-?[A-Za-z_]([A-Za-z0-9_:/.-]*[A-Za-z0-9_-])?$/.test(tok)) return "";
+          // Plain words ("flex", "border") are class names too, but say nothing.
+          if (
+            /^([a-z][a-z0-9-]*:)*-?[a-z]\w*(-+\w+(\.\d+)?)+(\/\d[\d.]*)?$/.test(tok) ||
+            /^([a-z][a-z0-9-]*:)+-?[a-z]\w*$/.test(tok)
+          )
+            utilityTokens++;
         }
         if (utilityTokens < 2) return "";
 

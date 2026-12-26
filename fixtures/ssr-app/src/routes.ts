@@ -33,10 +33,17 @@ export const routes: RouteDef[] = [
       title: "Inicio",
       description: "Estampado DTF, vinil y bordado.",
       canonical: `${ORIGIN}/`,
-      og: { image: `${ORIGIN}/og/home.png` },
+      og: {
+        locale: "es_MX",
+        image: { url: `${ORIGIN}/og/home.png`, width: 1200, height: 630, type: "image/png", alt: "Taza estampada" },
+      },
       alternates: [
         { hreflang: "es", href: `${ORIGIN}/` },
         { hreflang: "en", href: `${ORIGIN}/en/` },
+      ],
+      link: [
+        { rel: "alternate", type: "text/markdown", href: `${ORIGIN}/index.md` },
+        { rel: "alternate", type: "application/rss+xml", title: "Novedades", href: () => `${ORIGIN}/feed.xml` },
       ],
       jsonLd: { "@context": "https://schema.org", "@type": "Organization", name: "Estampados Sibu", url: ORIGIN },
     },

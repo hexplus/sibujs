@@ -55,8 +55,14 @@ div({ class: "space-y-6" });
 div("space-y-6", [Header(), Body()]);
 
 // Anti-pattern: class list rendered as text (dev warns)
-div("space-y-6"); // renders the literal string "space-y-6"
+div("h-6 w-48"); // renders the literal string "h-6 w-48"
 ```
+
+The warning needs at least two tokens shaped like utility classes: lower-case
+words joined by hyphens (`mb-3`, `w-1/2`) or behind a variant prefix (`md:flex`).
+A single one (`div("space-y-6")`) looks like an identifier such as `item-0` and
+passes silently, and prose with two lower-case hyphenated words ("opt-in and
+opt-out") does warn.
 
 ### Reactive children are functions
 

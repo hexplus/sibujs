@@ -40,8 +40,7 @@ describe("BUG 2 — lone class-like string warning (core tag)", () => {
     // `user-42`, `home-content`, `v4.1.0`. Warning on that shape measured 29.8%
     // false positives, and a list rendering `item-0`…`item-999` emitted a
     // thousand warnings — noise that trains developers to ignore the whole
-    // diagnostic. Requiring two utility-shaped tokens takes false positives to
-    // zero. See `tests/lone-string-heuristic-rate.test.ts` for the measurement.
+    // diagnostic. Two utility-shaped tokens are required instead. See `tests/lone-string-heuristic-rate.test.ts` for the measurement.
     div("space-y-6");
     expect(warn).not.toHaveBeenCalled();
   });
@@ -55,6 +54,14 @@ describe("BUG 2 — lone class-like string warning (core tag)", () => {
     div("Hello world");
     span("Click here to continue");
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("does NOT warn for codes, ranges and file positions", () => {
+    span("OPT001 to OPT003");
+    span("  src/app.css:7:9 UB0004: no tested browser knows the property ");
+    expect(warn).not.toHaveBeenCalled();
+    span("mb-3 aspect-video w-full");
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 
   it("does NOT warn for a single plain word (could be legit text)", () => {
