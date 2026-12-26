@@ -136,6 +136,47 @@ describe("component islands from a server render", () => {
     expect(root.querySelector("[data-sibu-island]")?.getAttribute("data-sibu-enhanced")).toBe("true");
   });
 
+  describe("the wrapper's style at activation", () => {
+    async function activate(prepare: (wrapper: HTMLElement) => void): Promise<string | null> {
+      await serverPage();
+      const wrapper = root.querySelector("[data-sibu-island]") as HTMLElement;
+      prepare(wrapper);
+      registerIsland("cart", islandComponent<CartProps>(Cart));
+      const cleanup = mountIslands(root);
+      await tick();
+      cleanup();
+      return wrapper.getAttribute("style");
+    }
+
+    it("is restored when a policy blocked it", async () => {
+      // The attribute is there and none of it applied. jsdom enforces no
+      // policy; the real one is in tests-browser/style-csp.spec.ts.
+      expect(await activate((w) => w.setAttribute("style", ""))).toBe("display: contents;");
+    });
+
+    it("is left alone when it applied, also one of your own", async () => {
+      expect(await activate(() => {})).toBe("display: contents");
+      expect(await activate((w) => w.setAttribute("style", "display: grid"))).toBe("display: grid");
+      expect(await activate((w) => w.setAttribute("style", "color: red"))).toBe("color: red");
+    });
+
+    it("is not given to a wrapper written by hand whose own style was blocked", async () => {
+      // Without the props `componentIsland()` always writes.
+      const byHand = (w: HTMLElement) => {
+        w.removeAttribute("data-sibu-props");
+        w.setAttribute("style", "");
+      };
+      expect(await activate(byHand)).toBe("");
+      // With them, but blocked text that can be read and is not the wrapper's
+      // (here one that jsdom does not apply).
+      expect(await activate((w) => w.setAttribute("style", "not a declaration"))).toBe("not a declaration");
+    });
+
+    it("is not given to a wrapper without one", async () => {
+      expect(await activate((w) => w.removeAttribute("style"))).toBeNull();
+    });
+  });
+
   it("refuses props that fail the island's validator", async () => {
     await serverPage();
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

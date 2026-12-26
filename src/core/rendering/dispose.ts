@@ -92,6 +92,12 @@ export interface DisposerCapture {
    * at the outermost level (later re-runs are captured by nobody).
    */
   forwardTo?: DisposerCapture;
+  /**
+   * One set per {@link createdDuring} call this frame is part of: the nodes
+   * that held no teardown when one was registered on them during that call.
+   * Weak, since a subscriber keeps its frame for its whole life.
+   */
+  firsts?: WeakSet<Node>[];
 }
 
 /** The frame a capture stands for now: itself, or whoever inherited it. */
@@ -141,15 +147,21 @@ export function endDisposerCapture(): void {
  * When dispose(node) is called, all registered teardowns run.
  */
 export function registerDisposer(node: Node, teardown: () => void): void {
+  const capture = currentDisposerCapture();
   let disposers = elementDisposers.get(node);
   if (!disposers) {
     disposers = [];
     elementDisposers.set(node, disposers);
+    for (const set of capture?.firsts ?? []) set.add(node);
   }
   disposers.push(teardown);
   if (DEV) bindings.count++;
-  const capture = currentDisposerCapture();
   if (capture) capture.entries.push([node, teardown]);
+}
+
+/** A frame for a new transaction, part of the `createdDuring` calls around it. */
+function newCapture(): DisposerCapture {
+  return { entries: [], closed: false, firsts: currentDisposerCapture()?.firsts };
 }
 
 /**
@@ -170,7 +182,7 @@ export function registerDisposer(node: Node, teardown: () => void): void {
  * @internal
  */
 export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void][]): T {
-  const frame: DisposerCapture = { entries: [], closed: false };
+  const frame = newCapture();
   const captured = frame.entries;
   registrationCaptures.push(frame);
   let result: T;
@@ -245,17 +257,19 @@ export function withDisposerRollback<T>(build: () => T, kept?: [Node, () => void
  */
 export function createdDuring<T>(build: (fresh: (node: Node) => boolean) => T): T {
   const born = new Set<Node>();
+  const firsts = new WeakSet<Node>();
   return collectCreated(born, () =>
     withDisposerRollback(() => {
       const frame = currentDisposerCapture() as DisposerCapture;
+      frame.firsts = (frame.firsts ?? []).concat(firsts);
       return build((node) => {
         if (born.has(node)) return true;
-        // A node whose oldest teardown the build did not register existed
-        // before it, and so does everything around it.
+        // A node that held a teardown before the build existed before it, and
+        // so does everything around it. Asked of the node, not of its first
+        // teardown: the build may register that same function again.
         const stack: Node[] = [node];
         for (let n = stack.pop(); n; n = stack.pop()) {
-          const first = elementDisposers.get(n)?.[0];
-          if (first && !frame.entries.some((entry) => entry[0] === n && entry[1] === first)) return false;
+          if (elementDisposers.has(n) && !firsts.has(n)) return false;
           stack.push(...Array.from(n.childNodes));
         }
         return true;
@@ -307,7 +321,7 @@ export function rollBackDisposers(kept: [Node, () => void][]): void {
  */
 export function openDisposerTransaction<T>(build: () => T): [T, (ok: boolean) => void] {
   const enclosing = currentDisposerCapture();
-  const frame: DisposerCapture = { entries: [], closed: false };
+  const frame = newCapture();
   // The enclosing transaction's handle on this one: a registration of its own,
   // on a key nothing else holds, whose rollback ends this one as failed. Handed
   // up with the rest if the enclosing one succeeds first; dropped by `end`.

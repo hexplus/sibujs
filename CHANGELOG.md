@@ -8,12 +8,48 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [5.3.1] - 2026-12-25
 
+### Upgrade notes
+
+- No API changes. After a `style` given as text, `getAttribute("style")`
+  returns the browser's serialization: `color: red;` where it was `color: red`.
+  A test or snapshot that compares that attribute text may need the semicolon.
+  Server markup does not get it.
+
 ### Fixed
 
 - `RouterLink` rendered an `<a>` without `href`, `target` or `rel` when the
   server rendered without a DOM library: `renderRoute()`, and pre-rendering with
   a server entry. The links worked only once the page had hydrated, so crawlers
   and visitors without JavaScript could not follow them.
+- `style` text did not apply under a Content-Security-Policy without
+  `'unsafe-inline'` for styles (`style-src 'self'`): a string `style` prop, a
+  getter returning a string, a `style` written by `bindDynamic()` /
+  `bindAttrs()`, and a `style=${…}` expression in `html`. They were written as an
+  attribute, which such a policy blocks, one violation each. They are now
+  written through CSSOM, as style objects already were, also on a `<form>` with
+  a field named `style` (which shadows `form.style`), and so is the
+  `display: contents` of a component island's wrapper: one created in the
+  browser, and a server-rendered one when its island activates. Two forms
+  are markup and stay blocked: a static `style="…"` in an `html` template, and
+  the `style` attributes of server-rendered HTML until the page hydrates.
+- On a `<form>` with a field named `style`, a style object (or a getter returning
+  one) threw `setProperty is not a function`, and `show()` neither hid nor showed
+  the form.
+- Server rendering without a DOM library kept one declaration of a property that
+  `style` text declares more than once, though it cannot know which values the
+  browser supports. A fallback was lost (`height: 100vh; height: 100dvh`), and so
+  was an earlier `!important` (`color: red !important; color: blue`). Every
+  allowed declaration is now in the markup, in order.
+- `when()` / `match()`: a node built outside the factory was disposed at the
+  switch when the factory registered on it the very function that already was
+  its first teardown. Checking who built a returned node no longer searches the
+  registrations of the call for each node in it.
+
+### Documentation
+
+- `bindDynamic()`, `bindAttribute()`, `bindAttrs()`, `bindBoolAttr()` and
+  `bindData()`: the JSDoc says the caller owns the binding, and how to end it
+  with the element (`registerDisposer(el, teardown)`).
 
 ## [5.3.0] - 2026-12-20
 

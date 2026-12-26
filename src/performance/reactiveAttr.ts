@@ -35,6 +35,8 @@ export type AttributeSource = AttributeValue | (() => AttributeValue);
  * Bind multiple reactive attributes to an element.
  * Each attribute value can be a static value or a reactive getter.
  * Returns a single teardown function that stops all bindings.
+ * The caller owns it: `registerDisposer(el, teardown)` ends the binding with
+ * the element, which nothing else does.
  *
  * Static and reactive values share ONE security policy. They previously did
  * not: a getter went through `bindAttribute` (which refuses `on*` and sanitizes
@@ -79,6 +81,8 @@ export function bindAttrs(el: HTMLElement, attrs: Record<string, AttributeSource
  * `aria-busy="false"`. This helper cannot remove an ARIA attribute; use
  * `bindAttribute(el, "aria-busy", () => (busy() ? true : null))` for that.
  * Returns a teardown function to stop reactive tracking.
+ * The caller owns it: `registerDisposer(el, teardown)` ends the binding with
+ * the element, which nothing else does.
  *
  * The attribute NAME is policed too: `bindBoolAttr(el, "onclick", true)` would
  * otherwise create a live `onclick=""` handler slot through a helper whose
@@ -119,6 +123,8 @@ export function bindBoolAttr(el: HTMLElement, attr: string, getter: boolean | ((
  * Bind a data-* attribute reactively.
  * Shorthand for `bindAttribute(el, "data-<key>", getter)`.
  * Returns a teardown function to stop reactive tracking.
+ * The caller owns it: `registerDisposer(el, teardown)` ends the binding with
+ * the element, which nothing else does.
  *
  * Shares the removal semantics of every other attribute writer: `null` /
  * `undefined` remove `data-<key>` rather than writing the text "null". The

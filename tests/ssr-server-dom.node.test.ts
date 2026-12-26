@@ -10,6 +10,7 @@ import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { match, when } from "../src/core/rendering/directives";
 import { each } from "../src/core/rendering/each";
+import { html } from "../src/core/rendering/htm";
 import {
   a,
   button,
@@ -35,6 +36,8 @@ import { query } from "../src/data/query";
 import { installServerDom, isServerDom, type ServerDocument } from "../src/platform/serverDom";
 import { renderToString } from "../src/platform/ssr";
 import { renderToStringAsync } from "../src/platform/ssrAsync";
+import { bindDynamic } from "../src/reactivity/bindAttribute";
+import { sanitizeStyleAttribute } from "../src/utils/sanitize";
 
 const DOM_GLOBALS = [
   "window",
@@ -88,6 +91,25 @@ async function withServerDom<T>(fn: () => Promise<T>): Promise<T> {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+/** `style` text on the server DOM of 5.3.0, which keeps its declarations in a Map. */
+it("reads the style of an older sibujs server DOM registered first in the process", () => {
+  const declarations = new Map([["color", { value: "red", priority: "important" }]]);
+  const style = {
+    cssText: "",
+    length: 1,
+    0: "color",
+    _decls: declarations,
+    getPropertyValue: (name: string) => declarations.get(name)?.value ?? "",
+    getPropertyPriority: (name: string) => declarations.get(name)?.priority ?? "",
+  };
+  vi.stubGlobal("document", { createElement: () => ({ style }) });
+  try {
+    expect(sanitizeStyleAttribute("color: red !important")).toBe("color: red !important");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 const delay = <T>(ms: number, value: T): Promise<T> => new Promise((r) => setTimeout(() => r(value), ms));
@@ -163,6 +185,69 @@ describe("server DOM", () => {
     expect(html).not.toContain("evil.example");
     expect(html).toContain('<p style="padding: 2px">string style</p>');
     expect(html).toContain('<p style="color: red; margin-top: 4px; --accent: blue">styled</p>');
+  });
+
+  describe("a property declared twice in `style` text", () => {
+    const forms: Record<string, (css: string) => Element> = {
+      text: (css) => div({ style: css }),
+      getter: (css) => div({ style: () => css }),
+      "html expression": (css) => html`<div style=${css}></div>` as Element,
+      bindDynamic: (css) => {
+        const el = div();
+        bindDynamic(el, "style", css);
+        return el;
+      },
+    };
+    // The server cannot tell which values a browser accepts, so it keeps every
+    // declaration, in order, and the browser picks.
+    const cases = [
+      "color: red; color: not-a-color",
+      "color: not-a-color !important; color: red",
+      "color: red !important; color: blue",
+      "color: red !important; color: blue !important",
+      "color: red; color: blue !important",
+      "height: 100vh; opacity: 1; height: 100dvh",
+      "margin-top: 1px; margin: 0; margin-top: 2px",
+      "--a: 1 !important; --a: 2; --A: 3",
+    ];
+    /** The declarations a client applies for `style` text. */
+    const applied = (css: string): string => {
+      const el = new JSDOM("").window.document.createElement("div");
+      el.style.cssText = css;
+      return el.style.cssText;
+    };
+    for (const [name, build] of Object.entries(forms)) {
+      it.each(cases)(`${name}: %s`, async (css) => {
+        const { html: out } = await withServerDom(() => renderToStringAsync(() => build(css)));
+        expect(out).toContain(`style="${css}"`);
+        // Parsed as a page that never hydrates: the client's own result.
+        expect(new JSDOM(out).window.document.querySelector("div").style.cssText).toBe(applied(css));
+      });
+    }
+
+    it("a blocked declaration is dropped alone", async () => {
+      const css = "background: red; background: url(https://evil.example/x.png); background: blue";
+      const { html: out } = await withServerDom(() => renderToStringAsync(() => div({ style: css })));
+      expect(out).toContain('style="background: red; background: blue"');
+    });
+
+    it("reads answer with the winner, and a write replaces every one of them", async () => {
+      await withServerDom(async () => {
+        const el = document.createElement("div");
+        el.setAttribute("style", "COLOR: red !important; opacity: 1; color: blue");
+        expect(el.style.color).toBe("red");
+        expect(el.style.getPropertyPriority("color")).toBe("important");
+        expect(el.style.length).toBe(2);
+        expect([el.style[0], el.style[1], el.style[2]]).toEqual(["color", "opacity", ""]);
+        el.style.display = "none";
+        expect(el.getAttribute("style")).toBe("color: red !important; opacity: 1; color: blue; display: none;");
+        el.style.setProperty("color", "green");
+        expect(el.getAttribute("style")).toBe("color: green; opacity: 1; display: none;");
+        el.style.cssText = "color: red; opacity: 1; color: blue";
+        expect(el.style.removeProperty("color")).toBe("blue");
+        expect(el.getAttribute("style")).toBe("opacity: 1;");
+      });
+    });
   });
 
   it("matches the browser's form-control semantics", async () => {

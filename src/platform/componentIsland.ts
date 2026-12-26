@@ -20,12 +20,16 @@
 import { type AdoptScope, inScope } from "../core/rendering/adoptScope";
 import { dispose } from "../core/rendering/dispose";
 import { isServer } from "../core/ssr-context";
+import { nativeStyle, writeStyleText } from "../utils/setSafeAttribute";
 import type { EnhanceSetup } from "./enhance";
 import { ADOPT_ID_ATTR, hydrateAdopt } from "./hydrateAdopt";
 import type { IslandStrategy } from "./islands";
 
 /** The attribute carrying an island's serialized props. */
 export const ISLAND_PROPS_ATTR = "data-sibu-props";
+
+/** The wrapper takes no part in the layout: its content does, as if it were not there. */
+const WRAPPER_STYLE = "display: contents";
 
 const SAFE_NAME = /^[A-Za-z0-9_-]+$/;
 
@@ -41,6 +45,11 @@ export interface ComponentIslandOptions {
  * Render `Component(props)` as an island: on the server the markup carries the
  * island marker, its props (JSON) and adoption ids; in the browser, outside an
  * island runtime, the component simply renders.
+ *
+ * A Content-Security-Policy such as `style-src 'self'` blocks the wrapper's
+ * style in the server markup, so the wrapper is a block until the island
+ * activates. A rule in your stylesheet covers that time:
+ * `[data-sibu-props] { display: contents }`.
  *
  * @param name Island name, matched by `registerIsland(name, islandComponent(Component))`.
  * @param component The island's component.
@@ -61,7 +70,7 @@ export function componentIsland<P>(
   wrapper.setAttribute("data-sibu-island", name);
   if (options.load) wrapper.setAttribute("data-sibu-load", options.load);
   if (options.media) wrapper.setAttribute("data-sibu-media", options.media);
-  wrapper.setAttribute("style", "display: contents");
+  writeStyleText(wrapper, WRAPPER_STYLE);
   let json: string;
   try {
     json = JSON.stringify(props ?? null);
@@ -89,6 +98,23 @@ export function componentIsland<P>(
     : null;
   wrapper.appendChild(inScope(scope, () => component(props)));
   return wrapper;
+}
+
+/**
+ * Give a server-rendered wrapper the style its markup asked for, when a
+ * Content-Security-Policy blocked it: the attribute is there and none of it
+ * applied. Always the wrapper's own style, never the attribute's text: that
+ * comes from the page, and the policy may have blocked it for a reason (Firefox
+ * does not even hand it over). Any style that did apply is left alone, and so
+ * is a wrapper written by hand: one without the props `componentIsland()`
+ * always writes, or whose blocked text can be read and is another one.
+ */
+function restoreWrapperStyle(root: HTMLElement): void {
+  const text = root.getAttribute("style");
+  if (text === null || !root.hasAttribute(ISLAND_PROPS_ATTR) || nativeStyle(root).cssText) return;
+  // Without spaces and `;`, which a minifier may have changed.
+  if (text && text.replace(/[\s;]/g, "") !== "display:contents") return;
+  writeStyleText(root, WRAPPER_STYLE);
 }
 
 function readProps(root: Element): unknown {
@@ -123,6 +149,8 @@ export function islandComponent<P>(
   validate?: (props: unknown) => props is P,
 ): EnhanceSetup {
   return (ctx) => {
+    // First: an island that fails below still shows its server markup.
+    restoreWrapperStyle(ctx.root);
     const props = readProps(ctx.root);
     if (validate && !validate(props)) {
       throw new Error(`[SibuJS islands] props of "${ctx.root.getAttribute("data-sibu-island")}" failed validation`);

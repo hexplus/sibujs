@@ -109,7 +109,7 @@ const FORMS: Form[] = [
   {
     name: "reactive whole-style getter",
     read: (el) => el.getAttribute("style"),
-    expectedInitial: "color: red",
+    expectedInitial: "color: red;",
     build: (boom, bad, onRun) =>
       div({
         style: () => {
@@ -543,10 +543,10 @@ describe("successful class and style rendering is unchanged", () => {
     const el = div({
       style: () => (risky() ? "color: red; background: url(javascript:alert(1))" : "color: red"),
     });
-    expect(el.getAttribute("style")).toBe("color: red");
+    expect(el.getAttribute("style")).toBe("color: red;");
     setRisky(true);
     // The `url(...)` declaration is dropped; the safe one survives.
-    expect(el.getAttribute("style")).toBe("color: red");
+    expect(el.getAttribute("style")).toBe("color: red;");
     expect(el.getAttribute("style")).not.toContain("javascript");
   });
 
@@ -564,7 +564,7 @@ describe("successful class and style rendering is unchanged", () => {
   it("static class and style values are written without creating a subscriber", () => {
     const el = div({ class: "static-class", style: "color: red" });
     expect(el.getAttribute("class")).toBe("static-class");
-    expect(el.getAttribute("style")).toBe("color: red");
+    expect(el.getAttribute("style")).toBe("color: red;");
 
     const objEl = div({ class: { on: true, off: false }, style: { color: "red" } });
     expect(objEl.getAttribute("class")).toBe("on");

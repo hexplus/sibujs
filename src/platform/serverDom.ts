@@ -10,7 +10,7 @@
 //   - Node / Element / HTMLElement / SVGElement / Text / Comment /
 //     DocumentFragment / Document, with the namespaces of SVG and MathML;
 //   - attributes (+ NS variants), `classList`, `dataset`, `style` as a
-//     declaration map serialized the way browsers serialize it;
+//     declaration list serialized the way browsers serialize it;
 //   - child mutation, `textContent`, sibling links, `contains`,
 //     `compareDocumentPosition`, a small selector engine;
 //   - the form-control IDL semantics the attribute writer relies on (`checked`,
@@ -31,6 +31,7 @@
 
 import { DEV } from "../core/dev";
 import { requestSlot } from "../core/ssr-context";
+import type { StyleDeclaration } from "../utils/sanitize";
 import { styleKeyToProperty } from "../utils/styleKey";
 
 const HTML_NS = "http://www.w3.org/1999/xhtml";
@@ -806,21 +807,31 @@ function splitDeclarations(text: string): string[] {
   return out;
 }
 
+/** A property name as the declaration list holds it: custom properties keep their case. */
+function styleName(name: string): string {
+  return name.startsWith("--") ? name : name.toLowerCase();
+}
+
 /**
- * `CSSStyleDeclaration` as a declaration map. Values are kept as written
+ * `CSSStyleDeclaration` as a list of declarations. Values are kept as written
  * (trimmed), not normalized: a full CSSOM rewrites some values (jsdom turns
  * `#fff` into `rgb(255, 255, 255)`), this one does not. Serialized the way
  * browsers serialize `style`: `prop: value;` joined by spaces.
+ *
+ * A property declared more than once keeps every declaration, in order. A
+ * browser drops the values it does not support and then applies the last one
+ * left; which ones it supports is not known here, so the choice stays with it
+ * (`height: 100vh; height: 100dvh`). Reads answer as if it supported them all.
  */
 export class ServerStyle {
-  /** @internal */ _decls = new Map<string, { value: string; priority: string }>();
+  /** @internal Also read by `sanitizeStyleAttribute`. */ _decls: StyleDeclaration[] = [];
   /** @internal */ _parsedFrom: string | null = null;
   constructor(private readonly el: ServerElement) {}
   /** @internal */
   _sync(): void {
     const attr = this.el.getAttribute("style");
     if (attr === this._parsedFrom) return;
-    this._decls = new Map();
+    this._decls = [];
     this._parsedFrom = attr;
     if (!attr) return;
     for (const decl of splitDeclarations(attr)) {
@@ -829,75 +840,83 @@ export class ServerStyle {
       const name = decl.slice(0, colon).trim();
       let value = decl.slice(colon + 1).trim();
       if (!name || !value) continue;
-      let priority = "";
       // `value` is trimmed, so `!important` can only END it. Found from the
       // last `!` rather than with a leading `\s*` regex, whose backtracking is
       // quadratic in a long run of spaces (a style value from user input).
       const bang = value.lastIndexOf("!");
-      if (bang !== -1 && /^!\s*important$/i.test(value.slice(bang))) {
-        priority = "important";
-        value = value.slice(0, bang).trim();
-      }
-      this._decls.set(name.startsWith("--") ? name : name.toLowerCase(), { value, priority });
+      const important = bang !== -1 && /^!\s*important$/i.test(value.slice(bang));
+      if (important) value = value.slice(0, bang).trim();
+      this._decls.push([styleName(name), value, important]);
     }
+  }
+  /** @internal The declaration each property reads as: the last one, or the last `!important` one. */
+  _winners(): Map<string, StyleDeclaration> {
+    this._sync();
+    const winners = new Map<string, StyleDeclaration>();
+    for (const decl of this._decls) {
+      if (decl[2] || !winners.get(decl[0])?.[2]) winners.set(decl[0], decl);
+    }
+    return winners;
   }
   /** @internal */
   _commit(): void {
-    const text = this.cssText;
-    this._parsedFrom = text === "" ? null : text;
+    const text = this._text();
     if (text === "") this.el.removeAttribute("style");
     else this.el.setAttribute("style", text);
     this._parsedFrom = this.el.getAttribute("style");
   }
+  /** @internal */
+  _text(): string {
+    return this._decls
+      .map(([name, value, important]) => `${name}: ${value}${important ? " !important" : ""};`)
+      .join(" ");
+  }
   get cssText(): string {
     this._sync();
-    const parts: string[] = [];
-    for (const [name, d] of this._decls) parts.push(`${name}: ${d.value}${d.priority ? " !important" : ""};`);
-    return parts.join(" ");
+    return this._text();
   }
   set cssText(text: string) {
     this.el.setAttribute("style", String(text ?? ""));
     this._sync();
-    if (this._decls.size === 0) this.el.removeAttribute("style");
-    else this._commit();
+    this._commit();
   }
   get length(): number {
-    this._sync();
-    return this._decls.size;
+    return this._winners().size;
   }
   item(index: number): string {
-    this._sync();
-    return Array.from(this._decls.keys())[index] ?? "";
+    return Array.from(this._winners().keys())[index] ?? "";
   }
   getPropertyValue(name: string): string {
-    this._sync();
-    return this._decls.get(name.startsWith("--") ? name : name.toLowerCase())?.value ?? "";
+    return this._winners().get(styleName(name))?.[1] ?? "";
   }
   getPropertyPriority(name: string): string {
-    this._sync();
-    return this._decls.get(name.startsWith("--") ? name : name.toLowerCase())?.priority ?? "";
+    return this._winners().get(styleName(name))?.[2] ? "important" : "";
   }
   setProperty(name: string, value: string | null, priority = ""): void {
-    this._sync();
-    const key = name.startsWith("--") ? name : name.toLowerCase();
+    const key = styleName(name);
     const v = value == null ? "" : String(value).trim();
     if (v === "") {
       this.removeProperty(key);
       return;
     }
-    this._decls.set(key, { value: v, priority: priority === "important" ? "important" : "" });
+    const old = this._winners().get(key);
+    const next: StyleDeclaration = [key, v, priority === "important"];
+    // The new value takes the place of the one it replaces, and any other
+    // declaration of the property goes: a browser holds one.
+    if (old) this._decls = this._decls.flatMap((d) => (d === old ? [next] : d[0] === key ? [] : [d]));
+    else this._decls.push(next);
     this._commit();
   }
   removeProperty(name: string): string {
-    this._sync();
-    const key = name.startsWith("--") ? name : name.toLowerCase();
-    const old = this._decls.get(key)?.value ?? "";
-    if (this._decls.delete(key)) this._commit();
-    return old;
+    const key = styleName(name);
+    const old = this._winners().get(key);
+    if (!old) return "";
+    this._decls = this._decls.filter((d) => d[0] !== key);
+    this._commit();
+    return old[1];
   }
   *[Symbol.iterator](): IterableIterator<string> {
-    this._sync();
-    yield* this._decls.keys();
+    yield* this._winners().keys();
   }
 }
 

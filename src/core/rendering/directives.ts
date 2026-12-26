@@ -8,6 +8,7 @@ import {
 } from "../../reactivity/track";
 import type { StructuralBinding } from "../../reactivity/track-core";
 import { isNode } from "../../utils/isNode";
+import { nativeStyle } from "../../utils/setSafeAttribute";
 import { devWarnLazy } from "../dev";
 import { reportError } from "../errors";
 import { isServer } from "../ssr-context";
@@ -70,7 +71,7 @@ export function show<T extends Element>(condition: () => boolean, element: T | (
   // now, which removes the mistake rather than reporting it.
   const resolved: T = typeof element === "function" ? (element as () => T)() : element;
   const update = () => {
-    (resolved as unknown as HTMLElement).style.display = condition() ? "" : "none";
+    nativeStyle(resolved).display = condition() ? "" : "none";
   };
   // Register the teardown on the element so disposing the element (e.g. when an
   // enclosing each/when row is removed) also stops the condition subscription.

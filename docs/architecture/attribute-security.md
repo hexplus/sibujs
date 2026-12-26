@@ -730,9 +730,14 @@ is present.
 - **Stylesheets.** `style-src 'self'` limits which stylesheets load at all,
   including ones an application names through the explicit APIs; it is the
   natural complement to the stylesheet rule.
-- **Inline styles.** `style` attributes are affected by `style-src
-  'unsafe-inline'` / `'unsafe-hashes'` in engines that enforce it for
-  attributes; the framework's per-declaration filter applies regardless.
+- **Inline styles.** `style-src 'self'` blocks `style` attributes in HTML and
+  in `setAttribute`, and does not restrict CSSOM. In the browser every `style`
+  prop, binding and `style=${…}` expression is written through CSSOM, as text
+  or as an object, so it applies under that policy. Two forms are markup and
+  stay blocked: a static `style="…"` typed into an `html` template, and the
+  `style` attributes of server-rendered HTML until the page hydrates. Use a
+  class for what must hold there. The framework's per-declaration filter
+  applies regardless.
 
 ## Implementation limitations (not security gaps)
 
