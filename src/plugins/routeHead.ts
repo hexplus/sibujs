@@ -70,7 +70,7 @@ export interface RouteHeadOpenGraph {
    * ones. An object adds `og:image:type`, `:width`, `:height` and `:alt`.
    */
   image?: RouteHeadValue | RouteHeadImage;
-  /** `og:url`. Defaults to the canonical URL. */
+  /** `og:url`. Defaults to the page's canonical URL, set by `canonical` or by a `link`. */
   url?: RouteHeadValue;
   /** `og:type`, e.g. `"website"` or `"article"`. */
   type?: RouteHeadValue;
@@ -169,9 +169,11 @@ export interface RouteHead {
    *
    * Two entries are the same link when their `rel`, `type`, `hreflang`, `media`,
    * `sizes` and `title` match; a deeper record then replaces the outer one, or
-   * clears it with `href: null`. Links that load or prepare a resource
+   * clears it with `href: null`. A template's link comes back when no route
+   * replaces it. Links that load or prepare a resource
    * (`stylesheet`, `preload`, `preconnect`...) and `me` are told apart by their
-   * URL too. A `canonical`, or an `alternate` with only an `hreflang`, is the
+   * URL too, and one the template already links is used as it is, where it is.
+   * A `canonical`, or an `alternate` with only an `hreflang`, is the
    * same link as the `canonical` / `alternates` field: the deeper record wins,
    * and in one record the `link` entry does. A deeper `alternates` replaces the
    * outer translations however they were declared.
@@ -316,13 +318,18 @@ const LINK_KEY = "link:[";
 /** Rels a page has many of, each for its own URL: the URL is part of the identity. */
 const PER_URL_RELS = /(^| )(stylesheet|preload|modulepreload|prefetch|prerender|preconnect|dns-prefetch|me)( |$)/;
 
+/** A `rel`, `type`... in the form it is compared in: they are case-insensitive. */
+function normalized(value: string | null | undefined): string {
+  return (value ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 /**
  * What a link describes, from its attributes: an authored entry's, or those of
  * an element already in the document. `null` without a `rel`.
  */
 function linkKey(get: (name: string) => string | null | undefined): string | null {
   const [rel, type, hreflang, media, sizes] = ["rel", "type", "hreflang", "media", "sizes"].map((name) =>
-    (get(name) ?? "").trim().toLowerCase().replace(/\s+/g, " "),
+    normalized(get(name)),
   );
   if (!rel) return null;
   if (rel === "canonical") return CANONICAL_KEY;
@@ -497,6 +504,8 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
     push(key, "link", attrs);
   }
 
+  // The page's canonical URL, whichever of the field and `link` set it.
+  const canonicalUrl = tags.find((t) => t.key === CANONICAL_KEY)?.attrs.href ?? null;
   const og = merged.og ?? {};
   const image = imageObject(og.image);
   const imageUrl = sanitizeUrl(resolveValue(image ? image.url : (og.image as RouteHeadValue), route) ?? "");
@@ -523,7 +532,7 @@ export function resolveRouteHead(route: RouteContext, defaults?: RouterHeadOptio
     if (value === undefined) {
       if (field === "title") value = ownTitle;
       else if (field === "description") value = description;
-      else if (field === "url") value = canonical;
+      else if (field === "url") value = canonicalUrl;
       else value = null;
     }
     if (value === null) continue;
@@ -655,6 +664,58 @@ function describes(el: Element, key: string): boolean {
   return el.matches(selectorFor(key));
 }
 
+/** An element to publish, and the published one it stands for (itself when nothing changed). */
+interface Placement {
+  el: Element;
+  was: Element | undefined;
+}
+
+/**
+ * Put the elements into the document in this order: the order of a server
+ * render, and what decides between two stylesheets. The published ones already
+ * in order stay connected, chosen so that a stylesheet or a preload is moved
+ * last: moving one loads and applies it again.
+ */
+function place(items: readonly Placement[]): void {
+  const head = document.head;
+  const positions = new Map(Array.from(head.children, (el, i): [Element, number] => [el, i]));
+  // The heaviest increasing run of current positions: `total[i]` is the weight
+  // of the best one ending at `i`, and `before[i]` the item it continues.
+  const total: number[] = [];
+  const before: number[] = [];
+  let last = -1;
+  items.forEach(({ was }, i) => {
+    const at = was && positions.get(was);
+    total[i] = 0;
+    before[i] = -1;
+    if (!was || at === undefined) return;
+    for (let j = 0; j < i; j++) {
+      if (total[j] > total[i] && (positions.get(items[j].was as Element) as number) < at) {
+        total[i] = total[j];
+        before[i] = j;
+      }
+    }
+    total[i] += PER_URL_RELS.test(normalized(was.getAttribute("rel"))) ? items.length : 1;
+    if (last === -1 || total[i] > total[last]) last = i;
+  });
+  const kept = new Set<number>();
+  for (let i = last; i !== -1; i = before[i]) kept.add(i);
+
+  let previous: Element | null = null;
+  items.forEach(({ el, was }, i) => {
+    if (kept.has(i)) {
+      if (el !== was) (was as Element).replaceWith(el);
+    } else {
+      if (el !== was) was?.remove();
+      const next = previous ? undefined : items.find((_, j) => j > i && kept.has(j))?.was;
+      if (previous) previous.after(el);
+      else if (next) next.before(el);
+      else head.appendChild(el);
+    }
+    previous = el;
+  });
+}
+
 /**
  * Keeps `document.title` and the route's head tags in step with the committed
  * route. Created by the router the first time a route (or the router) declares
@@ -677,6 +738,9 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
   // replaces one the first time it publishes the same key. Elements added
   // later (a component's `Head()`) are never touched.
   const initial = new Set<Element>(Array.from(document.head.children));
+  // The template's links the router stands in for (an icon, a manifest), by
+  // key: they come back when no route sets that link.
+  const displaced = new Map<string, Element[]>();
   const titleEl = document.head.querySelector("title");
   // On a pre-rendered page `<title>` holds that route's title; the template's
   // own title travels in an attribute so a route without a title restores it.
@@ -684,43 +748,50 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
   let titleLease: ResourceLease<string> | null = null;
   let firstApply = true;
 
-  /** `stale`: published tags the new head does not set, about to be removed. */
-  const publish = (tag: ResolvedHeadTag, stale: Map<string, Element>): void => {
-    let existing = owned.get(tag.key);
-    if (!existing) {
-      for (const el of Array.from(initial)) {
-        if (el.parentNode !== document.head || !describes(el, tag.key)) continue;
+  /** Take a published tag out, giving its place back to the template's own link. */
+  const withdraw = (key: string, el: Element): void => {
+    const template = displaced.get(key);
+    if (template) {
+      displaced.delete(key);
+      for (const own of template) initial.add(own);
+      if (el.parentNode) el.before(...template);
+      else document.head.append(...template);
+    }
+    el.remove();
+  };
+
+  /** The element that publishes `tag`, not placed yet, or `null` when the template's own does. */
+  const prepare = (tag: ResolvedHeadTag): Placement | null => {
+    let was = owned.get(tag.key);
+    if (!was) {
+      const found = Array.from(initial).filter((el) => el.parentNode === document.head && describes(el, tag.key));
+      const template = found.filter((el) => !el.hasAttribute(ROUTE_HEAD_ATTR));
+      // The template already loads this very resource. It belongs to the whole
+      // application: the router neither replaces it nor removes it later.
+      const provided = template.length > 0 && PER_URL_RELS.test(normalized(tag.attrs.rel));
+      for (const el of found) {
+        if (provided && template.includes(el)) continue;
         initial.delete(el);
         // The server's own tag, already right, is kept as it is: replacing a
         // stylesheet or a preload would fetch and apply it again.
-        if (!existing && el.hasAttribute(ROUTE_HEAD_ATTR) && isPublished(el, tag)) existing = el;
+        if (!provided && !was && !template.includes(el) && isPublished(el, tag)) was = el;
         else el.remove();
       }
+      if (provided) return null;
+      if (template.length > 0 && tag.key.startsWith(LINK_KEY)) displaced.set(tag.key, template);
     }
-    if (!existing && tag.key.startsWith(LINK_KEY)) {
-      // A getter changed an attribute that is part of the identity (a
-      // translated `title`): the link is updated where it is.
-      for (const [key, el] of stale) {
-        if (!key.startsWith(LINK_KEY) || el.getAttribute("rel") !== tag.attrs.rel) continue;
-        existing = el;
-        stale.delete(key);
-        break;
-      }
+    let el = was;
+    if (!el || !isPublished(el, tag)) {
+      // Built detached and swapped in with one operation, as `Head()` does, so
+      // no half-updated element is ever connected.
+      el = document.createElement(tag.tag);
+      for (const [name, value] of Object.entries(tag.attrs)) el.setAttribute(name, value);
+      // JSON-LD only: a non-executable data block, its text already escaped.
+      if (tag.tag === "script" && tag.attrs.type === "application/ld+json") el.textContent = tag.text ?? "";
+      el.setAttribute(ROUTE_HEAD_ATTR, "");
     }
-    if (existing && isPublished(existing, tag)) {
-      owned.set(tag.key, existing);
-      return;
-    }
-    // Built detached and swapped in with one operation, as `Head()` does, so no
-    // half-updated element is ever connected.
-    const next = document.createElement(tag.tag);
-    for (const [name, value] of Object.entries(tag.attrs)) next.setAttribute(name, value);
-    // JSON-LD only: a non-executable data block, its text already escaped.
-    if (tag.tag === "script" && tag.attrs.type === "application/ld+json") next.textContent = tag.text ?? "";
-    next.setAttribute(ROUTE_HEAD_ATTR, "");
-    if (existing?.parentNode) existing.replaceWith(next);
-    else document.head.appendChild(next);
-    owned.set(tag.key, next);
+    owned.set(tag.key, el);
+    return { el, was };
   };
 
   const apply = (head: ResolvedRouteHead): void => {
@@ -738,8 +809,8 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
     const stale = new Map(owned);
     for (const tag of head.tags) stale.delete(tag.key);
     for (const key of stale.keys()) owned.delete(key);
-    for (const tag of head.tags) publish(tag, stale);
-    for (const el of stale.values()) el.remove();
+    place(head.tags.map(prepare).filter((item) => item !== null));
+    for (const [key, el] of stale) withdraw(key, el);
     const title = head.title ?? baseTitle;
     if (titleLease) titleLease.set(title);
     else titleLease = acquireTitle(title);
@@ -758,7 +829,7 @@ export function createRouteHeadController(defaults: RouterHeadOptions | undefine
     },
     dispose() {
       stop();
-      for (const el of owned.values()) el.remove();
+      for (const [key, el] of owned) withdraw(key, el);
       owned.clear();
       titleLease?.release();
       titleLease = null;

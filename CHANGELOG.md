@@ -29,21 +29,35 @@ This project follows [Semantic Versioning](https://semver.org/).
   nested route replaces the same one, or clears it with `href: null`. A `link`
   that repeats `canonical` or an `alternates` translation is that same tag, never
   a second one: the deeper record wins, and in one record the `link` entry does.
+  The default `og:url` follows the canonical URL the page ends up with.
   New type: `RouteHeadLink`.
+- A stylesheet, preload or connection hint in `head.link` that `index.html`
+  already links, with the same attributes that identify it, is used as it is:
+  the router publishes no copy and never moves or removes the template's element,
+  with its `integrity` and `crossorigin`. An icon or manifest that a route
+  replaces comes back when no route sets it.
 
 ### Changed
 
 - On start-up the router keeps the head elements the server rendered when they
   are already right, instead of replacing each with an equal one. A stylesheet or
   preload in `head.link` is not fetched twice.
+- After a client navigation or a reactive update, the route's head tags are in
+  the order of a server render, which decides between two stylesheets and keeps
+  the image details next to their `og:image`. Tags already in order are not
+  moved. Before, a tag kept the place where it was first added.
+- Types: `RouteDef` has one member for a record with a `component`, the new
+  exported type `PageRoute`, in place of `ComponentRoute` and `AsyncRoute`. Both
+  are still exported and assignable to `RouteDef`, and checks such as
+  `"component" in route` narrow as before. A type that selects the member by
+  name does not: replace `Extract<RouteDef, ComponentRoute>`, now `never`, with
+  `Extract<RouteDef, PageRoute>`.
 
 ### Fixed
 
 - A route record with an invalid field, such as `head: { jsonLd: 5 }`, also
   reported its valid `component` as "not assignable to type 'AsyncComponent |
-  LazyComponent'". TypeScript now reports the invalid field only. `RouteDef` has
-  one member for a record with a `component`, the new exported type `PageRoute`;
-  `ComponentRoute` and `AsyncRoute` are unchanged and assignable to it.
+  LazyComponent'". TypeScript now reports the invalid field only.
 - `jsonLd`, `serializeJsonLd()` and `jsonLdScript()` rejected an array of
   differently shaped objects declared in a variable, because TypeScript adds the
   missing keys as `b?: undefined`. An object property of a `JsonLd` value may now

@@ -5,8 +5,11 @@
 // it, so the file stops compiling when an error lands in the wrong place.
 import { describe, expect, it } from "vitest";
 import {
+  type AsyncRoute,
+  type ComponentRoute,
   type JsonLd,
   jsonLdScript,
+  type PageRoute,
   type RouteDef,
   type RouteHead,
   type RouteHeadImage,
@@ -73,6 +76,31 @@ describe("an invalid route head is reported on `head` only", () => {
       { path: "/lazy", lazy: async () => ({ Page }) },
     ];
     expect(routes).toHaveLength(4);
+  });
+});
+
+describe("code that uses the route types", () => {
+  it("narrows a RouteDef, picks its page member, and passes on the older types", () => {
+    const page: ComponentRoute = { path: "/", component: Page };
+    const split: AsyncRoute = { path: "/split", component: async () => ({ default: Page }) };
+    // Both older types are still route records, alone, in a list and in a tree.
+    const routes: RouteDef[] = [page, split, { path: "/in", component: Page, children: [page, split] }];
+    const pages: PageRoute[] = [page, split];
+
+    // Narrowing by field gives the same members as before.
+    const components = routes.flatMap((r) => ("component" in r && r.component ? [r.component] : []));
+    expect(components).toHaveLength(3);
+    const targets = (r: RouteDef): string => ("redirect" in r ? "redirect" : "lazy" in r ? "lazy" : "page");
+    expect(routes.map(targets)).toEqual(["page", "page", "page"]);
+
+    // `Extract` selects MEMBERS of the union, and the one with a `component`
+    // is `PageRoute` now: this is the documented replacement.
+    type IsNever<T> = [T] extends [never] ? true : false;
+    const byName: IsNever<Extract<RouteDef, PageRoute>> = false;
+    const byShape: IsNever<Extract<RouteDef, { component: unknown }>> = false;
+    const older: IsNever<Extract<RouteDef, ComponentRoute>> = true;
+    expect([byName, byShape, older]).toEqual([false, false, true]);
+    expect(pages).toHaveLength(2);
   });
 });
 

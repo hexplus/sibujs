@@ -309,7 +309,7 @@ describe("in the browser", () => {
     await navigate("/plain");
     expect(links(document.head)).toEqual([]);
     await navigate("/");
-    expect(links(document.head).sort()).toEqual(home(ES).sort());
+    expect(links(document.head)).toEqual(home(ES));
     destroyRouter();
     expect(links(document.head)).toEqual([]);
     takeover.cleanup();
@@ -337,5 +337,188 @@ describe("in the browser", () => {
       "rel=icon href=/new.ico",
       "rel=stylesheet href=/route.css",
     ]);
+  });
+});
+
+const css = (href: string): RouteHeadLink => ({ rel: "stylesheet", href });
+const hrefs = () => Array.from(document.head.querySelectorAll("link"), (el) => el.getAttribute("href"));
+const at = async (routes: RouteDef[], url: string) => {
+  createRouter(routes, { mode: "memory", url });
+  await routerReady();
+};
+
+describe("document order after a navigation", () => {
+  it("is the declared one, as on a direct load, and moves as little as possible", async () => {
+    const routes: RouteDef[] = [
+      { path: "/a", component: Page, head: { title: "A", link: [css("/a.css"), css("/b.css")] } },
+      { path: "/b", component: Page, head: { title: "B", link: [css("/b.css"), css("/a.css")] } },
+      {
+        path: "/c",
+        component: Page,
+        head: { title: "C", link: [css("/0.css"), css("/b.css"), css("/x.css"), css("/a.css"), css("/z.css")] },
+      },
+    ];
+    for (const url of ["/b", "/c"]) {
+      const server = parse((await renderRoute(routes, url)).head);
+      await at(routes, "/a");
+      expect(hrefs()).toEqual(["/a.css", "/b.css"]);
+      const before = Array.from(document.head.querySelectorAll("link"));
+      await navigate(url);
+      expect(links(document.head), url).toEqual(links(server));
+      // The same elements, not equal ones.
+      expect(before.every((el) => el.isConnected)).toBe(true);
+      await navigate("/a");
+      expect(hrefs()).toEqual(["/a.css", "/b.css"]);
+      destroyRouter();
+      document.head.innerHTML = "";
+    }
+  });
+
+  it("moves a meta tag rather than a stylesheet", async () => {
+    const entry = { name: "x", content: "1" };
+    const [first, setFirst] = signal(true);
+    await at(
+      [
+        {
+          path: "/",
+          component: Page,
+          head: { link: () => (first() ? [MD, css("/a.css")] : [css("/a.css"), MD]), meta: [entry] },
+        },
+      ],
+      "/",
+    );
+    const sheet = document.head.querySelector('link[rel="stylesheet"]') as Element;
+    const removed: Node[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const r of records) removed.push(...Array.from(r.removedNodes));
+    });
+    observer.observe(document.head, { childList: true });
+    setFirst(false);
+    for (const r of observer.takeRecords()) removed.push(...Array.from(r.removedNodes));
+    observer.disconnect();
+    expect(hrefs()).toEqual(["/a.css", MD.href]);
+    expect(removed).not.toContain(sheet);
+  });
+
+  it("leaves what others put in the head where it is", async () => {
+    const routes: RouteDef[] = [
+      { path: "/a", component: Page, head: { link: [css("/a.css"), css("/b.css")] } },
+      { path: "/b", component: Page, head: { link: [css("/b.css"), css("/a.css")] } },
+    ];
+    document.head.innerHTML = '<link rel="stylesheet" href="/app.css">';
+    await at(routes, "/a");
+    document.head.insertAdjacentHTML("beforeend", '<link rel="stylesheet" href="/late.css">');
+    await navigate("/b");
+    expect(hrefs().filter((h) => h === "/a.css" || h === "/b.css")).toEqual(["/b.css", "/a.css"]);
+    expect(hrefs()[0]).toBe("/app.css");
+    expect(hrefs()).toContain("/late.css");
+  });
+});
+
+describe("a resource the template already links", () => {
+  const TEMPLATE =
+    '<link rel="stylesheet" href="/app.css" integrity="sha384-x" crossorigin="anonymous"><link rel="preconnect" href="https://a.test">';
+  const routes: RouteDef[] = [
+    {
+      path: "/",
+      component: Page,
+      head: { link: [css("/app.css"), { rel: "preconnect", href: "https://a.test" }, css("/own.css")] },
+    },
+    { path: "/plain", component: Page },
+  ];
+
+  it("is used as it is, survives navigation, and is never the router's to remove", async () => {
+    document.head.innerHTML = TEMPLATE;
+    const [sheet, hint] = Array.from(document.head.children);
+    await at(routes, "/");
+    expect(hrefs()).toEqual(["/app.css", "https://a.test", "/own.css"]);
+    expect(document.head.children[0]).toBe(sheet);
+    expect(sheet.getAttribute("integrity")).toBe("sha384-x");
+    expect(sheet.hasAttribute("data-sibu-head")).toBe(false);
+
+    await navigate("/plain");
+    expect(Array.from(document.head.querySelectorAll("link"))).toEqual([sheet, hint]);
+    await navigate("/");
+    expect(hrefs()).toEqual(["/app.css", "https://a.test", "/own.css"]);
+    expect(document.head.children[0]).toBe(sheet);
+    destroyRouter();
+    expect(Array.from(document.head.querySelectorAll("link"))).toEqual([sheet, hint]);
+  });
+
+  it("is also kept on a pre-rendered page, which has the server's copy too", async () => {
+    document.head.innerHTML = TEMPLATE + (await renderRoute(routes, "/")).head;
+    const sheet = document.head.children[0];
+    await at(routes, "/");
+    expect(hrefs()).toEqual(["/app.css", "https://a.test", "/own.css"]);
+    await navigate("/plain");
+    expect(hrefs()).toEqual(["/app.css", "https://a.test"]);
+    expect(document.head.children[0]).toBe(sheet);
+  });
+
+  it("published by the router when it is gone from the document", async () => {
+    document.head.innerHTML = TEMPLATE;
+    await at(routes, "/plain");
+    document.head.children[0].remove();
+    await navigate("/");
+    expect(hrefs()).toContain("/app.css");
+  });
+
+  it("an icon or a manifest replaced by a route comes back when no route sets it", async () => {
+    document.head.innerHTML = '<link rel="icon" href="/site.ico"><link rel="manifest" href="/site.json">';
+    const template = Array.from(document.head.children);
+    const [name, setName] = signal("one");
+    await at(
+      [
+        {
+          path: "/",
+          component: Page,
+          head: {
+            link: () => [
+              { rel: "icon", href: `/${name()}.ico` },
+              { rel: "manifest", href: "/route.json" },
+            ],
+          },
+        },
+        { path: "/plain", component: Page },
+        { path: "/titled", component: Page, head: { link: [{ rel: "icon", title: "Other", href: "/other.ico" }] } },
+      ],
+      "/",
+    );
+    expect(hrefs()).toEqual(["/one.ico", "/route.json"]);
+    setName("two");
+    expect(hrefs()).toEqual(["/two.ico", "/route.json"]);
+    await navigate("/plain");
+    expect(new Set(document.head.querySelectorAll("link"))).toEqual(new Set(template));
+    await navigate("/titled");
+    expect(hrefs().sort()).toEqual(["/other.ico", "/site.ico", "/site.json"]);
+    await navigate("/");
+    expect(hrefs().sort()).toEqual(["/route.json", "/two.ico"]);
+    destroyRouter();
+    expect(new Set(document.head.querySelectorAll("link"))).toEqual(new Set(template));
+  });
+});
+
+describe("og:url when `link` sets the canonical URL", () => {
+  const ogUrl = async (heads: RouteHead[], defaults?: RouterHeadOptions) => {
+    const records = heads.map((head): RouteDef => ({ path: "/", component: Page, head }));
+    const context = { path: "/", params: {}, query: {}, queryAll: {}, hash: "", meta: {}, matched: records };
+    return resolveRouteHead(context, defaults).tags.find((t) => t.key === "meta:property:og:url")?.attrs.content;
+  };
+  const canonical = (href: string | null) => ({ link: [{ rel: "canonical", href }] });
+  const old = { canonical: "https://x.test/old" };
+
+  it("follows the canonical link the page ends up with", async () => {
+    expect(await ogUrl([old])).toBe("https://x.test/old");
+    expect(await ogUrl([canonical("https://x.test/new")], old)).toBe("https://x.test/new");
+    expect(await ogUrl([canonical("https://x.test/new")])).toBe("https://x.test/new");
+    expect(await ogUrl([canonical(null)], old)).toBeUndefined();
+    expect(await ogUrl([canonical("javascript:alert(1)")], old)).toBeUndefined();
+  });
+
+  it("keeps an og.url of its own", async () => {
+    const own = { og: { url: "https://x.test/own" } };
+    expect(await ogUrl([{ ...own, ...canonical("https://x.test/new") }], old)).toBe("https://x.test/own");
+    expect(await ogUrl([{ ...own, ...canonical(null) }], old)).toBe("https://x.test/own");
+    expect(await ogUrl([{ og: { url: null }, ...canonical("https://x.test/new") }])).toBeUndefined();
   });
 });

@@ -334,8 +334,48 @@ describe("in the browser", () => {
     await navigate("/plain");
     expect(metas(document.head)).toEqual([]);
     await navigate("/");
-    // Tags are matched by key, so only the set matters after a navigation.
-    expect(metas(document.head).sort()).toEqual(home("es", "es_ES").sort());
+    expect(metas(document.head)).toEqual(home("es", "es_ES"));
     takeover.cleanup();
+  });
+
+  it("puts details added later right after og:image, with other tags mounted", async () => {
+    const [detailed, setDetailed] = signal(false);
+    const routes = [
+      {
+        path: "/",
+        component: Page,
+        head: {
+          title: "T",
+          description: "D",
+          og: {
+            type: "website",
+            image: {
+              url: IMAGE.url,
+              width: () => (detailed() ? 1200 : null),
+              alt: () => (detailed() ? "The studio" : null),
+            },
+          },
+          meta: [{ name: "author", content: "Ada" }],
+        },
+      },
+      {
+        path: "/plain-image",
+        component: Page,
+        head: { title: "T", description: "D", og: { image: IMAGE.url, type: "website" } },
+      },
+    ];
+    createRouter(routes, { mode: "memory", url: "/plain-image" });
+    await routerReady();
+    const keys = () => metas(document.head).map(([key]) => key);
+    const plain = ["description", "og:title", "og:description", "og:image", "og:type"];
+    const full = [...plain.slice(0, 4), "og:image:width", "og:image:alt", "og:type", "author"];
+    expect(keys()).toEqual(plain);
+    setDetailed(true);
+    await navigate("/");
+    expect(keys()).toEqual(full);
+    setDetailed(false);
+    expect(keys()).toEqual([...plain, "author"]);
+    setDetailed(true);
+    expect(keys()).toEqual(full);
   });
 });
