@@ -799,6 +799,33 @@ is in flight, which is how a navigation that joined it knows whose failure it is
 looking at. A preload that succeeds is still the only import: whoever asks for
 the module meanwhile joins it.
 
+### Preloading from links
+
+`RouterOptions.preloadStrategy` makes every `RouterLink` preload its target. The
+trigger lives in `linkPreload.ts`; what is loaded is `preloadRoute()`'s work, so
+everything above applies.
+
+| Strategy | Trigger | Cost while idle |
+|---|---|---|
+| `"none"` (default) | never | no listeners, no observer |
+| `"hover"` | `pointerenter`, `focus`; `pointerdown`, because nothing hovers before a tap | three listeners per link |
+| `"visible"` | the link enters the viewport | one `IntersectionObserver` for all links |
+
+- **Once per target.** A link stops listening once its target is loaded, and two
+  links to one route share the import. After a failure the link keeps listening,
+  so the next trigger tries again.
+- **What qualifies** is what a click would make the router load: an internal
+  target, no `target` attribute, no `download`, not the current route. The last
+  two are read at the trigger, because both can change.
+- **Data saver.** `"visible"` loads every link the reader scrolls past, so it
+  does nothing while `navigator.connection` reports `saveData` or a 2g
+  connection. `"hover"` ignores both: it loads the one link the reader is
+  pointing at, which on a touch screen is the request the tap makes anyway, only
+  earlier. On a slow connection that is where it helps most.
+- **Server and hydration.** Nothing is attached in a server render. An adopting
+  hydration attaches to the server's `<a>`, and the markup is the same with any
+  strategy.
+
 ### Nested routes
 
 Every record the target matches is preloaded, parent layouts included, and all

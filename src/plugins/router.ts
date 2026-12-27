@@ -26,6 +26,7 @@ import { globalSingleton } from "../utils/globalSingleton";
 import { prerenderWait } from "../utils/prerenderHook";
 import { sanitizeUrl, stripControlChars } from "../utils/sanitize";
 import { setSafeAttribute } from "../utils/setSafeAttribute";
+import { preloadOnTrigger } from "./linkPreload";
 import { destroyOutlets, registerOutlet } from "./outletRegistry";
 import {
   createRouteHeadController,
@@ -528,6 +529,23 @@ export interface RouterOptions {
   readonly guardTimeout?: number;
   readonly cacheSize?: number;
   readonly errorRetryDelay?: number;
+  /**
+   * When a `RouterLink` loads the code of its target ahead of the click, as
+   * {@link preloadRoute} does: the `lazy()` modules of the page and its layouts,
+   * and nothing else (no guard, loader or component runs).
+   *
+   * - `"none"` (default): never. No listeners, no observer.
+   * - `"hover"`: when the reader points at the link: `pointerenter`, `focus`,
+   *   and `pointerdown` for touch.
+   * - `"visible"`: when the link comes into view. Not while
+   *   `navigator.connection` reports `saveData` or a 2g connection. `"hover"`
+   *   does not look at either: it loads one link, the one about to be followed.
+   *
+   * A target is loaded once; one that failed is tried again on the next
+   * trigger. Links the router does not navigate itself (external, `target`,
+   * `download`) and links to the current route are skipped. Nothing happens on
+   * a server.
+   */
   readonly preloadStrategy?: "none" | "hover" | "visible";
   /**
    * What `Route()` shows while the page of a navigation is on its way: a
@@ -1855,9 +1873,8 @@ export class SibuRouter {
    * without instantiating any. Never rejects: a load that fails is handed to
    * `onError` and otherwise leaves no trace, so whoever renders the record
    * makes an attempt of its own and reports that one's error.
-   * @internal
    */
-  async preloadRecords(
+  private async preloadRecords(
     matched: readonly RouteDef[],
     routePath: string,
     onError: (error: unknown) => void = NOOP,
@@ -1871,6 +1888,31 @@ export class SibuRouter {
           onError(error);
         }
       }),
+    );
+  }
+
+  /**
+   * The work of `preloadRoute()` for a target already built into a path. Warns
+   * about each module that cannot be loaded; resolves whether all of them were.
+   * @internal
+   */
+  async preload(path: string): Promise<boolean> {
+    // The records a navigation to `path` would match, `trailingSlash` applied.
+    const { matched } = this.createRouteContext(path);
+    if (matched.length === 0 || !("component" in matched[matched.length - 1])) return true;
+    let loaded = true;
+    await this.preloadRecords(matched, path, (error) => {
+      loaded = false;
+      console.warn("[Router] Preload failed:", error);
+    });
+    return loaded;
+  }
+
+  /** Whether `path` leads to the route that is already current. @internal */
+  isCurrent(path: string): boolean {
+    return this.isSameRoute(
+      untracked(() => this.currentRouteGetter()),
+      this.createRouteContext(path),
     );
   }
 
@@ -5350,6 +5392,19 @@ export function RouterLink(
     link.removeEventListener("click", onLinkClick);
   });
 
+  // Only what a click on this link would make the router load.
+  const strategy = options.preloadStrategy;
+  if ((strategy === "hover" || strategy === "visible") && kind === "internal" && !target && !isServer()) {
+    registerDisposer(
+      link,
+      preloadOnTrigger(link, strategy, async () => {
+        const router = _routerRef.current;
+        if (!router || link.hasAttribute("download") || router.isCurrent(href)) return false;
+        return router.preload(href);
+      }),
+    );
+  }
+
   if (typeof onElement === "function") onElement(link);
 
   return link;
@@ -5728,15 +5783,7 @@ export function lazy(importFn: () => Promise<{ default: Component }>): LazyCompo
 export async function preloadRoute(to: NavigationTarget): Promise<void> {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
 
-  const path = _routerRef.current["resolvePath"](to);
-  // The records a navigation to `to` would match, `trailingSlash` applied.
-  const { matched } = _routerRef.current["createRouteContext"](path);
-
-  if (matched.length > 0 && "component" in matched[matched.length - 1]) {
-    await _routerRef.current.preloadRecords(matched, path, (error) => {
-      console.warn("[Router] Preload failed:", error);
-    });
-  }
+  await _routerRef.current.preload(_routerRef.current["resolvePath"](to));
 }
 
 /**

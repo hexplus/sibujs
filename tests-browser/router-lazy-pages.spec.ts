@@ -20,8 +20,8 @@ type Fixture = {
   };
 };
 
-async function open(page: Page, loading: string) {
-  await page.goto(`${FIXTURE}?loading=${loading}`);
+async function open(page: Page, loading: string, preload = "none") {
+  await page.goto(`${FIXTURE}?loading=${loading}&preload=${preload}`);
   await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
   await expect(page.locator('[data-page="home"]')).toBeVisible();
 }
@@ -126,6 +126,70 @@ test.describe("scrolling to a page that is still loading", () => {
     await page.goBack();
     await expect(page.locator('[data-page="late"]')).toBeVisible();
     await expect.poll(() => scrollY(page)).toBe(2500);
+  });
+});
+
+test.describe("preloadStrategy", () => {
+  /** How often the lazy page was requested. */
+  function countRequests(page: Page): () => number {
+    let count = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/router-lazy-pages/late.js")) count++;
+    });
+    return () => count;
+  }
+
+  test("none: coming into view and hovering load nothing", async ({ page }) => {
+    const requests = countRequests(page);
+    await open(page, "default");
+    await page.hover("#link-late");
+    await page.waitForTimeout(150);
+    expect(requests()).toBe(0);
+  });
+
+  test("hover: loads when the pointer reaches the link, and the click uses it", async ({ page }) => {
+    const requests = countRequests(page);
+    await open(page, "default", "hover");
+    await page.locator("#link-late").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    expect(requests()).toBe(0);
+    await page.hover("#link-late");
+    await expect.poll(requests).toBe(1);
+    await page.click("#link-late");
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    expect(requests()).toBe(1);
+  });
+
+  test("hover: loads when the link gets the keyboard focus", async ({ page }) => {
+    const requests = countRequests(page);
+    await open(page, "default", "hover");
+    await page.focus("#link-late");
+    await expect.poll(requests).toBe(1);
+  });
+
+  test("visible: loads when the reader scrolls to the link", async ({ page }) => {
+    const requests = countRequests(page);
+    await open(page, "default", "visible");
+    await page.waitForTimeout(150);
+    expect(requests()).toBe(0);
+    await page.locator("#link-late").scrollIntoViewIfNeeded();
+    await expect.poll(requests).toBe(1);
+  });
+
+  test.describe("on a touch screen", () => {
+    test.use({ hasTouch: true });
+
+    test("hover: a tap starts the load before its click, once", async ({ page }) => {
+      const requests = countRequests(page);
+      await open(page, "default", "hover");
+      // The click never reaches the router: what loads the page is the touch.
+      await page.evaluate(() =>
+        document.getElementById("link-late")?.addEventListener("click", (e) => e.preventDefault(), true),
+      );
+      await page.tap("#link-late");
+      await expect.poll(requests).toBe(1);
+      await expect(page.locator('[data-page="home"]')).toBeVisible();
+    });
   });
 });
 

@@ -28,6 +28,17 @@ This project follows [Semantic Versioning](https://semver.org/).
   own element. The element is disposed when the page or its error view is shown,
   when a newer navigation replaces this one, and with the outlet. New type:
   `RouteLoadingOptions`.
+- Router option `preloadStrategy`, which was declared but did nothing.
+  `"hover"` makes a `RouterLink` load the `lazy()` modules of its target, layouts
+  included, when the reader points at it (`pointerenter`, `focus`, and
+  `pointerdown` for touch); `"visible"` when the link comes into view, through
+  one observer shared by all links. Nothing but modules is loaded: no guard,
+  loader or component runs. A target is loaded once, and one that failed is tried
+  again on the next trigger. Skipped: external links, links with a `target` or
+  `download`, links to the current route, and server renders. `"visible"` also
+  waits while the browser reports `saveData` or a 2g connection; `"hover"` does
+  not, because it loads only the link about to be followed. `"none"` is still the
+  default. An app that already sets `"hover"` or `"visible"` starts preloading.
 
 ### Changed
 

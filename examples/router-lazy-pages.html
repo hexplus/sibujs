@@ -10,9 +10,11 @@
   </head>
   <body>
     <main id="outlet"></main>
+    <footer id="links"></footer>
     <script type="module">
       // The query configures the router: ?loading=default|patient|off|custom
-      import { createRouter, navigate, preloadRoute, Route, route } from "../dist/plugins.js";
+      // and &preload=none|hover|visible
+      import { createRouter, navigate, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
 
       const params = new URLSearchParams(location.search);
       const HOME = "/examples/router-lazy-pages.html";
@@ -57,6 +59,7 @@
         ],
         {
           loading,
+          preloadStrategy: params.get("preload") ?? "none",
           scrollBehavior: (to, _from, saved) => {
             if (saved) return saved;
             const target = to.hash ? document.getElementById(to.hash) : null;
@@ -65,6 +68,8 @@
         },
       );
       document.getElementById("outlet").appendChild(Route());
+      // Below the home page, so out of view until the reader scrolls to it.
+      document.getElementById("links").appendChild(RouterLink({ to: "/late", id: "link-late" }, "Late"));
 
       // What each frame painted. A ResizeObserver reports after every frame
       // callback and right before the paint, so it sees exactly what is painted;
