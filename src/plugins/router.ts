@@ -503,11 +503,16 @@ export interface RouterOptions {
    *   where it is. So the hook can measure the new page (the element `to.hash`
    *   names, say), and the position it returns is applied before that page is
    *   painted. The error view of a page that failed counts as the page.
-   * - A new layout whose nested page is still loading counts as the new page.
-   *   The nested page is waited for only when the scroll needs it: the element
-   *   `to.hash` names is not there yet, or the page is still too short for
-   *   `savedPosition`. Work a page does later on its own (`Suspense`, a core
-   *   `lazy()` component, a request) is never waited for.
+   * - A new layout whose nested page is still loading counts as the new page. If
+   *   the element `to.hash` names is not there yet, or the page is still too
+   *   short for `savedPosition`, the hook is called **a second time** when the
+   *   nested page has arrived, unless the page was scrolled in the meantime, by
+   *   the reader or by the application.
+   *   Work a page does later on its own (`Suspense`, a core `lazy()` component,
+   *   a request) is never waited for.
+   * - For the first page of the router it runs at the commit, whether the page is
+   *   loaded or not: there is no outgoing page, and the reader may already be
+   *   scrolling the server's markup.
    * - It is not called for a navigation that a newer one replaced before its
    *   page was shown, and a position not applied yet is dropped with it.
    * - An exception it throws is reported to the console but never retroactively fails an
@@ -615,15 +620,25 @@ interface PendingScroll {
   to: RouteContext;
   from: RouteContext;
   savedPosition: ScrollPosition | null;
-  /**
-   * The outlets that were loading when the navigation committed: the ones that
-   * replace what the reader sees. An outlet inside the page they show comes later.
-   */
-  page: Set<Node>;
   /** A frame is on its way to settle this scroll with an inner page still loading. */
   framed: boolean;
+  /**
+   * Set once the hook has been called for a layout whose inner page is still to
+   * come: tells whether the page was scrolled since, which ends the pending
+   * scroll at any time before the second position is applied.
+   */
+  reader: ReaderWatch | null;
   /** What the hook returned, waiting for the next frame; `null` until it is called. */
   position: ScrollPosition | null;
+}
+
+/** An outlet whose pass has not reached its outcome yet (see `SibuRouter.outletBusy`). */
+interface BusyOutlet {
+  gate: PauseGate;
+  /** It still shows the page of an earlier pass. */
+  shows: boolean;
+  /** What is on screen in its place is the page the committed navigation leaves. */
+  replaces: boolean;
 }
 
 /**
@@ -639,12 +654,84 @@ function needsInnerPage({ to: { hash }, savedPosition: saved }: PendingScroll): 
       saved.y > root.scrollHeight - root.clientHeight + 1 || Math.abs(saved.x) > root.scrollWidth - root.clientWidth + 1
     );
   }
-  if (!hash || document.getElementById(hash)) return false;
+  // What a browser looks for: an element with the id, or an `<a>` with the name,
+  // as written or decoded. `#top` is the top of any page.
+  const there = (id: string) => document.getElementById(id) ?? document.anchors.namedItem(id);
+  if (!hash || /^top$/i.test(hash) || there(hash)) return false;
   try {
-    return !document.getElementById(decodeURIComponent(hash));
+    return !there(decodeURIComponent(hash));
   } catch {
     return true;
   }
+}
+
+/** An element whose top edge is in view, and where that edge is in the window. */
+interface Landmark {
+  element: Element;
+  top: number;
+}
+
+/**
+ * Something in view to tell a scroll by. An element that starts above the window
+ * will not do: content that goes in above the window may go into that element.
+ */
+function findLandmark(): Landmark | null {
+  if (typeof document.elementFromPoint !== "function") return null;
+  for (const part of [0.5, 0.3, 0.7, 0.1, 0.9]) {
+    const element = document.elementFromPoint(window.innerWidth / 2, window.innerHeight * part);
+    const top = element?.getBoundingClientRect().top ?? -1;
+    if (element && top >= 0) return { element, top };
+  }
+  return null;
+}
+
+/**
+ * Whether `landmark` is where it was in the window, so that a new scroll
+ * position is the browser's doing: it moves the page along when content goes in
+ * above what the reader is looking at (scroll anchoring). A pinned element never
+ * moves and says nothing.
+ */
+function staysInView({ element, top }: Landmark): boolean {
+  if (!element.isConnected || Math.abs(element.getBoundingClientRect().top - top) > 1) return false;
+  for (let el: Element | null = element; el; el = el.parentElement) {
+    if (/fixed|sticky/.test(getComputedStyle(el).position)) return false;
+  }
+  return true;
+}
+
+interface ReaderWatch {
+  /** Whether the page was scrolled away. Up to date before the `scroll` event is delivered. */
+  moved(): boolean;
+  stop(): void;
+}
+
+/**
+ * Call `onMove` when the page is scrolled away from `target`, where the router
+ * has just sent it, by the reader or by the application. Coming closer is not
+ * their doing, or does no harm: a smooth scroll on its way, the browser restoring
+ * the same position, a page that was too short for it growing. Neither is the
+ * browser keeping what is in view in place.
+ */
+function watchReader(target: ScrollPosition, onMove: () => void): ReaderWatch {
+  const distance = () => Math.abs(window.scrollX - target.x) + Math.abs(window.scrollY - target.y);
+  let rest = distance();
+  let landmark = findLandmark();
+  const moved = (): boolean => {
+    const now = distance();
+    if (now === rest) return false;
+    // A pixel of tolerance, for fractional positions.
+    if (now > rest + 1) {
+      if (!landmark || !staysInView(landmark)) return true;
+    } else if (now > rest) return false;
+    rest = now;
+    landmark = findLandmark();
+    return false;
+  };
+  const onScroll = (): void => {
+    if (moved()) onMove();
+  };
+  window.addEventListener("scroll", onScroll, { passive: true });
+  return { moved, stop: () => window.removeEventListener("scroll", onScroll) };
 }
 
 /**
@@ -1742,10 +1829,14 @@ export class SibuRouter {
   private readonly scrollKeyPrefix = Date.now().toString(36);
 
   // The scroll of the committed navigation, from its commit until it is applied
-  // or dropped, and the outlets that have not shown that navigation's page yet
-  // (tracked only with a `scrollBehavior`), each with its pause gate.
+  // or dropped, and the outlets that have not shown that navigation's page yet,
+  // by their anchors (tracked only with a `scrollBehavior`).
   private pendingScroll: PendingScroll | null = null;
-  private readonly busyOutlets = new Map<Node, PauseGate>();
+  private readonly busyOutlets = new Map<Node, BusyOutlet>();
+  // The path of the first page until an outlet shows it. Meanwhile the outlets
+  // show nothing of their own: what is on screen is the server's markup of that
+  // page, if anything.
+  private openingPath: string | null = null;
 
   // The browser moves first on Back / Forward (and on a fragment change), and
   // the guards answer later. While `away`, it is on an entry no navigation has
@@ -2025,14 +2116,17 @@ export class SibuRouter {
 
   /**
    * Record the current scroll position under the current entry's key. While that
-   * entry's own scroll is pending, the viewport still has the previous page's
-   * position: the entry gets the one it was about to scroll to or, when its page
-   * was never shown, keeps what it had.
+   * entry's own scroll is pending, the viewport is not where the entry's reader
+   * chose to be: it has the previous page's position, or the closest one a layout
+   * allows before its inner page is there. The entry gets the position it was
+   * about to scroll to or keeps what it had, unless the reader has moved.
    */
   private saveScrollPosition(): void {
     if (this.scrollEntryKey === null) return;
-    if (this.pendingScroll !== null) {
-      if (this.pendingScroll.position) this.scrollPositions.set(this.scrollEntryKey, this.pendingScroll.position);
+    const pending = this.pendingScroll;
+    // Asked, not only told: the event of the last scroll may still be on its way.
+    if (pending !== null && !pending.reader?.moved()) {
+      if (pending.position) this.scrollPositions.set(this.scrollEntryKey, pending.position);
       return;
     }
     this.scrollPositions.set(this.scrollEntryKey, { x: window.scrollX, y: window.scrollY });
@@ -2454,7 +2548,7 @@ export class SibuRouter {
     // This navigation replaces the one whose scroll may still be pending. Before
     // the route changes: that runs the outlets, and one that has nothing to load
     // would settle the old scroll.
-    this.pendingScroll = null;
+    this.endScroll();
 
     // Update current route
     this.currentRouteSetter(to);
@@ -2464,6 +2558,14 @@ export class SibuRouter {
 
     // Run afterEach hooks
     this.guards.runAfterEach(to, from);
+
+    // Every outlet this navigation concerns has started its pass by now. One
+    // whose place on screen is empty (under a layout that never got its inner
+    // page) replaces nothing. The server's markup of the first page counts as
+    // that page.
+    if (bootstrapRoutes.has(from)) this.openingPath = to.path;
+    const leavesOpening = this.openingPath !== null && this.openingPath !== to.path;
+    for (const outlet of this.busyOutlets.values()) outlet.replaces = outlet.shows || leavesOpening;
 
     // Handle scroll behavior (a back/forward navigation carries the
     // destination entry's saved position)
@@ -2668,6 +2770,9 @@ export class SibuRouter {
    * Take the configured `scrollBehavior` into account, if the runtime can
    * actually scroll. It is called, and its position applied, by `settleScroll()`:
    * now if the page is on screen, else once it has replaced the outgoing one.
+   * The first navigation of the router replaces nothing: it is settled at the
+   * commit, whether its page is loaded or not. A reader may already be scrolling
+   * the server's markup of it, or the browser restoring a reload's position.
    *
    * This runs *after* the route has been committed, so an exception here does
    * not merely skip scrolling — it propagates out of `navigateInternal` and the
@@ -2704,17 +2809,29 @@ export class SibuRouter {
     if (typeof g.requestAnimationFrame !== "function") return;
     if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
 
-    const page = new Set(this.busyOutlets.keys());
-    this.pendingScroll = { to, from, savedPosition, page, framed: false, position: null };
-    this.settleScroll();
+    this.endScroll();
+    const pending: PendingScroll = { to, from, savedPosition, framed: false, reader: null, position: null };
+    this.pendingScroll = pending;
+    if (bootstrapRoutes.has(from)) this.runScroll(pending, false, false);
+    else this.settleScroll();
+  }
+
+  /** The pending scroll is over: applied, dropped or replaced. */
+  private endScroll(): void {
+    this.pendingScroll?.reader?.stop();
+    this.pendingScroll = null;
   }
 
   /**
    * @internal An outlet started a pass: until it calls `outletIdle()`, its part
-   * of the current route is not on screen (see `settleScroll`).
+   * of the current route is not on screen (see `settleScroll`). `shows` tells
+   * whether it has the page of an earlier pass on screen.
    */
-  outletBusy(anchor: Node, gate: PauseGate): void {
-    if (this.options.scrollBehavior != null) this.busyOutlets.set(anchor, gate);
+  outletBusy(anchor: Node, gate: PauseGate, shows: boolean): void {
+    if (this.options.scrollBehavior == null) return;
+    // A pass repeated without a navigation still replaces the same page.
+    const replaces = this.busyOutlets.get(anchor)?.replaces ?? false;
+    this.busyOutlets.set(anchor, { gate, shows, replaces });
   }
 
   /**
@@ -2724,16 +2841,21 @@ export class SibuRouter {
    * is still before the page is painted.
    */
   outletIdle(anchor: Node): void {
-    if (this.busyOutlets.delete(anchor) && this.pendingScroll !== null) queueMicrotask(() => this.settleScroll());
+    if (!this.busyOutlets.delete(anchor)) return;
+    this.openingPath = null;
+    if (this.pendingScroll !== null) queueMicrotask(() => this.settleScroll());
   }
 
   /**
-   * Call the `scrollBehavior` hook and schedule its position, once the outlets
-   * that were loading at the commit show their page. An outlet inside that page
-   * is not waited for, or a new layout would stand at the old page's position
-   * and jump when its inner page arrives, unless the scroll cannot be right
-   * without it (see `needsInnerPage`). That is decided in the next frame, before
-   * the layout is painted: an inner page that is already loaded is in by then.
+   * Carry out the pending scroll once the outgoing page is off the screen: when
+   * no outlet that replaces it is still loading.
+   *
+   * An outlet inside the page they show is not waited for: a new layout would
+   * stand at the old page's position, and jump when its inner page arrives. The
+   * scroll is made for the layout, in the frame that first paints it (an inner
+   * page that is already loaded is in by then). If it cannot be right without
+   * the inner page (see `needsInnerPage`), it is made once more when that is
+   * there, unless the page was scrolled in the meantime (see `watchReader`).
    *
    * An outlet that is not in the document, or whose branch is paused (playing a
    * leave), is not part of what the reader is waiting for.
@@ -2741,25 +2863,38 @@ export class SibuRouter {
   private settleScroll(inFrame = false): void {
     const pending = this.pendingScroll;
     if (pending === null || pending.position !== null) return;
+    // Asked here too: the browser delivers the `scroll` event with the next
+    // frame, and the inner page may have scrolled as it went in.
+    if (pending.reader?.moved()) {
+      this.endScroll();
+      return;
+    }
     let innerPage = false;
-    for (const [anchor, gate] of this.busyOutlets) {
+    for (const [anchor, { gate, replaces }] of this.busyOutlets) {
       if (!anchor.isConnected || gate.held()) continue;
-      if (pending.page.has(anchor)) return;
+      if (replaces) return;
       innerPage = true;
     }
-    if (innerPage) {
-      if (!inFrame) {
-        if (pending.framed) return;
-        pending.framed = true;
-        globalThis.requestAnimationFrame(() => {
-          pending.framed = false;
-          if (this.pendingScroll === pending) this.settleScroll(true);
-        });
-        return;
-      }
-      if (needsInnerPage(pending)) return;
+    if (innerPage && !inFrame) {
+      if (pending.framed) return;
+      pending.framed = true;
+      globalThis.requestAnimationFrame(() => {
+        pending.framed = false;
+        if (this.pendingScroll === pending) this.settleScroll(true);
+      });
+      return;
     }
+    const partial = innerPage && needsInnerPage(pending);
+    // Made for the layout already, and what it lacks is not there yet.
+    if (partial && pending.reader) return;
+    this.runScroll(pending, inFrame, partial);
+  }
 
+  /**
+   * Call the `scrollBehavior` hook and apply its position: now if `inFrame`, else
+   * in the next frame. A `partial` scroll stays pending, to be made again.
+   */
+  private runScroll(pending: PendingScroll, inFrame: boolean, partial: boolean): void {
     // ── Fallible post-commit side effect ──────────────────────────────────
     // Everything below runs AFTER `currentRouteSetter(to)`. The route and
     // history are already authoritative, so an exception escaping here would
@@ -2772,19 +2907,13 @@ export class SibuRouter {
       position = this.options.scrollBehavior(pending.to, pending.from, pending.savedPosition);
     } catch (error) {
       if (typeof console !== "undefined") console.error("[router] scrollBehavior failed:", error);
+      partial = false;
     }
-    if (!position) {
-      this.pendingScroll = null;
-      return;
-    }
+    // The hook is application code: it may have navigated or destroyed the router.
+    if (this.pendingScroll !== pending) return;
 
-    const { x, y } = position;
-    pending.position = { x, y };
-    const apply = (): void => {
-      // A newer navigation committed (or the router was destroyed) meanwhile.
-      if (this.pendingScroll !== pending) return;
-      this.pendingScroll = null;
-      // Isolated separately: this runs on a frame callback, outside the
+    const scroll = ({ x, y }: ScrollPosition): void => {
+      // Isolated separately: this may run on a frame callback, outside the
       // navigation promise entirely, so an exception here has no catcher at
       // all — it would surface as an uncaught async error.
       try {
@@ -2793,9 +2922,27 @@ export class SibuRouter {
         if (typeof console !== "undefined") console.error("[router] scroll failed:", error);
       }
     };
-    // Another frame would paint the page at the old position first.
-    if (inFrame) apply();
-    else globalThis.requestAnimationFrame(apply);
+
+    if (partial) {
+      if (position) scroll(position);
+      pending.reader = watchReader(position || { x: window.scrollX, y: window.scrollY }, () => this.endScroll());
+    } else if (!position) {
+      this.endScroll();
+    } else if (inFrame) {
+      // Another frame would paint the page at the old position first.
+      this.endScroll();
+      scroll(position);
+    } else {
+      const { x, y } = position;
+      pending.position = { x, y };
+      globalThis.requestAnimationFrame(() => {
+        // A newer navigation committed (or the router was destroyed) meanwhile.
+        if (this.pendingScroll !== pending) return;
+        const moved = pending.reader?.moved();
+        this.endScroll();
+        if (!moved) scroll({ x, y });
+      });
+    }
   }
 
   // Component loading
@@ -2927,7 +3074,7 @@ export class SibuRouter {
     this.withdrawServerHead = null;
     this.serverHeadRoute = null;
     this.scrollPositions.clear();
-    this.pendingScroll = null;
+    this.endScroll();
     this.busyOutlets.clear();
     // Nothing is left to wait for. The waiting outlets are let go, not settled:
     // a router that replaces this one runs them again.
@@ -3481,15 +3628,17 @@ function pauseGate(frozen: HeldCheck): PauseGate {
           pending.delete(cancel);
           resolve(active && !closed);
         };
-        const drop = frozen.wait(
-          () => settle(true),
-          () => settle(false),
-        );
+        let drop: () => void = NOOP;
         const cancel = () => {
           drop();
           settle(false);
         };
         pending.add(cancel);
+        // Last: a branch that has already ended answers at once.
+        drop = frozen.wait(
+          () => settle(true),
+          () => settle(false),
+        );
       });
     },
     cancellation: () => {
@@ -4037,11 +4186,12 @@ function outletProgress(anchor: Node, gate: PauseGate) {
     told?.outletIdle?.(anchor);
   };
   return {
-    start: (next: SibuRouter): void => {
+    /** `shows`: the page of an earlier pass is on screen. */
+    start: (next: SibuRouter, shows: boolean): void => {
       if (router !== next) end();
       router = next;
       // Optional, as below: the router may be of an older copy (see `_routerRef`).
-      next.outletBusy?.(anchor, gate);
+      next.outletBusy?.(anchor, gate, shows);
     },
     done: (): void => {
       first.done();
@@ -4379,7 +4529,7 @@ export function Route(): Node {
     gate.next();
     loading.stop();
     if (routeTorn || seq !== navSeq || _routerRef.current !== router) return;
-    loaded.start(router);
+    loaded.start(router, occupied());
     // The route as this outlet's owner sees it: the router's route for a
     // top-level outlet, the enclosing instance's route for a nested one.
     const route = scopedRoute(_routerRef.current);
@@ -4839,7 +4989,7 @@ export function KeepAliveRoute(options?: {
     // application code that may end this pass (see `Route`).
     gate.next();
     if (kaTorn || seq !== updateSeq || _routerRef.current !== router) return;
-    loaded.start(router);
+    loaded.start(router, currentNode !== null);
 
     const route = scopedRoute(router);
     const match = router["matcher"].match(route.path);
@@ -6032,7 +6182,7 @@ export function Outlet(): Node {
     // application code that may end this pass (see `Route`).
     gate.next();
     if (outletTorn || seq !== navSeq || _routerRef.current !== router) return;
-    loaded.start(router);
+    loaded.start(router, currentNode !== null);
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
     // Outlet never sees the next route, so it leaves its child alone until

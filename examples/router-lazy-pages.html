@@ -13,7 +13,10 @@
     <footer id="links"></footer>
     <script type="module">
       // The query configures the router: ?loading=default|patient|off|custom
-      // and &preload=none|hover|visible
+      // and &preload=none|hover|visible. &smooth=1 scrolls smoothly; &first=lazy
+      // makes the first page a lazy one, with a stand-in for its server markup.
+      // &tail=1 gives the layout a text below its inner page, and &decline=1 makes
+      // the scroll hook return nothing for a hash that is not there.
       import { createRouter, navigate, Outlet, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
 
       const params = new URLSearchParams(location.search);
@@ -60,18 +63,54 @@
         // Keeps the margins of the inner page inside: they would move the layout.
         el.style.display = "flow-root";
         el.appendChild(Outlet());
+        for (let i = 0; params.get("tail") && i < 100; i++) {
+          const p = document.createElement("p");
+          p.textContent = `Below the inner page, line ${i}`;
+          el.appendChild(p);
+        }
         return el;
       };
 
-      createRouter(
+      if (params.get("smooth")) document.documentElement.style.scrollBehavior = "smooth";
+      const lazyFirst = params.get("first") === "lazy";
+      if (lazyFirst) {
+        const markup = home();
+        markup.dataset.page = "server";
+        document.getElementById("outlet").appendChild(markup);
+      }
+      const importLate = () => import("./router-lazy-pages/late.js");
+      // Decides where it is shown, as soon as it is in the document.
+      customElements.define(
+        "jumping-page",
+        class extends HTMLElement {
+          connectedCallback() {
+            this.style.cssText = "display:block;height:4000px";
+            this.innerHTML = '<h2 id="section" style="padding-top:1500px">Section</h2>';
+            window.scrollTo(0, 700);
+          }
+        },
+      );
+      // Holds `/outer/again` and `/outer/jumps`, also once the browser has its module.
+      let gate = Promise.resolve();
+      const hold = () => {
+        gate = new Promise((release) => {
+          window.__lazy.release = release;
+        });
+      };
+
+      const router = createRouter(
         [
-          { path: HOME, component: home },
+          lazyFirst ? { path: HOME, lazy: importLate } : { path: HOME, component: home },
           { path: "/short", component: short },
-          { path: "/late", lazy: () => import("./router-lazy-pages/late.js") },
+          { path: "/late", lazy: importLate },
           {
             path: "/outer",
             component: layout,
-            children: [{ path: "late", lazy: () => import("./router-lazy-pages/late.js") }],
+            children: [
+              { path: "late", lazy: importLate },
+              { path: "again", lazy: () => gate.then(importLate) },
+              { path: "jumps", lazy: () => gate.then(() => ({ default: () => document.createElement("jumping-page") })) },
+            ],
           },
         ],
         {
@@ -80,6 +119,7 @@
           scrollBehavior: (to, _from, saved) => {
             if (saved) return saved;
             const target = to.hash ? document.getElementById(to.hash) : null;
+            if (to.hash && !target && params.get("decline")) return null;
             return { x: 0, y: target ? Math.round(target.getBoundingClientRect().top + scrollY) : 0 };
           },
         },
@@ -106,7 +146,7 @@
       };
       requestAnimationFrame(frame);
 
-      window.__lazy = { navigate, preloadRoute, path: () => route().path, painted };
+      window.__lazy = { navigate, preloadRoute, path: () => route().path, painted, hold, reset: () => router.clearCache() };
       window.__ready = true;
     </script>
   </body>

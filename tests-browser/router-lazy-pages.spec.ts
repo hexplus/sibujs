@@ -17,11 +17,16 @@ type Fixture = {
     preloadRoute(to: string): Promise<void>;
     path(): string;
     painted: Painted[];
+    /** Holds the pages of `/outer/again` and `/outer/jumps` until `release()`. */
+    hold(): void;
+    release(): void;
+    /** Forgets the pages loaded so far. */
+    reset(): void;
   };
 };
 
-async function open(page: Page, loading: string, preload = "none") {
-  await page.goto(`${FIXTURE}?loading=${loading}&preload=${preload}`);
+async function open(page: Page, loading: string, preload = "none", more = "") {
+  await page.goto(`${FIXTURE}?loading=${loading}&preload=${preload}${more}`);
   await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
   await expect(page.locator('[data-page="home"]')).toBeVisible();
 }
@@ -44,6 +49,27 @@ const scrollY = (page: Page) => page.evaluate(() => Math.round(window.scrollY));
 /** The scroll of the page just shown is applied in the next frame. */
 const settled = (page: Page) =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+/** Scrolls as a reader does, and waits until the page has come to rest. */
+async function wheel(page: Page, dy: number): Promise<number> {
+  const before = await scrollY(page);
+  await page.mouse.move(200, 200);
+  await page.mouse.wheel(0, dy);
+  await expect.poll(() => scrollY(page)).not.toBe(before);
+  let last = Number.NaN;
+  await expect
+    .poll(async () => {
+      const y = await scrollY(page);
+      const rests = y === last;
+      last = y;
+      return rests;
+    })
+    .toBe(true);
+  return last;
+}
+const sectionTop = (page: Page) =>
+  page.evaluate(() =>
+    Math.round((document.getElementById("section") as HTMLElement).getBoundingClientRect().top + window.scrollY),
+  );
 const homeTop = (page: Page) =>
   page.evaluate(() => document.querySelector('[data-page="home"]')?.getBoundingClientRect().top);
 const painted = (page: Page) => page.evaluate(() => (window as never as Fixture).__lazy.painted);
@@ -125,16 +151,170 @@ test.describe("scrolling to a page that is still loading", () => {
     expect(await scrollY(page)).toBe(300);
   });
 
-  test("a hash inside an inner page that is still loading is waited for", async ({ page }) => {
+  test("a hash that names nothing leaves a new layout at the top, not at the old position", async ({ page }) => {
+    await open(page, "off");
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    await holdChunk(page);
+    await go(page, "/outer/late#tab=settings");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    await settled(page);
+    expect(await scrollY(page)).toBe(0);
+    const layout = (await painted(page)).filter((frame) => frame.page === "layout");
+    expect(layout.every((frame) => frame.y === 0)).toBe(true);
+  });
+
+  test("a reader who scrolls the layout is not taken to the hash afterwards", async ({ page }) => {
+    await open(page, "off");
+    const release = await holdChunk(page);
+    await go(page, "/outer/late#section");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    await settled(page);
+    const y = await wheel(page, 200);
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    await settled(page);
+    expect(await scrollY(page)).toBe(y);
+  });
+
+  for (const tail of ["", "&tail=1"]) {
+    test(`an inner page that scrolls by itself is left there${tail && ", with content below it"}`, async ({ page }) => {
+      await open(page, "off", "none", tail);
+      await page.evaluate(() => (window as never as Fixture).__lazy.hold());
+      await go(page, "/outer/jumps#section");
+      await expect(page.locator('[data-page="layout"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => (window as never as Fixture).__lazy.release());
+      await expect(page.locator("jumping-page")).toBeAttached();
+      await settled(page);
+      expect(await scrollY(page)).toBe(700);
+    });
+  }
+
+  for (const position of ["fixed", "sticky"]) {
+    test(`a reader is noticed behind a ${position} element over the whole window`, async ({ page }) => {
+      await open(page, "off", "none", "&tail=1");
+      // It stays where it is in the window, whoever scrolls.
+      await page.evaluate((pinned) => {
+        const cover = document.createElement("div");
+        cover.style.cssText = `position:${pinned};top:0;left:0;width:100%;height:100vh;margin-bottom:-100vh;z-index:1`;
+        document.body.prepend(cover);
+      }, position);
+      const release = await holdChunk(page);
+      await go(page, "/outer/late#section");
+      await expect(page.locator('[data-page="layout"]')).toBeVisible();
+      await settled(page);
+      const y = await wheel(page, 200);
+      // At rest: what is compared next is the position, not the event.
+      await settled(page);
+      release();
+      await expect(page.locator('[data-page="late"]')).toBeAttached();
+      await settled(page);
+      expect((await scrollY(page)) - (await sectionTop(page))).not.toBe(0);
+      expect(await scrollY(page)).toBeGreaterThanOrEqual(y);
+    });
+  }
+
+  test("the browser keeping the content in view in place is not taken for the reader", async ({ page }) => {
+    await open(page, "off", "none", "&tail=1&decline=1");
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    const release = await holdChunk(page);
+    await go(page, "/outer/late#section");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    await settled(page);
+    // The hook declined: the reader is among the lines below the inner page,
+    // which goes in above them.
+    expect(await scrollY(page)).toBe(1200);
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    await expect.poll(async () => (await scrollY(page)) - (await sectionTop(page))).toBe(0);
+  });
+
+  test("a smooth scroll to the layout is not taken for the reader's", async ({ page }) => {
+    await open(page, "off", "none", "&smooth=1");
+    await page.evaluate(() => window.scrollTo({ top: 1200, behavior: "instant" }));
+    const release = await holdChunk(page);
+    await go(page, "/outer/late#section");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    // Halfway through it as much as after it.
+    await settled(page);
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    await expect.poll(async () => (await scrollY(page)) - (await sectionTop(page))).toBe(0);
+  });
+
+  test.describe("Back to an inner page that has to load again", () => {
+    async function back(page: Page) {
+      await open(page, "off");
+      await go(page, "/outer/again");
+      await expect(page.locator('[data-page="late"]')).toBeAttached();
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 2500));
+      await go(page, "/short");
+      await expect(page.locator('[data-page="short"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => {
+        const { __lazy } = window as never as Fixture;
+        __lazy.reset();
+        __lazy.hold();
+      });
+      await page.goBack();
+      await expect(page.locator('[data-page="layout"]')).toBeVisible();
+      await settled(page);
+      await settled(page);
+      return async () => {
+        await page.evaluate(() => (window as never as Fixture).__lazy.release());
+        await expect(page.locator('[data-page="late"]')).toBeAttached();
+      };
+    }
+
+    test("ends at the saved position, whatever the browser restores by itself", async ({ page }) => {
+      const release = await back(page);
+      expect(await scrollY(page)).toBeLessThan(2500);
+      await release();
+      await expect.poll(() => scrollY(page)).toBe(2500);
+    });
+
+    test("leaves a reader who scrolled meanwhile where they are", async ({ page }) => {
+      const release = await back(page);
+      const y = await wheel(page, -300);
+      await release();
+      await settled(page);
+      expect(await scrollY(page)).toBe(y);
+    });
+
+    test("records where the reader went when they leave before it arrives", async ({ page }) => {
+      await back(page);
+      const y = await wheel(page, -300);
+      await go(page, "/short");
+      await expect(page.locator('[data-page="short"]')).toBeVisible();
+      await settled(page);
+      await page.goBack();
+      await expect(page.locator('[data-page="layout"]')).toBeVisible();
+      await expect.poll(() => scrollY(page)).toBe(y);
+    });
+  });
+
+  test("the first page leaves a reader who scrolled the server's markup of it", async ({ page }) => {
+    const release = await holdChunk(page);
+    // Firefox and WebKit hold the load event back until the chunk is there.
+    await page.goto(`${FIXTURE}?loading=off&first=lazy`, { waitUntil: "domcontentloaded" });
+    await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+    await settled(page);
+    const y = await wheel(page, 600);
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    await settled(page);
+    expect(await scrollY(page)).toBe(y);
+  });
+
+  test("a hash inside an inner page that is still loading is reached once it arrives", async ({ page }) => {
     await open(page, "off");
     const release = await holdChunk(page);
     await go(page, "/outer/late#section");
     await expect(page.locator('[data-page="layout"]')).toBeVisible();
     release();
     await expect(page.locator('[data-page="late"]')).toBeAttached();
-    const top = await page.evaluate(() =>
-      Math.round((document.getElementById("section") as HTMLElement).getBoundingClientRect().top + window.scrollY),
-    );
+    const top = await sectionTop(page);
     expect(top).toBeGreaterThan(0);
     await expect.poll(() => scrollY(page)).toBe(top);
   });

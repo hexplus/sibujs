@@ -53,9 +53,12 @@ This project follows [Semantic Versioning](https://semver.org/).
 - `scrollBehavior` is called, and its position applied, once the new page has
   replaced the outgoing one, before it is painted. It can measure that page, such
   as the element `to.hash` names. A new layout counts as the new page while the
-  page nested in it is still loading; that one is waited for only when the scroll
-  needs it: the hash target is not there yet, or the page is too short for the
-  saved position. Under a layout that stays, the scroll waits for the nested page.
+  page nested in it is still loading. If the hash target is not there yet, or the
+  page is too short for the saved position, the hook is called a second time when
+  the nested page has arrived, unless the reader or the application has scrolled
+  meanwhile. Under a layout that stays, the scroll waits for the nested page that
+  replaces the old one. The first page still scrolls at the commit, loaded or not: nothing is
+  replaced, and the reader may already be scrolling the server's markup.
 
 ### Fixed
 
@@ -85,6 +88,9 @@ This project follows [Semantic Versioning](https://semver.org/).
   after another.
 - `preloadRoute("/page/")` loaded nothing under `trailingSlash: "ignore"`. The
   target is now matched as `navigate()` matches it.
+- An outlet whose owner had ended while a page was loading, but which was still
+  in the document, reported "Cannot access 'cancel' before initialization" as a
+  component error when the page arrived.
 
 ## [5.4.0] - 2026-12-26
 

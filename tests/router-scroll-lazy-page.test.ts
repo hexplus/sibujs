@@ -54,6 +54,11 @@ describe("scrollBehavior with a page that is still loading", () => {
     Object.defineProperty(window, "scrollX", { value: 0, configurable: true });
     Object.defineProperty(window, "scrollY", { value: y, configurable: true });
   };
+  /** The browser reports every scroll, whoever made it. */
+  const readerScrolls = (y: number) => {
+    setScroll(y);
+    window.dispatchEvent(new Event("scroll"));
+  };
   const shown = () => [...host.querySelectorAll<HTMLElement>("[data-page]")].map((el) => el.dataset.page as string);
 
   beforeEach(() => {
@@ -230,7 +235,7 @@ describe("scrollBehavior with a page that is still loading", () => {
       expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
 
       // The reader scrolls the layout meanwhile: the inner page leaves it there.
-      setScroll(300);
+      readerScrolls(300);
       leaf.resolve({ default: page("leaf") });
       await wait();
       expect(shown()).toEqual(["layout", "leaf"]);
@@ -277,16 +282,165 @@ describe("scrollBehavior with a page that is still loading", () => {
       expect(frames).toEqual([]);
     });
 
-    it("waits for the inner page that holds the hash target", async () => {
-      const { showLayout, leaf } = await nested();
+    /** Resolves a hash as an application does, with everything else at the top. */
+    const toHash: RouterOptions["scrollBehavior"] = (to, _from, saved) => {
+      hooks.push({ to: to.path, saved, shown: shown() });
+      return saved ?? { x: 0, y: to.hash && document.getElementById(to.hash) ? 321 : 0 };
+    };
+
+    it("goes to the layout first, and to a hash target inside the inner page once it is there", async () => {
+      const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+      setScroll(700);
       await navigate("/outer/leaf#anchor-leaf");
       showLayout();
       await wait();
-      expect(hooks).toEqual([]);
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
       leaf.resolve({ default: page("leaf") });
       await wait();
-      expect(hooks).toEqual([{ to: "/outer/leaf", saved: null, shown: ["layout", "leaf"] }]);
-      expect(scrolls).toHaveLength(1);
+      expect(hooks.map((h) => h.shown)).toEqual([["layout"], ["layout", "leaf"]]);
+      expect(scrolls.slice(1)).toEqual([{ y: 321, shown: ["layout", "leaf"] }]);
+    });
+
+    it("leaves a reader who scrolled the layout meanwhile where they are", async () => {
+      const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+      setScroll(700);
+      await navigate("/outer/leaf#anchor-leaf");
+      showLayout();
+      await wait();
+      readerScrolls(250);
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(hooks).toHaveLength(1);
+      expect(window.scrollY).toBe(250);
+    });
+
+    // Browsers deliver the scroll event with the next frame, after the inner
+    // page is in and the hook could be called again.
+    describe("a scroll whose event has not been delivered yet is not undone", () => {
+      async function atLayout() {
+        const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+        setScroll(700);
+        await navigate("/outer/leaf#anchor-leaf");
+        showLayout();
+        await wait();
+        expect(window.scrollY).toBe(0);
+        return leaf;
+      }
+
+      it("when the reader scrolls right before the inner page arrives", async () => {
+        const leaf = await atLayout();
+        setScroll(250);
+        leaf.resolve({ default: page("leaf") });
+        await wait();
+        expect(hooks).toHaveLength(1);
+        expect(window.scrollY).toBe(250);
+      });
+
+      it("when the inner page scrolls while it is built", async () => {
+        const leaf = await atLayout();
+        leaf.resolve({
+          default: ((props: never) => {
+            setScroll(700);
+            return page("leaf")(props);
+          }) as Component,
+        });
+        await wait();
+        expect(window.scrollY).toBe(700);
+      });
+
+      it("when the inner page scrolls as it is connected", async () => {
+        customElements.define(
+          "scrolls-on-connect",
+          class extends HTMLElement {
+            connectedCallback() {
+              setScroll(700);
+            }
+          },
+        );
+        const leaf = await atLayout();
+        leaf.resolve({
+          default: (() => {
+            const el = document.createElement("scrolls-on-connect");
+            el.id = "anchor-leaf";
+            return el;
+          }) as Component,
+        });
+        await wait();
+        expect(window.scrollY).toBe(700);
+      });
+
+      it("when the page is scrolled between the second call and its frame", async () => {
+        const leaf = await atLayout();
+        autoFrames = false;
+        leaf.resolve({ default: page("leaf") });
+        await wait();
+        expect(hooks).toHaveLength(2);
+        setScroll(700);
+        for (const frame of frames.splice(0)) frame();
+        expect(window.scrollY).toBe(700);
+      });
+    });
+
+    it("does not take its own smooth scroll for the reader's", async () => {
+      const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+      setScroll(700);
+      await navigate("/outer/leaf#anchor-leaf");
+      const jump = win.scrollTo;
+      win.scrollTo = () => {};
+      showLayout();
+      await wait();
+      for (const y of [500, 200, 0]) readerScrolls(y);
+      win.scrollTo = jump;
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(window.scrollY).toBe(321);
+    });
+
+    it("a hash that names no element does not hold the scroll back", async () => {
+      const { showLayout } = await nested({ scrollBehavior: toHash });
+      setScroll(1200);
+      await navigate("/outer/leaf#tab=settings");
+      showLayout();
+      await wait();
+      // The inner page never arrives.
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
+    });
+
+    for (const hash of ["top", "named"]) {
+      it(`#${hash} needs nothing from the inner page`, async () => {
+        const { outer, leaf } = await nested();
+        await navigate(`/outer/leaf#${hash}`);
+        outer.resolve({
+          default: (() => {
+            const el = document.createElement("section");
+            el.dataset.page = "layout";
+            el.innerHTML = '<a name="named"></a>';
+            el.appendChild(Outlet());
+            return el;
+          }) as Component,
+        });
+        await wait();
+        leaf.resolve({ default: page("leaf") });
+        await wait();
+        expect(hooks.map((h) => h.shown)).toEqual([["layout"]]);
+      });
+    }
+
+    it("does not wait for an outlet that shows nothing yet", async () => {
+      const { showLayout, sibling } = await nested();
+      await navigate("/outer/leaf");
+      showLayout();
+      await wait();
+      readerScrolls(500);
+      scrolls.length = 0;
+      // The leaf never arrived: under the layout there is no page to leave alone.
+      await navigate("/outer/sibling");
+      await wait();
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
+      readerScrolls(300);
+      sibling.resolve({ default: page("sibling") });
+      await wait();
+      expect(window.scrollY).toBe(300);
     });
 
     it("does not wait for the inner page when the layout holds the hash target", async () => {
@@ -305,43 +459,206 @@ describe("scrollBehavior with a page that is still loading", () => {
       expect(hooks.map((h) => h.shown)).toEqual([["layout"]]);
     });
 
-    for (const [name, height, atLayout] of [
-      ["waits for the inner page while the page is too short for the saved position", 800, 0],
-      ["restores the saved position at once when the layout is tall enough", 5000, 1],
-    ] as const) {
-      it(name, async () => {
-        const root = document.documentElement;
+    describe("Back to a position the layout alone is too short for", () => {
+      const root = document.documentElement as unknown as Record<string, unknown>;
+      const size = (name: string, value: number) => Object.defineProperty(root, name, { value, configurable: true });
+      afterEach(() => {
+        delete root.scrollHeight;
+        delete root.clientHeight;
+      });
+
+      /** Left `/outer/leaf` at 1500 for `/`, and is back with only the layout there, `height` tall. */
+      async function back(height: number) {
         const { showLayout, leaf, router, reload } = await nested();
         await navigate("/outer/leaf");
         showLayout();
         leaf.resolve({ default: page("leaf") });
         await wait();
-        setScroll(1500);
+        readerScrolls(1500);
         await navigate("/");
         await wait();
         hooks.length = 0;
         scrolls.length = 0;
-
-        // Back to the same entry, with the inner page still on its way.
         router.clearCache();
         const again = reload("leaf");
-        Object.defineProperty(root, "scrollHeight", { value: height, configurable: true });
-        Object.defineProperty(root, "clientHeight", { value: 600, configurable: true });
-        try {
-          window.history.back();
-          await wait(30);
-          expect(shown()).toEqual(["layout"]);
-          expect(scrolls).toHaveLength(atLayout);
-          again.resolve({ default: page("leaf") });
-          await wait();
-          expect(hooks).toHaveLength(1);
-          expect(scrolls.map((s) => s.y)).toEqual([1500]);
-        } finally {
-          delete (root as unknown as Record<string, unknown>).scrollHeight;
-          delete (root as unknown as Record<string, unknown>).clientHeight;
-        }
+        size("scrollHeight", height);
+        size("clientHeight", 600);
+        const jump = win.scrollTo as (x: number, y: number) => void;
+        win.scrollTo = (x: number, y: number) =>
+          jump(x, Math.min(y, (root.scrollHeight as number) - (root.clientHeight as number)));
+        window.history.back();
+        await wait(30);
+        expect(shown()).toEqual(["layout"]);
+        return {
+          showLeaf: async () => {
+            size("scrollHeight", 5000);
+            again.resolve({ default: page("leaf") });
+            await wait();
+          },
+        };
+      }
+      /** The position the hook gets on coming back to the entry just left. */
+      const savedOnReturn = async () => {
+        await navigate("/");
+        await wait();
+        hooks.length = 0;
+        window.history.back();
+        await wait(30);
+        return hooks[0]?.saved;
+      };
+
+      it("goes as far as the layout allows, and the rest of the way with the inner page", async () => {
+        const { showLeaf } = await back(1000);
+        expect(scrolls.map((s) => s.y)).toEqual([400]);
+        await showLeaf();
+        expect(scrolls.map((s) => s.y)).toEqual([400, 1500]);
+      });
+
+      it("is one scroll when the layout is tall enough", async () => {
+        const { showLeaf } = await back(5000);
+        await showLeaf();
+        expect(hooks).toHaveLength(1);
+        expect(scrolls.map((s) => s.y)).toEqual([1500]);
+      });
+
+      it("records where the reader went when they leave before the inner page arrives", async () => {
+        await back(1000);
+        readerScrolls(150);
+        expect(await savedOnReturn()).toEqual({ x: 0, y: 150 });
+      });
+
+      it("records it also when the scroll event has not been delivered yet", async () => {
+        await back(1000);
+        setScroll(150);
+        expect(await savedOnReturn()).toEqual({ x: 0, y: 150 });
+      });
+
+      it("keeps the position still to be reached when the reader did not move", async () => {
+        await back(1000);
+        expect(await savedOnReturn()).toEqual({ x: 0, y: 1500 });
+      });
+    });
+
+    it("records the reader's position while a hash target is still to come", async () => {
+      const { showLayout } = await nested({ scrollBehavior: toHash });
+      await navigate("/outer/leaf#anchor-leaf");
+      showLayout();
+      await wait();
+      readerScrolls(400);
+      await navigate("/");
+      await wait();
+      hooks.length = 0;
+      window.history.back();
+      await wait(30);
+      expect(hooks[0]?.saved).toEqual({ x: 0, y: 400 });
+    });
+
+    it("stops watching the reader once there is nothing left to wait for", async () => {
+      const add = vi.spyOn(window, "addEventListener");
+      const remove = vi.spyOn(window, "removeEventListener");
+      const watching = () =>
+        add.mock.calls.filter(([type]) => type === "scroll").length -
+        remove.mock.calls.filter(([type]) => type === "scroll").length;
+      const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+      await navigate("/outer/leaf#anchor-leaf");
+      showLayout();
+      await wait();
+      expect(watching()).toBe(1);
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(watching()).toBe(0);
+    });
+
+    for (const [how, leave] of [
+      ["the reader scrolls", () => readerScrolls(99)],
+      ["a newer navigation commits", () => navigate("/")],
+      ["the router is destroyed", () => destroyRouter()],
+    ] as const) {
+      it(`stops watching the reader when ${how}`, async () => {
+        const { showLayout } = await nested({ scrollBehavior: toHash });
+        await navigate("/outer/leaf#anchor-leaf");
+        showLayout();
+        await wait();
+        const remove = vi.spyOn(window, "removeEventListener");
+        await leave();
+        expect(remove.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
       });
     }
+  });
+
+  describe("the first page", () => {
+    /** The router starts on `/late`, whose chunk is on its way; the server's markup of it is on screen. */
+    async function open(url: string) {
+      window.history.replaceState(null, "", url);
+      const late = chunk();
+      const other = chunk();
+      host.innerHTML = '<div data-page="server" id="intro"></div>';
+      createRouter(
+        [
+          { path: "/late", lazy: () => late.promise },
+          { path: "/other", lazy: () => other.promise },
+        ],
+        {
+          loading: false,
+          scrollBehavior: (to, _from, saved) => {
+            hooks.push({ to: to.path, saved, shown: shown() });
+            return saved ?? { x: 0, y: to.hash ? 40 : 0 };
+          },
+        },
+      );
+      host.appendChild(Route());
+      await wait();
+      return { late, other };
+    }
+
+    for (const url of ["/late", "/late#missing"]) {
+      it(`${url}: scrolls at the commit, and never again when the chunk arrives`, async () => {
+        const { late } = await open(url);
+        expect(hooks).toHaveLength(1);
+        readerScrolls(900);
+        late.resolve({ default: page("late") });
+        await wait();
+        expect(shown()).toContain("late");
+        expect(hooks).toHaveLength(1);
+        expect(window.scrollY).toBe(900);
+      });
+    }
+
+    it("a link to a part of it scrolls at once, not when the chunk arrives", async () => {
+      const { late } = await open("/late");
+      await navigate("/late#intro");
+      await wait();
+      expect(window.scrollY).toBe(40);
+      readerScrolls(900);
+      late.resolve({ default: page("late") });
+      await wait();
+      expect(window.scrollY).toBe(900);
+    });
+
+    it("stays where the reader left it while the next page loads", async () => {
+      const { other } = await open("/late");
+      readerScrolls(900);
+      await navigate("/other");
+      await wait();
+      expect(window.scrollY).toBe(900);
+      other.resolve({ default: page("other") });
+      await wait();
+      expect(window.scrollY).toBe(0);
+    });
+
+    it("records the position it is left at before its chunk arrived", async () => {
+      const { late, other } = await open("/late");
+      readerScrolls(900);
+      await navigate("/other");
+      other.resolve({ default: page("other") });
+      await wait();
+      hooks.length = 0;
+      window.history.back();
+      await wait(30);
+      late.resolve({ default: page("late") });
+      await wait();
+      expect(hooks.map((h) => h.saved)).toEqual([{ x: 0, y: 900 }]);
+    });
   });
 
   it("never scrolls for a navigation that was superseded while loading", async () => {

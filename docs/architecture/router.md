@@ -165,17 +165,41 @@ scroll (`pendingScroll`), and `settleScroll()` carries it out:
 
 - Each outlet tells the router when a pass starts (`outletBusy`) and when it
   reaches its outcome (`outletIdle`): the page, its error view, nothing to
-  render, or teardown. The scroll waits for the outlets that were busy **at the
-  commit**: they are the ones replacing what the reader sees, whether that is
-  `Route()` or, under a layout that stays, only its `Outlet()`. An outlet that is
-  detached, or whose branch is paused by a leave, does not count.
+  render, or teardown. The scroll waits for the outlets that **replace something**:
+  busy at the commit, with the page of an earlier pass still on screen. That is
+  `Route()` or, under a layout that stays, only its `Outlet()`. An outlet that
+  shows nothing, is detached, or whose branch is paused by a leave, does not
+  count.
 - **An outlet inside the page they show is not waited for.** Otherwise a new
-  layout would stand at the old page's position while its inner page loads, and
-  then jump, even under a reader who had already scrolled. The exception is a
-  scroll that cannot be right yet (`needsInnerPage()`): the element `to.hash`
-  names is not there, or the document is too short for the saved position. That
-  is decided in the frame that first paints the layout, so an inner page whose
-  code is already loaded is in place when the hook measures.
+  layout would stand at the old page's position while its inner page loads, for
+  good if that never arrives. The scroll is made for the layout, in the frame
+  that first paints it, so an inner page whose code is already loaded is in place
+  when the hook measures.
+- **It is made again if the layout alone could not get it right**
+  (`needsInnerPage()`): the element `to.hash` names was not there, or the
+  document was too short for the saved position. The hook is called a second time
+  when the inner page has arrived. A hash that names nothing (`#tab=settings`)
+  cannot be told from a target still to come, so it gets the second call too, and
+  the same answer.
+- **A scroll by the reader or the application ends it.** Until the second
+  position is applied, `watchReader()` looks for scrolls that lead away from where
+  the router sent the page. Coming closer is not their doing, or does no harm: a
+  smooth scroll on its way, the browser restoring the same position. Input events
+  would miss a dragged scrollbar, assistive technology and the application's own
+  scrolls.
+  - The position is also **asked for** before the second call and before it is
+    applied. The `scroll` event comes with the next frame, after a page that
+    scrolls in its `connectedCallback` would have been overruled.
+  - A position read right after the inner page went in may be the **browser's**
+    doing: scroll anchoring moves the page along when content goes in above what
+    is in view. What tells the two apart is an element in view (`findLandmark()`):
+    anchoring leaves it where it is in the window, a scroll does not. Fixed and
+    sticky elements are no use for that.
+- **The first page scrolls at the commit, loaded or not.** It replaces nothing.
+  What is on screen is the server's markup of that very page, which the reader
+  may already be scrolling, or a reload whose position the browser is restoring.
+  Until an outlet shows it, a navigation to another path treats that markup as
+  the outgoing page (`openingPath`).
 - With nothing to wait for, all of it happens at the commit, as it always did.
 - **The hook is called at that point too, not at the commit.** It returns
   coordinates, and coordinates only mean something in the page they are for: a
@@ -187,7 +211,8 @@ scroll (`pendingScroll`), and `settleScroll()` carries it out:
   waiting for its page or for its frame. One that is refused by a guard changes
   nothing: the page being loaded is still the one the reader will see.
 - While a scroll is pending, the viewport's position belongs to the previous
-  page, so it is not saved as the position of the entry being left.
+  page, or is as close as the layout allows, so it is not saved as the position
+  of the entry being left. Once the reader has moved, it is.
 
 Work a page does on its own after it is inserted (`Suspense`, a core `lazy()`
 component, a request) is not waited for.
