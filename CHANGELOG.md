@@ -13,8 +13,8 @@ This project follows [Semantic Versioning](https://semver.org/).
 - No API removals. Two defaults of the router changed what an existing app sees:
   - The "Loading..." view of `Route()` appears after 200 ms instead of at once.
     `createRouter(routes, { loading: { delay: 0 } })` brings the old timing back.
-  - `scrollBehavior` is called when the new page is on screen, not when the
-    navigation commits. For a page that is already loaded that is the same
+  - `scrollBehavior` is called when the new page has replaced the outgoing one,
+    not when the navigation commits. For a page that is already loaded that is the same
     moment, give or take a microtask; for a lazy one it is when it arrives. A
     hook that read the outgoing page (`window.scrollY`, an element of it) now
     sees the new one, and a navigation replaced while its page was loading no
@@ -50,9 +50,12 @@ This project follows [Semantic Versioning](https://semver.org/).
   already have for those classes, and an unstyled overlay would cover the text
   under it. To keep the outgoing page still during a long wait too, give
   `.route-loading` a `position: fixed`, or pass `loading.render` or `false`.
-- `scrollBehavior` is called, and its position applied, once the outlets show the
-  new page, before it is painted. It can measure that page, such as the element
-  `to.hash` names.
+- `scrollBehavior` is called, and its position applied, once the new page has
+  replaced the outgoing one, before it is painted. It can measure that page, such
+  as the element `to.hash` names. A new layout counts as the new page while the
+  page nested in it is still loading; that one is waited for only when the scroll
+  needs it: the hash target is not there yet, or the page is too short for the
+  saved position. Under a layout that stays, the scroll waits for the nested page.
 
 ### Fixed
 

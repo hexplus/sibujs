@@ -100,6 +100,45 @@ test.describe("scrolling to a page that is still loading", () => {
     expect(late.every((frame) => frame.y === 0)).toBe(true);
   });
 
+  test("a new layout is never painted at the old position, and its inner page does not move it", async ({ page }) => {
+    await open(page, "off");
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    const release = await holdChunk(page);
+    await go(page, "/outer/late");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    await settled(page);
+    expect(await scrollY(page)).toBe(0);
+    const layout = (await painted(page)).filter((frame) => frame.page === "layout");
+    expect(layout.length).toBeGreaterThan(0);
+    expect(layout.every((frame) => frame.y === 0)).toBe(true);
+
+    await page.evaluate(() => {
+      window.scrollTo(0, 300);
+      const calls: number[] = [];
+      (window as never as { __calls: number[] }).__calls = calls;
+      window.scrollTo = ((_x: number, y: number) => calls.push(y)) as never;
+    });
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    await settled(page);
+    expect(await page.evaluate(() => (window as never as { __calls: number[] }).__calls)).toEqual([]);
+    expect(await scrollY(page)).toBe(300);
+  });
+
+  test("a hash inside an inner page that is still loading is waited for", async ({ page }) => {
+    await open(page, "off");
+    const release = await holdChunk(page);
+    await go(page, "/outer/late#section");
+    await expect(page.locator('[data-page="layout"]')).toBeVisible();
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeAttached();
+    const top = await page.evaluate(() =>
+      Math.round((document.getElementById("section") as HTMLElement).getBoundingClientRect().top + window.scrollY),
+    );
+    expect(top).toBeGreaterThan(0);
+    await expect.poll(() => scrollY(page)).toBe(top);
+  });
+
   test("a hash can be measured on the new page", async ({ page }) => {
     await open(page, "off");
     const release = await holdChunk(page);

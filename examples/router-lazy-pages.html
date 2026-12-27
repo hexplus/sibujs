@@ -14,7 +14,7 @@
     <script type="module">
       // The query configures the router: ?loading=default|patient|off|custom
       // and &preload=none|hover|visible
-      import { createRouter, navigate, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
+      import { createRouter, navigate, Outlet, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
 
       const params = new URLSearchParams(location.search);
       const HOME = "/examples/router-lazy-pages.html";
@@ -51,11 +51,28 @@
         return el;
       };
 
+      // A layout taller than the window, around a page that loads on its own.
+      const layout = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "layout";
+        el.style.minHeight = "2000px";
+        // Keeps the margins of the inner page inside: they would move the layout.
+        el.style.display = "flow-root";
+        el.appendChild(Outlet());
+        return el;
+      };
+
       createRouter(
         [
           { path: HOME, component: home },
           { path: "/short", component: short },
           { path: "/late", lazy: () => import("./router-lazy-pages/late.js") },
+          {
+            path: "/outer",
+            component: layout,
+            children: [{ path: "late", lazy: () => import("./router-lazy-pages/late.js") }],
+          },
         ],
         {
           loading,

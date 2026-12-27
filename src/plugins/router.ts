@@ -496,15 +496,18 @@ export interface RouterOptions {
    * - In a runtime without the required scrolling primitives
    *   (`requestAnimationFrame` and `window.scrollTo`) the hook is **not invoked
    *   at all** — it is browser code, and its result would be discarded anyway.
-   * - It runs *after* the route and history have committed, and once the
-   *   outlets on the page show the new route: with a page that is still loading
-   *   (a `lazy()` chunk, an async component, a nested `Outlet()`), that is when
-   *   it arrives, not when the navigation resolves. Until then the outgoing page
-   *   is on screen and stays where it is. So the hook can measure the new page
-   *   (the element `to.hash` names, say), and the position it returns is
-   *   applied before that page is painted. The error view of a page that failed
-   *   counts as the page. Work the page itself does later (`Suspense`, a core
-   *   `lazy()` component, a request) is not waited for.
+   * - It runs *after* the route and history have committed, and once the new
+   *   page has replaced the outgoing one: with a page that is still loading (a
+   *   `lazy()` chunk, an async component), that is when it arrives, not when the
+   *   navigation resolves. Until then the outgoing page is on screen and stays
+   *   where it is. So the hook can measure the new page (the element `to.hash`
+   *   names, say), and the position it returns is applied before that page is
+   *   painted. The error view of a page that failed counts as the page.
+   * - A new layout whose nested page is still loading counts as the new page.
+   *   The nested page is waited for only when the scroll needs it: the element
+   *   `to.hash` names is not there yet, or the page is still too short for
+   *   `savedPosition`. Work a page does later on its own (`Suspense`, a core
+   *   `lazy()` component, a request) is never waited for.
    * - It is not called for a navigation that a newer one replaced before its
    *   page was shown, and a position not applied yet is dropped with it.
    * - An exception it throws is reported to the console but never retroactively fails an
@@ -612,8 +615,36 @@ interface PendingScroll {
   to: RouteContext;
   from: RouteContext;
   savedPosition: ScrollPosition | null;
+  /**
+   * The outlets that were loading when the navigation committed: the ones that
+   * replace what the reader sees. An outlet inside the page they show comes later.
+   */
+  page: Set<Node>;
+  /** A frame is on its way to settle this scroll with an inner page still loading. */
+  framed: boolean;
   /** What the hook returned, waiting for the next frame; `null` until it is called. */
   position: ScrollPosition | null;
+}
+
+/**
+ * Whether only a part of the page that is still loading can take the reader
+ * where `pending` leads: the element of the hash is not there yet, or the
+ * document is too short for the saved position.
+ */
+function needsInnerPage({ to: { hash }, savedPosition: saved }: PendingScroll): boolean {
+  if (saved) {
+    const root = document.scrollingElement ?? document.documentElement;
+    // A pixel of tolerance: positions can be fractional, these sizes are rounded.
+    return (
+      saved.y > root.scrollHeight - root.clientHeight + 1 || Math.abs(saved.x) > root.scrollWidth - root.clientWidth + 1
+    );
+  }
+  if (!hash || document.getElementById(hash)) return false;
+  try {
+    return !document.getElementById(decodeURIComponent(hash));
+  } catch {
+    return true;
+  }
 }
 
 /**
@@ -1868,58 +1899,10 @@ export class SibuRouter {
     }
   }
 
-  /**
-   * Load the modules of every record in `matched` at once, layouts included,
-   * without instantiating any. Never rejects: a load that fails is handed to
-   * `onError` and otherwise leaves no trace, so whoever renders the record
-   * makes an attempt of its own and reports that one's error.
-   */
-  private async preloadRecords(
-    matched: readonly RouteDef[],
-    routePath: string,
-    onError: (error: unknown) => void = NOOP,
-  ): Promise<void> {
-    await Promise.all(
-      matched.map(async (record) => {
-        if (!("component" in record)) return;
-        try {
-          await this.loader.preloadPlan(record, routePath);
-        } catch (error) {
-          onError(error);
-        }
-      }),
-    );
-  }
-
-  /**
-   * The work of `preloadRoute()` for a target already built into a path. Warns
-   * about each module that cannot be loaded; resolves whether all of them were.
-   * @internal
-   */
-  async preload(path: string): Promise<boolean> {
-    // The records a navigation to `path` would match, `trailingSlash` applied.
-    const { matched } = this.createRouteContext(path);
-    if (matched.length === 0 || !("component" in matched[matched.length - 1])) return true;
-    let loaded = true;
-    await this.preloadRecords(matched, path, (error) => {
-      loaded = false;
-      console.warn("[Router] Preload failed:", error);
-    });
-    return loaded;
-  }
-
-  /** Whether `path` leads to the route that is already current. @internal */
-  isCurrent(path: string): boolean {
-    return this.isSameRoute(
-      untracked(() => this.currentRouteGetter()),
-      this.createRouteContext(path),
-    );
-  }
-
   /** Load the components the current route matched. */
   private preloadMatched(): Promise<void> {
     const current = untracked(() => this.currentRouteGetter());
-    return this.preloadRecords(current.matched, current.path);
+    return preloadRecords(this, current.matched, current.path);
   }
 
   /** Settles once the initial navigation committed or failed (before component loads). @internal */
@@ -2684,7 +2667,7 @@ export class SibuRouter {
   /**
    * Take the configured `scrollBehavior` into account, if the runtime can
    * actually scroll. It is called, and its position applied, by `settleScroll()`:
-   * now if the page is on screen, else once the outlets show it.
+   * now if the page is on screen, else once it has replaced the outgoing one.
    *
    * This runs *after* the route has been committed, so an exception here does
    * not merely skip scrolling — it propagates out of `navigateInternal` and the
@@ -2721,13 +2704,14 @@ export class SibuRouter {
     if (typeof g.requestAnimationFrame !== "function") return;
     if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
 
-    this.pendingScroll = { to, from, savedPosition, position: null };
+    const page = new Set(this.busyOutlets.keys());
+    this.pendingScroll = { to, from, savedPosition, page, framed: false, position: null };
     this.settleScroll();
   }
 
   /**
-   * @internal An outlet started a pass: until it calls `outletIdle()`, the page
-   * of the current route is not on screen, and a scroll waits for it.
+   * @internal An outlet started a pass: until it calls `outletIdle()`, its part
+   * of the current route is not on screen (see `settleScroll`).
    */
   outletBusy(anchor: Node, gate: PauseGate): void {
     if (this.options.scrollBehavior != null) this.busyOutlets.set(anchor, gate);
@@ -2744,14 +2728,37 @@ export class SibuRouter {
   }
 
   /**
-   * Call the `scrollBehavior` hook and schedule its position, once no outlet is
-   * still loading the page. One that is not in the document, or whose branch is
-   * paused (playing a leave), is not part of what the reader is waiting for.
+   * Call the `scrollBehavior` hook and schedule its position, once the outlets
+   * that were loading at the commit show their page. An outlet inside that page
+   * is not waited for, or a new layout would stand at the old page's position
+   * and jump when its inner page arrives, unless the scroll cannot be right
+   * without it (see `needsInnerPage`). That is decided in the next frame, before
+   * the layout is painted: an inner page that is already loaded is in by then.
+   *
+   * An outlet that is not in the document, or whose branch is paused (playing a
+   * leave), is not part of what the reader is waiting for.
    */
-  private settleScroll(): void {
+  private settleScroll(inFrame = false): void {
     const pending = this.pendingScroll;
     if (pending === null || pending.position !== null) return;
-    for (const [anchor, gate] of this.busyOutlets) if (anchor.isConnected && !gate.held()) return;
+    let innerPage = false;
+    for (const [anchor, gate] of this.busyOutlets) {
+      if (!anchor.isConnected || gate.held()) continue;
+      if (pending.page.has(anchor)) return;
+      innerPage = true;
+    }
+    if (innerPage) {
+      if (!inFrame) {
+        if (pending.framed) return;
+        pending.framed = true;
+        globalThis.requestAnimationFrame(() => {
+          pending.framed = false;
+          if (this.pendingScroll === pending) this.settleScroll(true);
+        });
+        return;
+      }
+      if (needsInnerPage(pending)) return;
+    }
 
     // ── Fallible post-commit side effect ──────────────────────────────────
     // Everything below runs AFTER `currentRouteSetter(to)`. The route and
@@ -2773,7 +2780,7 @@ export class SibuRouter {
 
     const { x, y } = position;
     pending.position = { x, y };
-    globalThis.requestAnimationFrame(() => {
+    const apply = (): void => {
       // A newer navigation committed (or the router was destroyed) meanwhile.
       if (this.pendingScroll !== pending) return;
       this.pendingScroll = null;
@@ -2785,7 +2792,10 @@ export class SibuRouter {
       } catch (error) {
         if (typeof console !== "undefined") console.error("[router] scroll failed:", error);
       }
-    });
+    };
+    // Another frame would paint the page at the old position first.
+    if (inFrame) apply();
+    else globalThis.requestAnimationFrame(apply);
   }
 
   // Component loading
@@ -3046,6 +3056,11 @@ const _routerRef = {
     else _globalRouterRef.current = router;
   },
 };
+
+// The router may come from another copy of this module, of any version from 5.0.2
+// on. Code outside `SibuRouter` therefore builds on what that version already
+// had, and calls a method added later as `router.method?.()`: with an older
+// router the feature behind it is missing, not the page.
 
 // Bumped by every `createRouter()`. Outlets read it in their tracked pass, so
 // one built before the router existed renders once it does, and one built
@@ -4019,13 +4034,14 @@ function outletProgress(anchor: Node, gate: PauseGate) {
   const end = (): void => {
     const told = router;
     router = null;
-    told?.outletIdle(anchor);
+    told?.outletIdle?.(anchor);
   };
   return {
     start: (next: SibuRouter): void => {
       if (router !== next) end();
       router = next;
-      next.outletBusy(anchor, gate);
+      // Optional, as below: the router may be of an older copy (see `_routerRef`).
+      next.outletBusy?.(anchor, gate);
     },
     done: (): void => {
       first.done();
@@ -4417,7 +4433,7 @@ export function Route(): Node {
           const waiting = () => {
             if (commitTarget(seq)) loading.start(router["options"].loading);
           };
-          if (router.needsModule(routeDef)) waiting();
+          if (router.needsModule?.(routeDef)) waiting();
 
           // Resolve *how* to build the component. This never invokes a user
           // component factory — loading and instantiating are separate
@@ -5399,8 +5415,8 @@ export function RouterLink(
       link,
       preloadOnTrigger(link, strategy, async () => {
         const router = _routerRef.current;
-        if (!router || link.hasAttribute("download") || router.isCurrent(href)) return false;
-        return router.preload(href);
+        if (!router || link.hasAttribute("download") || isCurrentTarget(router, href)) return false;
+        return preloadPath(router, href);
       }),
     );
   }
@@ -5764,6 +5780,54 @@ export function lazy(importFn: () => Promise<{ default: Component }>): LazyCompo
 }
 
 /**
+ * Load the modules of every record in `matched` at once, layouts included,
+ * without instantiating any. Never rejects: a load that fails is handed to
+ * `onError` and otherwise leaves no trace, so whoever renders the record makes
+ * an attempt of its own and reports that one's error.
+ */
+async function preloadRecords(
+  router: SibuRouter,
+  matched: readonly RouteDef[],
+  routePath: string,
+  onError: (error: unknown) => void = NOOP,
+): Promise<void> {
+  await Promise.all(
+    matched.map(async (record) => {
+      if (!("component" in record)) return;
+      try {
+        await router.preloadPlan(record, routePath);
+      } catch (error) {
+        onError(error);
+      }
+    }),
+  );
+}
+
+/**
+ * The work of `preloadRoute()` for a target already built into a path. Warns
+ * about each module that cannot be loaded; resolves whether all of them were.
+ */
+async function preloadPath(router: SibuRouter, path: string): Promise<boolean> {
+  // The records a navigation to `path` would match, `trailingSlash` applied.
+  const { matched } = router["createRouteContext"](path);
+  if (matched.length === 0 || !("component" in matched[matched.length - 1])) return true;
+  let loaded = true;
+  await preloadRecords(router, matched, path, (error) => {
+    loaded = false;
+    console.warn("[Router] Preload failed:", error);
+  });
+  return loaded;
+}
+
+/** Whether `path` leads to the route that is already current. */
+function isCurrentTarget(router: SibuRouter, path: string): boolean {
+  return router["isSameRoute"](
+    untracked(() => router["currentRouteGetter"]()),
+    router["createRouteContext"](path),
+  );
+}
+
+/**
  * Load the code of the route `to` leads to ahead of the navigation: the
  * `lazy()` modules of every record it matches, parent layouts included, all at
  * once. Nothing else happens: no guard, loader or component runs, and a route
@@ -5783,7 +5847,7 @@ export function lazy(importFn: () => Promise<{ default: Component }>): LazyCompo
 export async function preloadRoute(to: NavigationTarget): Promise<void> {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
 
-  await _routerRef.current.preload(_routerRef.current["resolvePath"](to));
+  await preloadPath(_routerRef.current, _routerRef.current["resolvePath"](to));
 }
 
 /**

@@ -145,8 +145,8 @@ scrollBehavior configured?
 scrolling primitives available?   (requestAnimationFrame AND window.scrollTo)
         ↓ no  → return without invoking the callback
         ↓ yes
-outlets on the page show the new route?
-        ↓ no  → wait until they do; a newer navigation drops the scroll
+new page in place of the outgoing one?
+        ↓ no  → wait until it is; a newer navigation drops the scroll
         ↓ yes
 invoke scrollBehavior, isolated    → throws? report, keep the navigation
         ↓
@@ -165,9 +165,17 @@ scroll (`pendingScroll`), and `settleScroll()` carries it out:
 
 - Each outlet tells the router when a pass starts (`outletBusy`) and when it
   reaches its outcome (`outletIdle`): the page, its error view, nothing to
-  render, or teardown. The scroll waits while any outlet **in the document** is
-  busy, so a layout whose nested `Outlet()` is still loading counts as loading.
-  An outlet that is detached, or whose branch is paused by a leave, does not.
+  render, or teardown. The scroll waits for the outlets that were busy **at the
+  commit**: they are the ones replacing what the reader sees, whether that is
+  `Route()` or, under a layout that stays, only its `Outlet()`. An outlet that is
+  detached, or whose branch is paused by a leave, does not count.
+- **An outlet inside the page they show is not waited for.** Otherwise a new
+  layout would stand at the old page's position while its inner page loads, and
+  then jump, even under a reader who had already scrolled. The exception is a
+  scroll that cannot be right yet (`needsInnerPage()`): the element `to.hash`
+  names is not there, or the document is too short for the saved position. That
+  is decided in the frame that first paints the layout, so an inner page whose
+  code is already loaded is in place when the hook measures.
 - With nothing to wait for, all of it happens at the commit, as it always did.
 - **The hook is called at that point too, not at the commit.** It returns
   coordinates, and coordinates only mean something in the page they are for: a
@@ -692,6 +700,17 @@ extra entries.
 clears guards, clears the component cache, and disposes mounted route content.
 After teardown no in-flight navigation can commit — enforced by the same commit
 boundary.
+
+### Two copies of the router
+
+A page can hold two copies of this module (an app's, and one bundled into a
+component library), of different versions from 5.0.2 on. They share one router,
+created by either copy, so an outlet, a link or a helper may be handed a router
+older than itself. Code outside `SibuRouter` therefore uses what 5.0.2 already
+had, and calls a method added later as optional (`router.outletBusy?.()`): with
+an older router the scroll runs at the commit and no loading view is shown for a
+`lazy()` page, but the page renders. `tests/router-older-copy.test.ts` removes
+the newer methods to check it; a method added to that contract belongs in its list.
 
 ## Navigation results
 

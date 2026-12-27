@@ -1,7 +1,7 @@
 /**
  * `scrollBehavior` and pages that are not loaded yet: the hook is called, and
- * its position applied, once the outlets show the new page. Until then the
- * outgoing page stays where the reader left it.
+ * its position applied, once the new page has replaced the outgoing one. Until
+ * then the outgoing page stays where the reader left it.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -182,44 +182,166 @@ describe("scrollBehavior with a page that is still loading", () => {
     expect(scrolls).toEqual([{ y: 321, shown: ["late"] }]);
   });
 
-  it("waits for the whole nested page, whichever outlet is loading", async () => {
-    const outer = chunk();
-    const leaf = chunk();
-    const sibling = chunk();
-    const Layout = (() => {
-      const el = document.createElement("section");
-      el.dataset.page = "layout";
-      el.appendChild(Outlet());
-      return el;
-    }) as Component;
-    await start([
-      { path: "/", component: page("home") },
-      {
-        path: "/outer",
-        lazy: () => outer.promise,
-        children: [
-          { path: "leaf", lazy: () => leaf.promise },
-          { path: "sibling", lazy: () => sibling.promise },
+  describe("nested routes", () => {
+    /** `/outer` is a lazy layout with a lazy `leaf` and `sibling`, and a `ready` page that is there at once. */
+    async function nested(options: RouterOptions = {}) {
+      const chunks = { outer: chunk(), leaf: chunk(), sibling: chunk() };
+      const Layout = (() => {
+        const el = document.createElement("section");
+        el.dataset.page = "layout";
+        el.appendChild(Outlet());
+        return el;
+      }) as Component;
+      const router = await start(
+        [
+          { path: "/", component: page("home") },
+          {
+            path: "/outer",
+            lazy: () => chunks.outer.promise,
+            children: [
+              { path: "leaf", lazy: () => chunks.leaf.promise },
+              { path: "sibling", lazy: () => chunks.sibling.promise },
+              { path: "ready", component: page("ready") },
+            ],
+          },
         ],
-      },
-    ]);
-    await navigate("/outer/leaf");
-    outer.resolve({ default: Layout });
-    await wait();
-    expect(shown()).toEqual(["layout"]);
-    expect(scrolls).toEqual([]);
-    leaf.resolve({ default: page("leaf") });
-    await wait();
-    expect(scrolls).toEqual([{ y: 0, shown: ["layout", "leaf"] }]);
+        options,
+      );
+      return {
+        ...chunks,
+        router,
+        showLayout: () => chunks.outer.resolve({ default: Layout }),
+        /** What the next import of a chunk returns. */
+        reload: (name: keyof typeof chunks) => {
+          chunks[name] = chunk();
+          return chunks[name];
+        },
+      };
+    }
 
-    // The layout is kept: only its Outlet() is loading.
-    scrolls.length = 0;
-    await navigate("/outer/sibling");
-    await wait();
-    expect(scrolls).toEqual([]);
-    sibling.resolve({ default: page("sibling") });
-    await wait();
-    expect(scrolls).toEqual([{ y: 0, shown: ["layout", "sibling"] }]);
+    it("scrolls when a new layout replaces the page, not when its inner page arrives", async () => {
+      const { showLayout, leaf } = await nested();
+      setScroll(700);
+      await navigate("/outer/leaf");
+      await wait();
+      expect(scrolls).toEqual([]);
+      showLayout();
+      await wait();
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
+
+      // The reader scrolls the layout meanwhile: the inner page leaves it there.
+      setScroll(300);
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(shown()).toEqual(["layout", "leaf"]);
+      expect(hooks).toHaveLength(1);
+      expect(scrolls).toHaveLength(1);
+      expect(window.scrollY).toBe(300);
+    });
+
+    it("waits for the inner page when the layout was already on screen", async () => {
+      const { showLayout, leaf, sibling } = await nested();
+      await navigate("/outer/leaf");
+      showLayout();
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      scrolls.length = 0;
+      await navigate("/outer/sibling");
+      await wait();
+      expect(scrolls).toEqual([]);
+      sibling.resolve({ default: page("sibling") });
+      await wait();
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout", "sibling"] }]);
+    });
+
+    it("lets an inner page that is already loaded in before the hook measures", async () => {
+      const { showLayout } = await nested();
+      await navigate("/outer/ready");
+      autoFrames = false;
+      showLayout();
+      await wait();
+      for (const frame of frames.splice(0)) frame();
+      expect(hooks).toEqual([{ to: "/outer/ready", saved: null, shown: ["layout", "ready"] }]);
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout", "ready"] }]);
+    });
+
+    it("applies the position in the frame that shows the layout", async () => {
+      const { showLayout } = await nested();
+      await navigate("/outer/leaf");
+      autoFrames = false;
+      showLayout();
+      await wait();
+      expect(scrolls).toEqual([]);
+      for (const frame of frames.splice(0)) frame();
+      expect(scrolls).toEqual([{ y: 0, shown: ["layout"] }]);
+      expect(frames).toEqual([]);
+    });
+
+    it("waits for the inner page that holds the hash target", async () => {
+      const { showLayout, leaf } = await nested();
+      await navigate("/outer/leaf#anchor-leaf");
+      showLayout();
+      await wait();
+      expect(hooks).toEqual([]);
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(hooks).toEqual([{ to: "/outer/leaf", saved: null, shown: ["layout", "leaf"] }]);
+      expect(scrolls).toHaveLength(1);
+    });
+
+    it("does not wait for the inner page when the layout holds the hash target", async () => {
+      const { outer } = await nested();
+      await navigate("/outer/leaf#in%20layout");
+      outer.resolve({
+        default: (() => {
+          const el = document.createElement("section");
+          el.dataset.page = "layout";
+          el.id = "in layout";
+          el.appendChild(Outlet());
+          return el;
+        }) as Component,
+      });
+      await wait();
+      expect(hooks.map((h) => h.shown)).toEqual([["layout"]]);
+    });
+
+    for (const [name, height, atLayout] of [
+      ["waits for the inner page while the page is too short for the saved position", 800, 0],
+      ["restores the saved position at once when the layout is tall enough", 5000, 1],
+    ] as const) {
+      it(name, async () => {
+        const root = document.documentElement;
+        const { showLayout, leaf, router, reload } = await nested();
+        await navigate("/outer/leaf");
+        showLayout();
+        leaf.resolve({ default: page("leaf") });
+        await wait();
+        setScroll(1500);
+        await navigate("/");
+        await wait();
+        hooks.length = 0;
+        scrolls.length = 0;
+
+        // Back to the same entry, with the inner page still on its way.
+        router.clearCache();
+        const again = reload("leaf");
+        Object.defineProperty(root, "scrollHeight", { value: height, configurable: true });
+        Object.defineProperty(root, "clientHeight", { value: 600, configurable: true });
+        try {
+          window.history.back();
+          await wait(30);
+          expect(shown()).toEqual(["layout"]);
+          expect(scrolls).toHaveLength(atLayout);
+          again.resolve({ default: page("leaf") });
+          await wait();
+          expect(hooks).toHaveLength(1);
+          expect(scrolls.map((s) => s.y)).toEqual([1500]);
+        } finally {
+          delete (root as unknown as Record<string, unknown>).scrollHeight;
+          delete (root as unknown as Record<string, unknown>).clientHeight;
+        }
+      });
+    }
   });
 
   it("never scrolls for a navigation that was superseded while loading", async () => {
