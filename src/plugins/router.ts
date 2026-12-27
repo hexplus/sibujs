@@ -1135,6 +1135,12 @@ class GuardManager {
  */
 type RoutePlan = { kind: "factory"; component: Component } | { kind: "deferred"; load: AsyncComponent | LazyComponent };
 
+/** An import in flight, and whether a preload started it (see `resolveModuleFactory`). */
+interface ModuleLoad {
+  promise: Promise<unknown>;
+  hint: boolean;
+}
+
 class ComponentLoader {
   private static readonly MAX_ERROR_ENTRIES = 256;
   private planCache: LRUCache<string, RoutePlan>;
@@ -1142,7 +1148,7 @@ class ComponentLoader {
   private loadingPromises = new Map<string, Promise<RoutePlan>>();
   // In-flight *module* resolutions for deferred plans, so concurrent first
   // mounts of a lazy route do not each run the loader arrow.
-  private moduleLoads = new Map<string, Promise<unknown>>();
+  private moduleLoads = new Map<string, ModuleLoad>();
   private retryDelay: number;
   // Stable per-route-definition id. Caching by the RESOLVED path (e.g.
   // /users/123) gave the cache one entry per visited URL, so parameterized
@@ -1176,8 +1182,10 @@ class ComponentLoader {
    * The loader never invokes a user component factory merely to validate its
    * return type; validation happens on the instance that will actually be
    * mounted. (LOAD-001)
+   *
+   * `hint` is set for a preload, whose failure is not recorded (see `noteError`).
    */
-  async loadPlan(route: RouteDef, routePath: string): Promise<RoutePlan> {
+  async loadPlan(route: RouteDef, routePath: string, hint = false): Promise<RoutePlan> {
     if (!("component" in route)) {
       throw new Error(`Route ${routePath} does not have a component`);
     }
@@ -1205,7 +1213,7 @@ class ComponentLoader {
       }
       return plan;
     } catch (error) {
-      if (epoch === this.epoch) this.noteError(cacheKey);
+      if (!hint && epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
       // Only its own: `clearCache()` may have made room for a newer load.
@@ -1222,7 +1230,10 @@ class ComponentLoader {
   }
 
   /**
-   * Record a load failure. Keyed by route-definition id, so the map is bounded
+   * Record a load failure, which holds back the next load of the route for
+   * `errorRetryDelay`. Only a load that something was waiting to render: a
+   * preload is a hint, and one that failed must not decide what the navigation
+   * after it shows. Keyed by route-definition id, so the map is bounded
    * by the number of route definitions; still capped defensively, evicting the
    * oldest.
    */
@@ -1291,11 +1302,17 @@ class ComponentLoader {
    * the same route imports the module once. A deferred plan is only ever a
    * module loader (see `isDeferredModule`), so a resolution that is not
    * module-shaped is a configuration error and is reported as one.
+   *
+   * A preload (`hint`) that fails concerns nobody but its caller: it is not
+   * recorded, and an instantiation that had joined its import loads the module
+   * once more, on its own, before failing.
    */
   private async resolveModuleFactory(
     plan: Extract<RoutePlan, { kind: "deferred" }>,
     route: RouteDef,
     routePath: string,
+    hint = false,
+    retry = false,
   ): Promise<Component> {
     const cacheKey = this.keyFor(route);
 
@@ -1306,16 +1323,17 @@ class ComponentLoader {
     this.assertNotHot(cacheKey);
 
     const epoch = this.epoch;
-    let pending = this.moduleLoads.get(cacheKey);
-    if (pending === undefined) {
+    let load = this.moduleLoads.get(cacheKey);
+    if (load === undefined || (retry && load.hint)) {
       // Reserved before the loader runs: one that calls `clearCache()` and asks
       // for the route again gets a load of the new epoch, not this one put back
       // after the clear. A preload it starts without clearing joins this one.
       let begin!: (load: unknown) => void;
-      pending = new Promise<unknown>((resolve) => {
+      const promise = new Promise<unknown>((resolve) => {
         begin = resolve;
       });
-      this.moduleLoads.set(cacheKey, pending);
+      load = { promise, hint };
+      this.moduleLoads.set(cacheKey, load);
       try {
         begin(plan.load());
       } catch (error) {
@@ -1325,18 +1343,26 @@ class ComponentLoader {
 
     let resolved: unknown;
     try {
-      resolved = await pending;
+      resolved = await load.promise;
     } catch (error) {
-      if (epoch === this.epoch) this.noteError(cacheKey);
+      if (!hint && !retry && load.hint) {
+        this.dropLoad(cacheKey, load);
+        return this.resolveModuleFactory(plan, route, routePath, false, true);
+      }
+      if (!hint && epoch === this.epoch) this.noteError(cacheKey);
       throw error;
     } finally {
-      // Only this one: `clearCache()` may have made room for a newer load.
-      if (this.moduleLoads.get(cacheKey) === pending) this.moduleLoads.delete(cacheKey);
+      this.dropLoad(cacheKey, load);
     }
 
     const factory = this.extractFactory(resolved, routePath);
     if (epoch === this.epoch) this.planCache.set(cacheKey, { kind: "factory", component: factory });
     return factory;
+  }
+
+  /** Forget a settled import. Only that one: `clearCache()` or a retry may have made room for a newer load. */
+  private dropLoad(cacheKey: string, load: ModuleLoad): void {
+    if (this.moduleLoads.get(cacheKey) === load) this.moduleLoads.delete(cacheKey);
   }
 
   /**
@@ -1474,9 +1500,11 @@ class ComponentLoader {
    *
    * Deferred module resolution caches the component factory the module exports
    * **without invoking it**. (LOAD-004)
+   *
+   * Rejects when the module cannot be loaded, and leaves no trace of that.
    */
   async preloadPlan(route: RouteDef, routePath: string): Promise<void> {
-    const plan = await this.loadPlan(route, routePath);
+    const plan = await this.loadPlan(route, routePath, true);
     // A directly supplied factory — synchronous, `async`, or plain
     // promise-returning — has no separately loadable code. Invoking it to
     // "warm" anything would run application code and create an instance, which
@@ -1485,7 +1513,7 @@ class ComponentLoader {
 
     // Import the module and cache its factory *uninvoked*. Shares the in-flight
     // load with any concurrent navigation to the same route.
-    await this.resolveModuleFactory(plan, route, routePath);
+    await this.resolveModuleFactory(plan, route, routePath, true);
   }
 
   private isThenable(value: unknown): boolean {
@@ -1754,20 +1782,34 @@ export class SibuRouter {
     }
   }
 
-  /** Load the component of every record the current route matched, without instantiating any. */
-  private async preloadMatched(): Promise<void> {
+  /**
+   * Load the modules of every record in `matched` at once, layouts included,
+   * without instantiating any. Never rejects: a load that fails is handed to
+   * `onError` and otherwise leaves no trace, so whoever renders the record
+   * makes an attempt of its own and reports that one's error.
+   * @internal
+   */
+  async preloadRecords(
+    matched: readonly RouteDef[],
+    routePath: string,
+    onError: (error: unknown) => void = NOOP,
+  ): Promise<void> {
+    await Promise.all(
+      matched.map(async (record) => {
+        if (!("component" in record)) return;
+        try {
+          await this.loader.preloadPlan(record, routePath);
+        } catch (error) {
+          onError(error);
+        }
+      }),
+    );
+  }
+
+  /** Load the components the current route matched. */
+  private preloadMatched(): Promise<void> {
     const current = untracked(() => this.currentRouteGetter());
-    for (const record of current.matched) {
-      if ("redirect" in record) continue;
-      try {
-        await this.loader.preloadPlan(record, current.path);
-      } catch {
-        // The outlet reports a failed load when it renders. Its own attempt
-        // must see the ORIGINAL failure, not this one's "failed recently"
-        // throttle entry, so the attempt made here leaves no trace.
-        this.loader.clearErrors();
-      }
-    }
+    return this.preloadRecords(current.matched, current.path);
   }
 
   /** Settles once the initial navigation committed or failed (before component loads). @internal */
@@ -5418,20 +5460,33 @@ export function lazy(importFn: () => Promise<{ default: Component }>): LazyCompo
 }
 
 /**
- * Preloads a route component
+ * Load the code of the route `to` leads to ahead of the navigation: the
+ * `lazy()` modules of every record it matches, parent layouts included, all at
+ * once. Nothing else happens: no guard, loader or component runs, and a route
+ * whose component is a plain factory has nothing to load.
+ *
+ * It is a hint. A module that cannot be loaded is reported with
+ * `console.warn()` and the promise still resolves. The failure is not
+ * remembered: the next navigation loads the module as if nothing had happened,
+ * without waiting for `errorRetryDelay`, and a navigation that was already
+ * waiting for the failed load tries once on its own before it shows an error.
+ *
+ * @param to Path string or location descriptor. One that matches no route, or
+ * a `redirect` record, loads nothing.
+ * @returns A promise that settles once every load has settled. It rejects only
+ * when no router exists or `to` cannot be built into a path.
  */
 export async function preloadRoute(to: NavigationTarget): Promise<void> {
   if (!_routerRef.current) throw new Error("Router not initialized. Call createRouter() first.");
 
   const path = _routerRef.current["resolvePath"](to);
-  const match = _routerRef.current["matcher"].match(path.split("?")[0].split("#")[0]);
+  // The records a navigation to `to` would match, `trailingSlash` applied.
+  const { matched } = _routerRef.current["createRouteContext"](path);
 
-  if (match && "component" in match.route) {
-    try {
-      await _routerRef.current.preloadPlan(match.route, path);
-    } catch (error) {
+  if (matched.length > 0 && "component" in matched[matched.length - 1]) {
+    await _routerRef.current.preloadRecords(matched, path, (error) => {
       console.warn("[Router] Preload failed:", error);
-    }
+    });
   }
 }
 

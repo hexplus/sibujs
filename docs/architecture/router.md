@@ -718,8 +718,33 @@ component returns the wrong thing or throws while building. Those surface during
 real instantiation, through the route's normal error handling.
 
 A **module-load** failure is different and is still reported: importing a lazy
-route's module can genuinely fail during preload, and that error follows the
-existing retry/error policy. A failed preload never changes the current route.
+route's module can genuinely fail during preload. `preloadRoute()` reports it
+with `console.warn()` and resolves; see the next section for what it means to
+the navigation that follows.
+
+### A failed preload leaves no trace
+
+A preload is a hint. If it fails, the next navigation behaves as if it had never
+happened:
+
+| Situation | What happens |
+|---|---|
+| a navigation after a failed preload | starts a fresh load at once |
+| a navigation waiting for the preload that fails | loads the module once more on its own; only that attempt's error reaches the error view |
+| a navigation after a failed **navigation** | refused for `errorRetryDelay` (1000 ms by default), as is a preload in that window |
+
+The rule lives in `ComponentLoader`: only a load that something was waiting to
+render is recorded in the error cache. An import carries a `hint` flag while it
+is in flight, which is how a navigation that joined it knows whose failure it is
+looking at. A preload that succeeds is still the only import: whoever asks for
+the module meanwhile joins it.
+
+### Nested routes
+
+Every record the target matches is preloaded, parent layouts included, and all
+of them at once: a layout and its page are separate chunks, and the page cannot
+be shown without the layout. A record that fails does not stop the others.
+`routerReady()` loads the current route's records the same way.
 
 ## Navigation target policy
 

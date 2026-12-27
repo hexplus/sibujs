@@ -169,6 +169,9 @@ describe("router: a load from before clearCache()", () => {
     };
     const router = createRouter([route as never], { mode: "memory" } as never);
     const load = () => router.preloadPlan(route as never, "/page");
+    /** The load of a real navigation: only its failures are held against the next one. */
+    const render = async () =>
+      router.instantiateComponent(await router.loadPlan(route as never, "/page"), route as never, "/page");
     const cached = async () => {
       const plan = (await router.loadPlan(route as never, "/page")) as { kind: string; component?: unknown };
       return plan.kind === "factory" ? plan.component : plan.kind;
@@ -186,7 +189,7 @@ describe("router: a load from before clearCache()", () => {
       expect(requests.length - base).toBe(2);
       return { old, newer, a: requests[base], b: requests[base + 1] };
     };
-    return { router, requests, load, cached, twoLoads };
+    return { router, requests, load, render, cached, twoLoads };
   }
 
   for (const order of ["old last", "old first"]) {
@@ -225,13 +228,13 @@ describe("router: a load from before clearCache()", () => {
   });
 
   it("keeps the backoff after a failure of the current load", async () => {
-    const { router, requests, load } = setup();
-    const first = load();
+    const { router, requests, render } = setup();
+    const first = render();
     first.catch(() => {});
     await tick();
     requests[0].reject(new Error("down"));
     await expect(first).rejects.toThrow("down");
-    await expect(load()).rejects.toThrow("failed recently");
+    await expect(render()).rejects.toThrow("failed recently");
     expect(requests).toHaveLength(1);
     router.destroy();
   });

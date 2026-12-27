@@ -6,6 +6,25 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A `preloadRoute()` that failed broke the navigation after it: for
+  `errorRetryDelay` (1000 ms by default) the route showed the "Route Error" view
+  without trying to load anything. A preload is a hint, so its failure is no
+  longer recorded: the next navigation starts a fresh load, and one that was
+  already waiting for the failed preload loads the module once on its own before
+  it shows an error. The failure of a real navigation still holds back the next
+  attempt as before. The load `routerReady()` starts follows the same rule, and
+  no longer clears the recorded failures of other routes when it fails.
+- `preloadRoute()` loaded only the last record of a nested route. It now loads
+  the `lazy()` modules of every record the target matches, parent layouts
+  included, all at once. `routerReady()` also loads them at once instead of one
+  after another.
+- `preloadRoute("/page/")` loaded nothing under `trailingSlash: "ignore"`. The
+  target is now matched as `navigate()` matches it.
+
 ## [5.4.0] - 2026-12-26
 
 ### Upgrade notes
