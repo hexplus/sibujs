@@ -145,6 +145,9 @@ scrollBehavior configured?
 scrolling primitives available?   (requestAnimationFrame AND window.scrollTo)
         ↓ no  → return without invoking the callback
         ↓ yes
+outlets on the page show the new route?
+        ↓ no  → wait until they do; a newer navigation drops the scroll
+        ↓ yes
 invoke scrollBehavior, isolated    → throws? report, keep the navigation
         ↓
 position returned?
@@ -152,6 +155,34 @@ position returned?
         ↓ yes
 schedule the scroll, isolated      → throws? report, no uncaught async error
 ```
+
+#### The scroll waits for the page
+
+A navigation commits before a page that is not loaded yet is on screen, and the
+outgoing page stays until then. Scrolling at the commit moved *that* page, and a
+position restored on Back was cut to its height. So the commit only records the
+scroll (`pendingScroll`), and `settleScroll()` carries it out:
+
+- Each outlet tells the router when a pass starts (`outletBusy`) and when it
+  reaches its outcome (`outletIdle`): the page, its error view, nothing to
+  render, or teardown. The scroll waits while any outlet **in the document** is
+  busy, so a layout whose nested `Outlet()` is still loading counts as loading.
+  An outlet that is detached, or whose branch is paused by a leave, does not.
+- With nothing to wait for, all of it happens at the commit, as it always did.
+- **The hook is called at that point too, not at the commit.** It returns
+  coordinates, and coordinates only mean something in the page they are for: a
+  hook can look up the element `to.hash` names, which was impossible before. The
+  cost is that it can no longer read the outgoing page.
+- The position is applied in the next animation frame, which comes before the
+  new page's first paint.
+- A newer navigation that commits clears the pending scroll, whether it was
+  waiting for its page or for its frame. One that is refused by a guard changes
+  nothing: the page being loaded is still the one the reader will see.
+- While a scroll is pending, the viewport's position belongs to the previous
+  page, so it is not saved as the position of the entry being left.
+
+Work a page does on its own after it is inserted (`Suspense`, a core `lazy()`
+component, a request) is not waited for.
 
 The environment guard deliberately runs **before** the callback. A
 `scrollBehavior` implementation is browser code — it may read `window.scrollY`,
@@ -474,6 +505,35 @@ time ownership is checked.
 
 Teardown marks the outlet torn and advances the generation *before* releasing
 anything, so every pending continuation permanently loses ownership.
+
+#### The loading view
+
+`Route()` shows a loading view (`RouterOptions.loading`) while a pass waits for
+its page. `Outlet()` and `KeepAliveRoute()` show none.
+
+| What the pass waits for | How it is known |
+|---|---|
+| a `lazy()` module not imported yet | the brand and the plan cache, before asking for it |
+| a component building its element asynchronously | the component returned a promise |
+| nothing: a synchronous component, a module already imported or preloaded | no view, and no timer |
+
+Neither is read from the component's source. The view is built after the delay
+(200 ms by default) and only if the wait is still on. Its owner is nested under
+the outlet's, like a `Suspense` fallback's, and there is one way out: `stop()`,
+called at the start of every pass, before the page or the error view is
+inserted, and in the outlet's teardown. A server render ignores the delay: what
+is not there when it is serialized is not in the markup.
+
+The default element stays in the document flow, before the outgoing page, and
+has no styles. The alternatives were worse as a default: an inline `position`
+wins over the rules applications wrote for `.route-loading`; taken out of the
+flow without a background it would cover the text of the outgoing page; and after
+that page it would often be off screen. The delay is what keeps short waits from
+moving anything. For long ones:
+
+```css
+.route-loading { position: fixed; top: 0; left: 0; right: 0; }
+```
 
 #### Loading and instantiating are separate
 

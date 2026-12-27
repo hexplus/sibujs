@@ -8,8 +8,55 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- No API removals. Two defaults of the router changed what an existing app sees:
+  - The "Loading..." view of `Route()` appears after 200 ms instead of at once.
+    `createRouter(routes, { loading: { delay: 0 } })` brings the old timing back.
+  - `scrollBehavior` is called when the new page is on screen, not when the
+    navigation commits. For a page that is already loaded that is the same
+    moment, give or take a microtask; for a lazy one it is when it arrives. A
+    hook that read the outgoing page (`window.scrollY`, an element of it) now
+    sees the new one, and a navigation replaced while its page was loading no
+    longer calls it.
+
+### Added
+
+- Router option `loading`, for what `Route()` shows while a page is on its way:
+  `false` shows nothing, `{ delay }` sets how long a wait may last without
+  showing anything (200 ms by default, `0` for none) and `{ render }` builds your
+  own element. The element is disposed when the page or its error view is shown,
+  when a newer navigation replaces this one, and with the outlet. New type:
+  `RouteLoadingOptions`.
+
+### Changed
+
+- The default loading view waits 200 ms, so a page that arrives sooner shows
+  none and moves nothing. It keeps its markup, class names (`route-loading`,
+  `route-loading-spinner`, `route-loading-text`) and `role="status"`, and is
+  still in the document flow, before the outgoing page: the framework ships no
+  visual styles, an inline `position` would win over the rules applications
+  already have for those classes, and an unstyled overlay would cover the text
+  under it. To keep the outgoing page still during a long wait too, give
+  `.route-loading` a `position: fixed`, or pass `loading.render` or `false`.
+- `scrollBehavior` is called, and its position applied, once the outlets show the
+  new page, before it is painted. It can measure that page, such as the element
+  `to.hash` names.
+
 ### Fixed
 
+- With a page that was not loaded yet, `scrollBehavior` moved the outgoing page:
+  it jumped to the top (or to the saved position) while the new page was still
+  loading, and Back could not restore a position the outgoing page was too short
+  for. A navigation replaced while its page was loading no longer scrolls, and
+  the entry it left behind no longer records the previous page's position.
+- The loading view was inserted, and removed again, for a page that was already
+  loaded or preloaded. It now depends on what has to be waited for (a `lazy()`
+  module not imported yet, a component that returned a promise), not on how the
+  source of the component reads, which also missed `lazy()` loaders and
+  components that return a promise without being `async`.
+- The loading view stayed on screen after going back to the page that was still
+  shown while the next one was loading.
 - A `preloadRoute()` that failed broke the navigation after it: for
   `errorRetryDelay` (1000 ms by default) the route showed the "Route Error" view
   without trying to load anything. A preload is a hint, so its failure is no

@@ -7,7 +7,7 @@ import { beginLoading, registerNodesRange } from "../core/rendering/range";
 import { appendChildren, resolveClassValue, type TagEventHandlers, type TagProps } from "../core/rendering/tagFactory";
 import type { NodeChildren, Component as PublicComponent } from "../core/rendering/types";
 import { signal } from "../core/signals/signal";
-import { getRequestStore } from "../core/ssr-context";
+import { getRequestStore, isServer } from "../core/ssr-context";
 import { recordServerHead } from "../platform/serverHead";
 import { bindAttribute } from "../reactivity/bindAttribute";
 import {
@@ -495,8 +495,18 @@ export interface RouterOptions {
    * - In a runtime without the required scrolling primitives
    *   (`requestAnimationFrame` and `window.scrollTo`) the hook is **not invoked
    *   at all** — it is browser code, and its result would be discarded anyway.
-   * - It runs *after* the route and history have committed. An exception it
-   *   throws is reported to the console but never retroactively fails an
+   * - It runs *after* the route and history have committed, and once the
+   *   outlets on the page show the new route: with a page that is still loading
+   *   (a `lazy()` chunk, an async component, a nested `Outlet()`), that is when
+   *   it arrives, not when the navigation resolves. Until then the outgoing page
+   *   is on screen and stays where it is. So the hook can measure the new page
+   *   (the element `to.hash` names, say), and the position it returns is
+   *   applied before that page is painted. The error view of a page that failed
+   *   counts as the page. Work the page itself does later (`Suspense`, a core
+   *   `lazy()` component, a request) is not waited for.
+   * - It is not called for a navigation that a newer one replaced before its
+   *   page was shown, and a position not applied yet is dropped with it.
+   * - An exception it throws is reported to the console but never retroactively fails an
    *   already-committed navigation: `NavigationResult.success` stays `true` and
    *   `currentRoute` stays authoritative.
    * - Returning a falsy value means "do not scroll" and is not an error.
@@ -520,6 +530,18 @@ export interface RouterOptions {
   readonly errorRetryDelay?: number;
   readonly preloadStrategy?: "none" | "hover" | "visible";
   /**
+   * What `Route()` shows while the page of a navigation is on its way: a
+   * `lazy()` module being imported, or an async component building its element.
+   * A page that is already available shows nothing, and an outgoing page stays
+   * on screen until the new one is ready.
+   *
+   * By default, after 200 ms, a `<div class="route-loading" role="status">`
+   * without any styles, inserted before the outgoing page. `false` shows
+   * nothing; see {@link RouteLoadingOptions} for the delay and your own element.
+   * `Outlet()` and `KeepAliveRoute()` show no loading view.
+   */
+  readonly loading?: false | RouteLoadingOptions;
+  /**
    * Which routes a `KeepAliveRoute()` outlet caches.
    * - `true` (or omitted): cache all routes
    * - `false`: cache none (the outlet renders like `Route()`), unless the
@@ -538,6 +560,24 @@ export interface RouterOptions {
   readonly head?: RouterHeadOptions;
 }
 
+/** The loading view of `Route()`; see {@link RouterOptions.loading}. */
+export interface RouteLoadingOptions {
+  /**
+   * Milliseconds to wait before showing the view (default 200): a page that
+   * arrives sooner shows none. `0` shows it at once. Not applied on a server.
+   */
+  readonly delay?: number;
+  /**
+   * Builds the element to show instead of the default one. Called each time a
+   * view is shown; `route()` in it is the route being loaded. The element is
+   * disposed when the page or its error view is shown, when a newer navigation
+   * replaces this one, and with the outlet. It is inserted in the document flow
+   * before the outgoing page: position it (`position: fixed`, say) to keep that
+   * page from moving, and give it a `role="status"` with a text.
+   */
+  readonly render?: () => Element;
+}
+
 export type ScrollBehavior = (
   to: RouteContext,
   from: RouteContext,
@@ -547,6 +587,15 @@ export type ScrollBehavior = (
 export interface ScrollPosition {
   readonly x: number;
   readonly y: number;
+}
+
+/** A committed navigation's scroll (see `SibuRouter.settleScroll`). */
+interface PendingScroll {
+  to: RouteContext;
+  from: RouteContext;
+  savedPosition: ScrollPosition | null;
+  /** What the hook returned, waiting for the next frame; `null` until it is called. */
+  position: ScrollPosition | null;
 }
 
 /**
@@ -1221,6 +1270,15 @@ class ComponentLoader {
     }
   }
 
+  /** Whether rendering `route` has to import a module first. Decided by the `lazy()` brand and the cache. */
+  needsModule(route: RouteDef): boolean {
+    return (
+      "component" in route &&
+      this.isDeferredModule(route.component) &&
+      this.planCache.get(this.keyFor(route))?.kind !== "factory"
+    );
+  }
+
   /** Reject early while a recent load failure for this route is still hot. */
   private assertNotHot(cacheKey: string): void {
     const errorInfo = this.errorCache.get(cacheKey);
@@ -1428,7 +1486,11 @@ class ComponentLoader {
       const result = scope?.adopt ? inScope(scope.adopt, build) : build();
       // Runtime thenable detection on the *real* invocation — never a second,
       // speculative call made only to classify. (RC-003)
-      const value = this.isThenable(result) ? await (result as unknown as Promise<Element>) : result;
+      let value: Element = result;
+      if (this.isThenable(result)) {
+        scope?.waiting?.();
+        value = await (result as unknown as Promise<Element>);
+      }
       if (this.isElement(value)) {
         ok = true;
         return value;
@@ -1629,6 +1691,12 @@ export class SibuRouter {
   private readonly scrollPositions = new Map<string, ScrollPosition>();
   private scrollKeySeq = 0;
   private readonly scrollKeyPrefix = Date.now().toString(36);
+
+  // The scroll of the committed navigation, from its commit until it is applied
+  // or dropped, and the outlets that have not shown that navigation's page yet
+  // (tracked only with a `scrollBehavior`), each with its pause gate.
+  private pendingScroll: PendingScroll | null = null;
+  private readonly busyOutlets = new Map<Node, PauseGate>();
 
   // The browser moves first on Back / Forward (and on a fragment change), and
   // the guards answer later. While `away`, it is on an entry no navigation has
@@ -1930,9 +1998,18 @@ export class SibuRouter {
     return `${this.scrollKeyPrefix}.${(++this.scrollKeySeq).toString(36)}`;
   }
 
-  /** Record the current scroll position under the current entry's key. */
+  /**
+   * Record the current scroll position under the current entry's key. While that
+   * entry's own scroll is pending, the viewport still has the previous page's
+   * position: the entry gets the one it was about to scroll to or, when its page
+   * was never shown, keeps what it had.
+   */
   private saveScrollPosition(): void {
     if (this.scrollEntryKey === null) return;
+    if (this.pendingScroll !== null) {
+      if (this.pendingScroll.position) this.scrollPositions.set(this.scrollEntryKey, this.pendingScroll.position);
+      return;
+    }
     this.scrollPositions.set(this.scrollEntryKey, { x: window.scrollX, y: window.scrollY });
   }
 
@@ -2349,6 +2426,11 @@ export class SibuRouter {
     // right to commit into the DOM.
     if (!options.initialResolution) this.navEpoch++;
 
+    // This navigation replaces the one whose scroll may still be pending. Before
+    // the route changes: that runs the outlets, and one that has nothing to load
+    // would settle the old scroll.
+    this.pendingScroll = null;
+
     // Update current route
     this.currentRouteSetter(to);
 
@@ -2558,7 +2640,9 @@ export class SibuRouter {
   }
 
   /**
-   * Apply the configured `scrollBehavior`, if the runtime can actually scroll.
+   * Take the configured `scrollBehavior` into account, if the runtime can
+   * actually scroll. It is called, and its position applied, by `settleScroll()`:
+   * now if the page is on screen, else once the outlets show it.
    *
    * This runs *after* the route has been committed, so an exception here does
    * not merely skip scrolling — it propagates out of `navigateInternal` and the
@@ -2577,8 +2661,7 @@ export class SibuRouter {
    * reject a bare call with "Illegal invocation".
    */
   private handleScrollBehavior(to: RouteContext, from: RouteContext, savedPosition: ScrollPosition | null): void {
-    const scrollBehavior = this.options.scrollBehavior;
-    if (!scrollBehavior) return;
+    if (!this.options.scrollBehavior) return;
 
     // ── Environment guard, BEFORE the user callback ───────────────────────
     // A `scrollBehavior` implementation is browser code by definition — it may
@@ -2596,6 +2679,38 @@ export class SibuRouter {
     if (typeof g.requestAnimationFrame !== "function") return;
     if (typeof window === "undefined" || typeof window.scrollTo !== "function") return;
 
+    this.pendingScroll = { to, from, savedPosition, position: null };
+    this.settleScroll();
+  }
+
+  /**
+   * @internal An outlet started a pass: until it calls `outletIdle()`, the page
+   * of the current route is not on screen, and a scroll waits for it.
+   */
+  outletBusy(anchor: Node, gate: PauseGate): void {
+    if (this.options.scrollBehavior != null) this.busyOutlets.set(anchor, gate);
+  }
+
+  /**
+   * @internal The outlet's pass reached its outcome (or the outlet is gone). The
+   * scroll is looked at a microtask later: the page's own nested outlets are in
+   * place by then, a `destroyRouter()` tearing the outlets down is over, and it
+   * is still before the page is painted.
+   */
+  outletIdle(anchor: Node): void {
+    if (this.busyOutlets.delete(anchor) && this.pendingScroll !== null) queueMicrotask(() => this.settleScroll());
+  }
+
+  /**
+   * Call the `scrollBehavior` hook and schedule its position, once no outlet is
+   * still loading the page. One that is not in the document, or whose branch is
+   * paused (playing a leave), is not part of what the reader is waiting for.
+   */
+  private settleScroll(): void {
+    const pending = this.pendingScroll;
+    if (pending === null || pending.position !== null) return;
+    for (const [anchor, gate] of this.busyOutlets) if (anchor.isConnected && !gate.held()) return;
+
     // ── Fallible post-commit side effect ──────────────────────────────────
     // Everything below runs AFTER `currentRouteSetter(to)`. The route and
     // history are already authoritative, so an exception escaping here would
@@ -2603,17 +2718,23 @@ export class SibuRouter {
     // navigation that demonstrably succeeded — router state and the reported
     // result would disagree. Scrolling correctness is not navigation
     // correctness: report the failure and leave the navigation alone.
-    let position: { x: number; y: number } | null | undefined;
+    let position: ScrollPosition | null | undefined;
     try {
-      position = scrollBehavior(to, from, savedPosition);
+      position = this.options.scrollBehavior(pending.to, pending.from, pending.savedPosition);
     } catch (error) {
       if (typeof console !== "undefined") console.error("[router] scrollBehavior failed:", error);
+    }
+    if (!position) {
+      this.pendingScroll = null;
       return;
     }
-    if (!position) return;
 
     const { x, y } = position;
-    g.requestAnimationFrame(() => {
+    pending.position = { x, y };
+    globalThis.requestAnimationFrame(() => {
+      // A newer navigation committed (or the router was destroyed) meanwhile.
+      if (this.pendingScroll !== pending) return;
+      this.pendingScroll = null;
       // Isolated separately: this runs on a frame callback, outside the
       // navigation promise entirely, so an exception here has no catcher at
       // all — it would surface as an uncaught async error.
@@ -2652,6 +2773,11 @@ export class SibuRouter {
     scope?: RouteScope,
   ): Promise<Element> {
     return prerenderWait(this.loader.instantiate(plan, route, routePath, scope), `router:render ${route.path}`);
+  }
+
+  /** @internal Whether rendering `route` has to import a module first. */
+  needsModule(route: RouteDef): boolean {
+    return this.loader.needsModule(route);
   }
 
   /** Resolve a route's module/factory without creating any component instance. */
@@ -2749,6 +2875,8 @@ export class SibuRouter {
     this.withdrawServerHead = null;
     this.serverHeadRoute = null;
     this.scrollPositions.clear();
+    this.pendingScroll = null;
+    this.busyOutlets.clear();
     // Nothing is left to wait for. The waiting outlets are let go, not settled:
     // a router that replaces this one runs them again.
     endBootstrap(untracked(() => this.currentRouteGetter()));
@@ -3098,6 +3226,8 @@ class RouteScope {
   gate: PauseGate | null = null;
   /** Whether the outlet pass this instance is for is still the current one. */
   current: (() => boolean) | null = null;
+  /** Called when the component turns out to be async: its element is still to come. */
+  waiting: (() => void) | null = null;
   /**
    * The instance's structural owner, nested under the outlet's: its factory
    * runs as it, so what it creates is paused with the branch holding the
@@ -3495,12 +3625,14 @@ async function instantiateScoped(
   gate: PauseGate | null = null,
   current: (() => boolean) | null = null,
   depth = 0,
+  waiting: (() => void) | null = null,
 ): Promise<Element> {
   const scope = new RouteScope(route);
   scope.depth = depth;
   scope.adopt = adopt;
   scope.gate = gate;
   scope.current = current;
+  scope.waiting = waiting;
   // The instance's lifecycle: created now, under the outlet's structural
   // owner (re-entered explicitly — this runs after an `await`), and ended
   // with the instance, not with whatever shell encloses the outlet.
@@ -3835,6 +3967,147 @@ function instanceKey(owner: RouteDef, records: readonly RouteDef[], route: Route
 }
 
 /**
+ * `beginLoading()` for an outlet, which also tells the router while a pass is on
+ * its way to an outcome: `start()` at the beginning of each pass, `done()` once
+ * its page (or what stands for it) is in place, `cancel()` when nothing will be.
+ */
+function outletProgress(anchor: Node, gate: PauseGate) {
+  const first = beginLoading(anchor);
+  let router: SibuRouter | null = null;
+  const end = (): void => {
+    const told = router;
+    router = null;
+    told?.outletIdle(anchor);
+  };
+  return {
+    start: (next: SibuRouter): void => {
+      if (router !== next) end();
+      router = next;
+      next.outletBusy(anchor, gate);
+    },
+    done: (): void => {
+      first.done();
+      end();
+    },
+    cancel: (): void => {
+      first.cancel();
+      end();
+    },
+  };
+}
+
+/** Milliseconds `Route()` waits for a page before it shows a loading view. */
+const LOADING_DELAY = 200;
+
+/**
+ * The default loading view. Unstyled, and in the document flow: the framework
+ * ships no visual styles, and an inline `position` would win over the rules
+ * applications write for these class names.
+ */
+function defaultLoadingView(): Element {
+  const view = document.createElement("div");
+  view.className = "route-loading";
+  view.setAttribute("role", "status");
+  view.setAttribute("aria-label", "Loading route");
+
+  const spinner = document.createElement("div");
+  spinner.className = "route-loading-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+
+  const text = document.createElement("span");
+  text.textContent = "Loading...";
+  text.className = "route-loading-text";
+
+  view.appendChild(spinner);
+  view.appendChild(text);
+  return view;
+}
+
+/** An outlet's loading view (see `RouterOptions.loading`). */
+interface LoadingView {
+  /** The pass waits for its page: show the view, once the delay has passed. Once per wait. */
+  start(options: RouterOptions["loading"]): void;
+  /** The wait is over: the view is disposed and removed, or never shown. Runs application code. */
+  stop(): void;
+  /** The view on screen, if any. */
+  node(): Node | null;
+}
+
+function loadingView(anchor: Node, gate: PauseGate): LoadingView {
+  let node: Node | null = null;
+  let owner: StructuralBinding | null = null;
+  // The wait in progress. Compared by identity, so a timer or a `render()` that
+  // outlived its wait knows.
+  let wait: { timer?: ReturnType<typeof setTimeout> } | null = null;
+
+  // In the outlet's owner scope: a delayed view is built from a timer.
+  const show = bindOwnerScope((current: object, render: () => Element): void => {
+    if (wait !== current || !anchor.parentNode) return;
+    // The view's own lifecycle, nested under the branch holding the outlet, as
+    // the fallback of a `Suspense` is; `stop()` ends it.
+    const lifecycle = gate.run(() => structuralBinding(NOOP));
+    owner = lifecycle;
+    let view: Element | null = null;
+    try {
+      // Untracked: the outlet's pass may be the caller, and what the view reads
+      // is no dependency of it.
+      const [built, end] = untracked(() => lifecycle.run(() => openDisposerTransaction(render)));
+      const valid = (built as Node | null)?.nodeType === 1;
+      end(valid);
+      if (!valid) throw new TypeError("`loading.render` must return an Element");
+      view = built;
+    } catch (error) {
+      console.error("[Route] Loading view failed:", error);
+    }
+    // `render()` is application code: it may have ended the wait.
+    const parent = wait === current ? anchor.parentNode : null;
+    if (view === null || !parent) {
+      if (view) dispose(view);
+      if (owner === lifecycle) owner = null;
+      lifecycle.stop();
+      return;
+    }
+    // Recorded before the insertion, as a page is.
+    node = view;
+    parent.insertBefore(view, anchor.nextSibling);
+  });
+
+  return {
+    start: (options) => {
+      // Adopting server markup: the server's rendered route stays on screen
+      // while its chunk loads, instead of a loading view beside it.
+      if (wait !== null || options === false || isHydrating()) return;
+      const current: { timer?: ReturnType<typeof setTimeout> } = {};
+      wait = current;
+      const render = options?.render ?? defaultLoadingView;
+      // A server render has no later: what is not there when it is serialized
+      // is not in the markup.
+      const delay = isServer() ? 0 : (options?.delay ?? LOADING_DELAY);
+      // A branch paused when the delay ends keeps what it shows.
+      if (delay > 0) current.timer = setTimeout(() => whenActive(gate, () => show(current, render)), delay);
+      else show(current, render);
+    },
+    stop: () => {
+      clearTimeout(wait?.timer);
+      wait = null;
+      const view = node;
+      const lifecycle = owner;
+      node = null;
+      owner = null;
+      if (view === null && lifecycle === null) return;
+      untracked(() => {
+        if (view) {
+          dispose(view);
+          view.parentNode?.removeChild(view);
+        }
+        lifecycle?.stop();
+      });
+    },
+    node: () => node,
+  };
+}
+
+/**
  * The route outlet: renders whichever component matches the current route, and
  * swaps it when the top-level matched record or its instance key changes. By
  * default the key is that record's own path params, so `/records/1` →
@@ -3859,8 +4132,8 @@ export function Route(): Node {
   const frozen = captureFrozen();
   const gate = pauseGate(frozen);
   let currentNode: Node | null = null;
-  let loadingNode: Node | null = null;
   let errorNode: Node | null = null;
+  const loading = loadingView(anchor, gate);
   // Monotonic navigation sequence. Every update() invocation claims the next
   // number; after an `await`, a resolution only commits if it is still the
   // latest. This replaces the old `isUpdating` / `pendingUpdate` flags, which
@@ -3881,7 +4154,7 @@ export function Route(): Node {
   // its error view or a terminal empty outcome — never when a pass merely
   // returns (superseded, detached and waiting to be attached, cancelled) — or
   // until teardown. Later navigations never make it pending again.
-  const loaded = beginLoading(anchor);
+  const loaded = outletProgress(anchor, gate);
   // Settles a pass that has nothing to show (see `settleEmpty`).
   const empty = outletWait(() => loaded.done());
 
@@ -3909,8 +4182,12 @@ export function Route(): Node {
     node.parentNode?.removeChild(node);
   };
 
+  /** Whether there is anything to take off the screen before a new view goes in. */
+  const occupied = () => currentNode !== null || loading.node() !== null || errorNode !== null;
+
   const cleanupNodes = () => {
-    [currentNode, loadingNode, errorNode].forEach((node) => {
+    loading.stop();
+    [currentNode, errorNode].forEach((node) => {
       if (!node) return;
       // Run reactive disposers attached during route render BEFORE detaching.
       // Without dispose(), every effect/binding/listener inside the route
@@ -3921,39 +4198,7 @@ export function Route(): Node {
       }
     });
     currentNode = null;
-    loadingNode = null;
     errorNode = null;
-  };
-
-  const showLoading = () => {
-    // Adopting server markup: the server's rendered route stays on screen
-    // while its chunk loads, instead of a spinner beside it.
-    if (!loadingNode && anchor.parentNode && !isHydrating()) {
-      loadingNode = document.createElement("div");
-      (loadingNode as HTMLElement).className = "route-loading";
-      (loadingNode as HTMLElement).setAttribute("role", "status");
-      (loadingNode as HTMLElement).setAttribute("aria-label", "Loading route");
-
-      const spinner = document.createElement("div");
-      spinner.className = "route-loading-spinner";
-      spinner.setAttribute("aria-hidden", "true");
-
-      const text = document.createElement("span");
-      text.textContent = "Loading...";
-      text.className = "route-loading-text";
-
-      (loadingNode as HTMLElement).appendChild(spinner);
-      (loadingNode as HTMLElement).appendChild(text);
-
-      anchor.parentNode.insertBefore(loadingNode, anchor.nextSibling);
-    }
-  };
-
-  const hideLoading = () => {
-    if (loadingNode?.parentNode) {
-      loadingNode.parentNode.removeChild(loadingNode);
-      loadingNode = null;
-    }
   };
 
   /**
@@ -3970,7 +4215,7 @@ export function Route(): Node {
       owned: () => !routeTorn && seq === navSeq,
       discard: () => dispose(view),
       teardown: () => {
-        if (!anchor.parentNode || !(currentNode || loadingNode || errorNode)) return false;
+        if (!anchor.parentNode || !occupied()) return false;
         cleanupNodes();
         return true;
       },
@@ -4008,9 +4253,9 @@ export function Route(): Node {
     // extraction of an import path from the function's source, e.g.
     // import("./pages/Features.ts").
     //
-    // A *diagnostic hint* only. Like the loading-spinner guess below, reading
-    // source text here decides what an error node displays and nothing else —
-    // it never grants permission to execute a component. Preload authority
+    // A *diagnostic hint* only: reading source text here decides what an error
+    // node displays and nothing else. It never grants permission to execute a
+    // component, and never decides what a pass does. Preload authority
     // comes solely from the `lazy()` brand; see `isDeferredModule`. (LOAD-004)
     if (routeDef && "component" in routeDef) {
       const src = routeDef.component.toString();
@@ -4071,8 +4316,12 @@ export function Route(): Node {
     // A pass still building the previous instance is abandoned now. Its
     // teardown is application code: it may tear this outlet down, start a
     // newer pass or destroy the router, and then this pass is over.
+    // The loading view of the pass before this one goes too: this pass may have
+    // nothing to wait for (the reader is back on the page still on screen).
     gate.next();
+    loading.stop();
     if (routeTorn || seq !== navSeq || _routerRef.current !== router) return;
+    loaded.start(router);
     // The route as this outlet's owner sees it: the router's route for a
     // top-level outlet, the enclosing instance's route for a nested one.
     const route = scopedRoute(_routerRef.current);
@@ -4120,19 +4369,13 @@ export function Route(): Node {
       // Handle component routes
       if ("component" in routeDef) {
         try {
-          // Show loading for async components.
-          //
-          // A best-effort *cosmetic* guess, and deliberately not the loader's
-          // classification: getting it wrong shows or omits a spinner, nothing
-          // more. Preload permission is granted only by the `lazy()` brand and
-          // never by source text — see `isDeferredModule`. (LOAD-004)
-          const isAsync =
-            routeDef.component.constructor.name === "AsyncFunction" ||
-            routeDef.component.toString().includes("import(");
-
-          if (isAsync) {
-            showLoading();
-          }
+          // Only for what has to be waited for: a module not imported yet, known
+          // before it is asked for, or a component that returned a promise,
+          // known when it does (`waiting` below). Never guessed from source text.
+          const waiting = () => {
+            if (commitTarget(seq)) loading.start(router["options"].loading);
+          };
+          if (router.needsModule(routeDef)) waiting();
 
           // Resolve *how* to build the component. This never invokes a user
           // component factory — loading and instantiating are separate
@@ -4168,6 +4411,8 @@ export function Route(): Node {
             keyedScope(adoptScope, routeDef.path),
             gate,
             () => commitTarget(seq) !== null,
+            0,
+            waiting,
           );
 
           // Ownership is checked again at every step before the insertion —
@@ -4184,11 +4429,13 @@ export function Route(): Node {
             // The outgoing views go first — only when there is a page to
             // show, and a parent to show it in.
             teardown: () => {
-              if (!node || !anchor.parentNode || !(currentNode || loadingNode || errorNode)) return false;
+              if (!node || !anchor.parentNode || !occupied()) return false;
               cleanupNodes();
               return true;
             },
             insert: () => {
+              // A view whose delay has not passed yet is not shown any more.
+              loading.stop();
               const parent = commitTarget(seq);
               if (!parent) {
                 release(node);
@@ -4230,7 +4477,8 @@ export function Route(): Node {
           console.error("[Route] Component error:", error);
           while (gate.held()) if (!(await gate.until())) return;
           if (routeTorn || seq !== navSeq) return;
-          hideLoading();
+          loading.stop();
+          if (routeTorn || seq !== navSeq) return;
           fail(seq, error, routeDef);
         }
       } else settleEmpty(route, empty, !routeTorn && seq === navSeq);
@@ -4327,7 +4575,7 @@ export function Route(): Node {
   // destroyRouter(). Idempotent, so the destroyRouter() drain stays safe.
   // What the outlet renders sits after its anchor; a `when` / `match` branch
   // holding this anchor takes it along (see core/rendering/range.ts).
-  registerNodesRange(anchor, () => [currentNode, loadingNode, errorNode]);
+  registerNodesRange(anchor, () => [currentNode, loading.node(), errorNode]);
   registerDisposer(anchor, routeCleanup);
   const unregister = registerOutlet(routeCleanup);
 
@@ -4513,7 +4761,7 @@ export function KeepAliveRoute(options?: {
   /** Set once the outlet is disposed; no generation may commit afterwards. */
   let kaTorn = false;
   // Pending until the current pass commits (see `Route`).
-  const loaded = beginLoading(anchor);
+  const loaded = outletProgress(anchor, gate);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
   const built = outletWait(bindOwnerScope(() => whenActive(gate, update)));
   // Settles a pass that has nothing to show (see `settleEmpty`).
@@ -4533,6 +4781,7 @@ export function KeepAliveRoute(options?: {
     // application code that may end this pass (see `Route`).
     gate.next();
     if (kaTorn || seq !== updateSeq || _routerRef.current !== router) return;
+    loaded.start(router);
 
     const route = scopedRoute(router);
     const match = router["matcher"].match(route.path);
@@ -5622,7 +5871,7 @@ export function Outlet(): Node {
   // permanently — including the right to run user component code. (OUT-002)
   let outletTorn = false;
   // Pending until the current pass commits (see `Route`).
-  const loaded = beginLoading(anchor);
+  const loaded = outletProgress(anchor, gate);
   // Re-runs a pass that could not tell its level yet (see `outletDepth`).
   const built = outletWait(bindOwnerScope(() => whenActive(gate, update)));
   // Settles a pass that has nothing to show (see `settleEmpty`).
@@ -5672,6 +5921,7 @@ export function Outlet(): Node {
     // application code that may end this pass (see `Route`).
     gate.next();
     if (outletTorn || seq !== navSeq || _routerRef.current !== router) return;
+    loaded.start(router);
     // The enclosing layout instance's route. It changes only when the layout's
     // outlet keeps the layout across a navigation — an outgoing layout's
     // Outlet never sees the next route, so it leaves its child alone until

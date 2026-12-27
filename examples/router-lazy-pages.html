@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SibuJS Router: lazy pages (browser test fixture)</title>
+    <style>
+      body { margin: 0; font-family: system-ui, sans-serif; }
+      .custom-loading { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: #2a6fdb; }
+    </style>
+  </head>
+  <body>
+    <main id="outlet"></main>
+    <script type="module">
+      // The query configures the router: ?loading=default|patient|off|custom
+      import { createRouter, navigate, preloadRoute, Route, route } from "../dist/plugins.js";
+
+      const params = new URLSearchParams(location.search);
+      const HOME = "/examples/router-lazy-pages.html";
+      const loading = {
+        default: undefined,
+        patient: { delay: 60_000 },
+        off: false,
+        custom: {
+          delay: 0,
+          render: () => {
+            const el = document.createElement("div");
+            el.className = "custom-loading";
+            el.setAttribute("role", "status");
+            el.setAttribute("aria-label", "Loading page");
+            return el;
+          },
+        },
+      }[params.get("loading") ?? "default"];
+
+      const home = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "home";
+        el.style.height = "3000px";
+        el.textContent = "home";
+        return el;
+      };
+      // Shorter than any position saved on the other pages.
+      const short = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "short";
+        el.textContent = "short";
+        return el;
+      };
+
+      createRouter(
+        [
+          { path: HOME, component: home },
+          { path: "/short", component: short },
+          { path: "/late", lazy: () => import("./router-lazy-pages/late.js") },
+        ],
+        {
+          loading,
+          scrollBehavior: (to, _from, saved) => {
+            if (saved) return saved;
+            const target = to.hash ? document.getElementById(to.hash) : null;
+            return { x: 0, y: target ? Math.round(target.getBoundingClientRect().top + scrollY) : 0 };
+          },
+        },
+      );
+      document.getElementById("outlet").appendChild(Route());
+
+      // What each frame painted. A ResizeObserver reports after every frame
+      // callback and right before the paint, so it sees exactly what is painted;
+      // resizing the probe in each frame makes it report in each frame.
+      const painted = [];
+      const probe = document.createElement("i");
+      probe.style.cssText = "position:fixed;visibility:hidden;height:1px";
+      document.body.appendChild(probe);
+      new ResizeObserver(() => {
+        painted.push({ page: document.querySelector(".page")?.dataset.page, y: Math.round(scrollY) });
+      }).observe(probe);
+      let width = 1;
+      const frame = () => {
+        width = 3 - width;
+        probe.style.width = `${width}px`;
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+
+      window.__lazy = { navigate, preloadRoute, path: () => route().path, painted };
+      window.__ready = true;
+    </script>
+  </body>
+</html>
