@@ -396,6 +396,23 @@ describe("scrollBehavior with a page that is still loading", () => {
       expect(window.scrollY).toBe(321);
     });
 
+    it("asks a hook again that fails while the hash target is still to come", async () => {
+      const { showLayout, leaf } = await nested({
+        scrollBehavior: (to) => {
+          hooks.push({ to: to.path, saved: null, shown: shown() });
+          return { x: 0, y: (document.getElementById(to.hash as string) as HTMLElement).offsetTop + 9 };
+        },
+      });
+      await navigate("/outer/leaf#anchor-leaf");
+      showLayout();
+      await wait();
+      expect(hooks).toHaveLength(1);
+      leaf.resolve({ default: page("leaf") });
+      await wait();
+      expect(hooks).toHaveLength(2);
+      expect(window.scrollY).toBe(9);
+    });
+
     it("a hash that names no element does not hold the scroll back", async () => {
       const { showLayout } = await nested({ scrollBehavior: toHash });
       setScroll(1200);
@@ -425,6 +442,25 @@ describe("scrollBehavior with a page that is still loading", () => {
         expect(hooks.map((h) => h.shown)).toEqual([["layout"]]);
       });
     }
+
+    it("a link to a part of the layout works while the inner page is still loading", async () => {
+      const { outer } = await nested({ scrollBehavior: toHash });
+      await navigate("/outer/leaf");
+      outer.resolve({
+        default: (() => {
+          const el = document.createElement("section");
+          el.dataset.page = "layout";
+          el.innerHTML = '<h2 id="intro"></h2>';
+          el.appendChild(Outlet());
+          return el;
+        }) as Component,
+      });
+      await wait();
+      scrolls.length = 0;
+      await navigate("/outer/leaf#intro");
+      await wait();
+      expect(scrolls).toEqual([{ y: 321, shown: ["layout"] }]);
+    });
 
     it("does not wait for an outlet that shows nothing yet", async () => {
       const { showLayout, sibling } = await nested();
@@ -539,6 +575,54 @@ describe("scrollBehavior with a page that is still loading", () => {
       });
     });
 
+    describe("the URL of a page whose layout alone is there is adjusted", () => {
+      const unlessSamePath: RouterOptions["scrollBehavior"] = (to, from, saved) => {
+        hooks.push({ to: `${from.path} > ${to.path}`, saved, shown: shown() });
+        if (to.path === from.path) return null;
+        const target = to.hash ? document.getElementById(to.hash) : null;
+        return saved ?? { x: 0, y: target ? 321 : 0 };
+      };
+
+      async function atLayout() {
+        const { showLayout, leaf, router } = await nested({ scrollBehavior: unlessSamePath });
+        setScroll(700);
+        await navigate("/outer/leaf#anchor-leaf");
+        showLayout();
+        await wait();
+        expect(window.scrollY).toBe(0);
+        hooks.length = 0;
+        const showLeaf = async () => {
+          leaf.resolve({ default: page("leaf") });
+          await wait();
+        };
+        return { router, showLeaf };
+      }
+
+      it("the scroll is still finished with the inner page", async () => {
+        const { router, showLeaf } = await atLayout();
+        await router.replace("/outer/leaf?tab=1#anchor-leaf");
+        await showLeaf();
+        expect(hooks.map((h) => h.to)).toContain("/ > /outer/leaf");
+        expect(window.scrollY).toBe(321);
+      });
+
+      it("a reader who scrolled the layout stays where they are", async () => {
+        const { router, showLeaf } = await atLayout();
+        setScroll(250);
+        await router.replace("/outer/leaf?tab=1#anchor-leaf");
+        await showLeaf();
+        expect(hooks.map((h) => h.to)).not.toContain("/ > /outer/leaf");
+        expect(window.scrollY).toBe(250);
+      });
+
+      it("another page is an ordinary navigation from the layout on screen", async () => {
+        const { router } = await atLayout();
+        await router.push("/");
+        await wait();
+        expect(hooks.map((h) => h.to)).toEqual(["/outer/leaf > /"]);
+      });
+    });
+
     it("records the reader's position while a hash target is still to come", async () => {
       const { showLayout } = await nested({ scrollBehavior: toHash });
       await navigate("/outer/leaf#anchor-leaf");
@@ -560,13 +644,15 @@ describe("scrollBehavior with a page that is still loading", () => {
         add.mock.calls.filter(([type]) => type === "scroll").length -
         remove.mock.calls.filter(([type]) => type === "scroll").length;
       const { showLayout, leaf } = await nested({ scrollBehavior: toHash });
+      // The router itself listens all the time.
+      const always = watching();
       await navigate("/outer/leaf#anchor-leaf");
       showLayout();
       await wait();
-      expect(watching()).toBe(1);
+      expect(watching()).toBe(always + 1);
       leaf.resolve({ default: page("leaf") });
       await wait();
-      expect(watching()).toBe(0);
+      expect(watching()).toBe(always);
     });
 
     for (const [how, leave] of [
@@ -581,7 +667,9 @@ describe("scrollBehavior with a page that is still loading", () => {
         await wait();
         const remove = vi.spyOn(window, "removeEventListener");
         await leave();
-        expect(remove.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(1);
+        // The router's own listener goes only with the router.
+        const listeners = how === "the router is destroyed" ? 2 : 1;
+        expect(remove.mock.calls.filter(([type]) => type === "scroll")).toHaveLength(listeners);
       });
     }
   });
@@ -694,7 +782,139 @@ describe("scrollBehavior with a page that is still loading", () => {
     expect(scrolls).toHaveLength(1);
   });
 
-  it("cancels a scroll that only waits for its frame", async () => {
+  describe("a navigation that replaces one whose page was never shown", () => {
+    /** Leaves the page alone when only its query changes, as many applications do. */
+    const unlessSamePath: RouterOptions["scrollBehavior"] = (to, from, saved) => {
+      hooks.push({ to: `${from.path} > ${to.path}`, saved, shown: shown() });
+      return to.path === from.path ? null : (saved ?? { x: 0, y: 0 });
+    };
+
+    async function pages(options: RouterOptions = { scrollBehavior: unlessSamePath }) {
+      let late = chunk();
+      const router = await start(
+        [
+          { path: "/", component: page("home") },
+          { path: "/late", lazy: () => late.promise },
+          { path: "/a", component: page("a") },
+        ],
+        options,
+      );
+      const show = async () => {
+        late.resolve({ default: page("late") });
+        await wait();
+      };
+      const reload = () => {
+        late = chunk();
+        router.clearCache();
+      };
+      return { router, show, reload };
+    }
+
+    it("tells the hook where the reader still is, not the page they never saw", async () => {
+      const { router, show } = await pages();
+      setScroll(700);
+      await navigate("/late");
+      await router.replace("/late?tab=1");
+      await show();
+      expect(hooks.map((h) => h.to)).toEqual(["/ > /late"]);
+      expect(scrolls).toEqual([{ y: 0, shown: ["late"] }]);
+    });
+
+    it("through several navigations", async () => {
+      const { router, show } = await pages();
+      setScroll(700);
+      await navigate("/late");
+      await router.replace("/late?tab=1");
+      await router.replace("/late?tab=2");
+      await show();
+      expect(hooks.map((h) => h.to)).toEqual(["/ > /late"]);
+    });
+
+    it("also when the page is there, but its scroll still waits for the frame", async () => {
+      const { router } = await pages();
+      setScroll(700);
+      autoFrames = false;
+      await navigate("/a");
+      await router.replace("/a?tab=1");
+      await wait();
+      for (const frame of frames.splice(0)) frame();
+      expect(window.scrollY).toBe(0);
+    });
+
+    it("waits for its own page when it replaces the first one", async () => {
+      const late = chunk();
+      createRouter(
+        [
+          { path: "/", component: page("home") },
+          { path: "/late", lazy: () => late.promise },
+        ],
+        {
+          scrollBehavior: (to) => {
+            hooks.push({ to: to.path, saved: null, shown: shown() });
+            return { x: 0, y: 0 };
+          },
+          loading: false,
+        },
+      );
+      autoFrames = false;
+      host.appendChild(Route());
+      await wait();
+      expect(frames).toHaveLength(1);
+      hooks.length = 0;
+      await navigate("/late");
+      await wait();
+      expect(hooks).toEqual([]);
+      late.resolve({ default: page("late") });
+      await wait();
+      expect(hooks).toEqual([{ to: "/late", saved: null, shown: ["late"] }]);
+    });
+
+    it("is an ordinary one once the page was shown", async () => {
+      const { router, show } = await pages();
+      await navigate("/late");
+      await show();
+      setScroll(300);
+      hooks.length = 0;
+      await router.replace("/late?tab=1");
+      await wait();
+      expect(hooks.map((h) => h.to)).toEqual(["/late > /late"]);
+      expect(window.scrollY).toBe(300);
+    });
+
+    it("keeps the saved position of an entry whose URL is adjusted on the way back", async () => {
+      const { router, show, reload } = await pages();
+      await navigate("/late");
+      await show();
+      setScroll(900);
+      await navigate("/a");
+      await wait();
+      reload();
+      window.history.back();
+      await wait(30);
+      await router.replace("/late?tab=1");
+      await show();
+      expect(window.scrollY).toBe(900);
+    });
+
+    it("does not hand that position to another page", async () => {
+      const { router, show, reload } = await pages();
+      await navigate("/late");
+      await show();
+      setScroll(900);
+      await navigate("/a");
+      await wait();
+      reload();
+      window.history.back();
+      await wait(30);
+      hooks.length = 0;
+      await router.replace("/");
+      await wait();
+      expect(hooks.map((h) => h.saved)).toEqual([null]);
+      expect(window.scrollY).toBe(0);
+    });
+  });
+
+  it("does not carry a scroll that only waits for its frame over to the next page", async () => {
     await start(
       [
         { path: "/", component: page("home") },
@@ -709,8 +929,10 @@ describe("scrollBehavior with a page that is still loading", () => {
     expect(frames).toHaveLength(1);
     await navigate("/b");
     await wait();
+    // Made for `/a` as it was left, and not again on `/b`.
+    expect(scrolls).toEqual([{ y: 50, shown: ["a"] }]);
     for (const frame of frames) frame();
-    expect(scrolls).toEqual([]);
+    expect(scrolls).toHaveLength(1);
   });
 
   it("scrolls to the error view of a page that fails", async () => {
@@ -793,4 +1015,35 @@ describe("scrollBehavior with a page that is still loading", () => {
     expect(hooks).toEqual([]);
     expect(scrolls).toEqual([]);
   });
+});
+
+it("an application without outlets is not taken to the hash of the page it leaves", async () => {
+  window.history.replaceState(null, "", "/docs#install");
+  vi.stubGlobal("requestAnimationFrame", (cb: () => void) => cb());
+  const scrollTo = vi.fn();
+  vi.stubGlobal("scrollTo", scrollTo);
+  const asked: string[] = [];
+  createRouter(
+    [
+      { path: "/docs", component: page("docs") },
+      { path: "/b", component: page("b") },
+    ],
+    {
+      scrollBehavior: (to) => {
+        asked.push(to.path);
+        const there = document.getElementById(to.hash || "none");
+        return there ? { x: 0, y: 777 } : null;
+      },
+    },
+  );
+  await wait();
+  const target = document.body.appendChild(document.createElement("h2"));
+  target.id = "install";
+  await navigate("/b");
+  await wait();
+  expect(asked).toEqual(["/docs", "/b"]);
+  expect(scrollTo).not.toHaveBeenCalled();
+  destroyRouter();
+  target.remove();
+  vi.unstubAllGlobals();
 });

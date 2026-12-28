@@ -20,7 +20,7 @@
  * changed) forwards the new route to it; an instance being replaced keeps its
  * own route until it is disposed — including in its teardown.
  */
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { when } from "../src/core/rendering/directives";
 import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { onMount, onUnmount } from "../src/core/rendering/lifecycle";
@@ -814,5 +814,57 @@ describe("route-instance scope: direct AsyncComponent vs lazy()", () => {
     await settle();
 
     expect(log).toEqual(["1=>1", "2=>2"]);
+  });
+});
+
+describe("a `key` that throws is a failure of the page", () => {
+  const text = (name: string) => () => {
+    const el = document.createElement("p");
+    el.textContent = name;
+    return el;
+  };
+  const nested = () => {
+    const el = document.createElement("section");
+    el.append(Outlet());
+    return el;
+  };
+  it.each([
+    ["Route()", () => Route(), "/item"],
+    ["KeepAliveRoute()", () => KeepAliveRoute(), "/item"],
+    ["Outlet()", () => Route(), "/in/item"],
+  ] as const)("%s: reported, and the next navigation has its page", async (_name, outlet, at) => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const key = (r: { query: Record<string, string> }) => {
+      if (!r.query.id) throw new Error("no id");
+      return r.query.id;
+    };
+    const item: RouteDef = { path: "/item", component: text("item"), key };
+    const table: RouteDef[] = [
+      { path: "/", component: text("home") },
+      item,
+      { path: "/in", component: nested, children: [{ ...item, path: "item" }] },
+    ];
+    window.history.replaceState(null, "", at);
+    const made = createRouter(table, { scrollBehavior: () => null });
+    const host = document.createElement("div");
+    host.append(outlet());
+    document.body.append(host);
+    await settle();
+    // Suspense and the scroll do not wait for a page that will not come.
+    expect((made as unknown as { busyOutlets: Map<Node, unknown> }).busyOutlets.size).toBe(0);
+    expect(logged.mock.calls.flat().map(String).join()).toContain("no id");
+    for (const [to, shown] of [
+      [`${at}?id=1`, "item"],
+      ["/", "home"],
+      [`${at}?id=2`, "item"],
+    ]) {
+      await navigate(to);
+      await settle();
+      expect(host.textContent).toBe(shown);
+    }
+    dispose(host);
+    host.remove();
+    destroyRouter();
+    logged.mockRestore();
   });
 });

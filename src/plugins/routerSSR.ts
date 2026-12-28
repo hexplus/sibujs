@@ -13,6 +13,7 @@
 //  - `serializeRouteState` escapes `<`, `>`, `&`, `U+2028`, `U+2029` and
 //    supports an optional `nonce` for strict-CSP compatibility.
 
+import type { OpenRoot } from "../core/rendering/root";
 import { escapeScriptJson, renderOwnedToString, type TrustedHTML } from "../platform/ssr";
 import { isUnsafeKey, readOwnGlobal } from "../utils/guards";
 import { serializeHeadEntry } from "../utils/headEntry";
@@ -21,12 +22,19 @@ import {
   type CompiledRoutePattern,
   compareRouteSpecificity,
   compileRoutePattern,
+  encodePath,
+  encodeRoutePath,
+  isOtherSpelling,
   isPatternRoutePath,
   joinRoutePath,
+  leavesPath,
   matchRoutePath,
+  matchSlashes,
+  rootedPath,
+  trimTrailingSlashes,
 } from "./routePattern";
 import type { RouteDef } from "./router";
-import { __getNavigationEpoch, createRouter } from "./router";
+import { createRouter } from "./router";
 
 // ============================================================================
 // TYPES & INTERFACES
@@ -143,22 +151,28 @@ function parseURL(url: string): { path: string; query: Record<string, string>; h
 // browser picked `/settings`, so hydration started from another route.
 
 interface MatchResult {
+  /** The path as the route writes it (see `matchRoutePath`). */
+  path: string;
   route: SSRRouteDef;
   params: Record<string, string>;
   matched: SSRRouteDef[];
+  /** The full path of the route, with its params. */
+  pattern: string;
 }
 
 interface TableEntry {
+  path: string;
   route: SSRRouteDef;
   chain: SSRRouteDef[];
+  alias: boolean;
   compiled: CompiledRoutePattern | null;
 }
 
 /**
  * Every full path (nested and alias paths included) mapped to its route and
  * the chain of routes leading to it, indexed the way the browser router
- * indexes its table: a later route with the same full path replaces an earlier
- * one.
+ * indexes its table: percent-encoded, as a request's path is, and a later route
+ * with the same full path replaces an earlier one.
  */
 function buildRouteTable(
   routes: SSRRouteDef[],
@@ -170,10 +184,16 @@ function buildRouteTable(
   for (const route of routes) {
     const fullPath = joinRoutePath(parentPath, route.path, keepTrailingSlash);
     const chain = [...ancestors, route];
-    table.set(fullPath, { route, chain, compiled: null });
+    const index = (path: string, alias: boolean): void => {
+      const key = encodeRoutePath(path);
+      const entry = { path, route, chain, alias, compiled: null };
+      const before = table.get(key);
+      if (!isOtherSpelling(before, entry, keepTrailingSlash) && !leavesPath(before, entry)) table.set(key, entry);
+    };
+    index(fullPath, false);
     if (route.alias) {
       for (const alias of Array.isArray(route.alias) ? route.alias : [route.alias]) {
-        table.set(joinRoutePath(parentPath, alias, keepTrailingSlash), { route, chain, compiled: null });
+        index(joinRoutePath(parentPath, alias, keepTrailingSlash), true);
       }
     }
     if (route.children && route.children.length > 0) {
@@ -192,19 +212,24 @@ function buildRouteTable(
 function matchRoute(path: string, routes: SSRRouteDef[], keepTrailingSlash: boolean): MatchResult | null {
   const table = buildRouteTable(routes, keepTrailingSlash);
 
-  const exact = table.get(path);
-  if (exact) return { route: exact.route, params: nullObject(), matched: exact.chain };
+  const encodedPath = encodePath(path);
+  const exact = table.get(encodedPath);
+  if (exact && !isPatternRoutePath(exact.path)) {
+    return { path: exact.path, route: exact.route, params: nullObject(), matched: exact.chain, pattern: exact.path };
+  }
 
-  const patterns = [...table].filter(([p]) => isPatternRoutePath(p));
-  patterns.sort(([a], [b]) => compareRouteSpecificity(a, b));
-  for (const [routePath, entry] of patterns) {
+  const patterns = [...table.values()].filter((entry) => isPatternRoutePath(entry.path));
+  patterns.sort((a, b) => compareRouteSpecificity(a.path, b.path));
+  for (const entry of patterns) {
+    const routePath = entry.path;
     const params = nullObject();
     const compiled = (): CompiledRoutePattern => {
       entry.compiled ??= compileRoutePattern(routePath);
       return entry.compiled;
     };
-    if (matchRoutePath(path, routePath, compiled, params)) {
-      return { route: entry.route, params, matched: entry.chain };
+    const written = matchRoutePath(path, encodedPath, routePath, compiled, params);
+    if (written !== null) {
+      return { path: written, route: entry.route, params, matched: entry.chain, pattern: routePath };
     }
   }
 
@@ -212,21 +237,14 @@ function matchRoute(path: string, routes: SSRRouteDef[], keepTrailingSlash: bool
 }
 
 /**
- * Normalize a path by collapsing repeated slashes and ensuring a leading slash;
- * the trailing slash is removed only when `keepTrailingSlash` is false.
+ * Normalize a path by collapsing repeated slashes; the trailing slash is removed only when `keepTrailingSlash` is false.
  */
 function normalizePath(path: string, keepTrailingSlash: boolean): string {
-  // Collapse repeated slashes
-  let normalized = path.replace(/\/+/g, "/");
-  // Ensure leading slash
-  if (!normalized.startsWith("/")) {
-    normalized = `/${normalized}`;
-  }
-  // Remove trailing slash (except for root) unless it is significant
-  if (!keepTrailingSlash && normalized.length > 1 && normalized.endsWith("/")) {
-    normalized = normalized.slice(0, -1);
-  }
-  return normalized;
+  return trimmed(path, keepTrailingSlash).replace(/\/+/g, "/");
+}
+
+function trimmed(path: string, keepTrailingSlash: boolean): string {
+  return keepTrailingSlash ? path : trimTrailingSlashes(path) || "/";
 }
 
 // ============================================================================
@@ -246,6 +264,10 @@ const MAX_REDIRECT_DEPTH = 10;
  * Resolve a route on the server without any browser APIs.
  * Performs route matching, param extraction, query parsing.
  * Does NOT use window, history, or any browser globals.
+ *
+ * Repeated slashes are one (`//admin` is `/admin`), and `..` is a segment like any other.
+ * Where something in front of the application decides by the path of the request, compare
+ * that with `route.path`, or use `renderRoute()`, which redirects to the page's own address.
  */
 export function resolveServerRoute(
   url: string,
@@ -261,10 +283,14 @@ function resolveServerRouteInternal(
   depth: number,
   keepTrailingSlash: boolean,
 ): { route: SSRRouteState; component: (() => HTMLElement) | null; redirect?: string } {
-  const { path, query, hash } = parseURL(url);
+  const { path: written, query, hash } = parseURL(url);
+  // A request's path is matched as it was sent, `..` and `\` included: what is in front of
+  // the application (a proxy, a login check on `/admin`) has not taken `/x/../admin` for
+  // `/admin`. A redirect is the application's own.
+  const path = depth === 0 && written.startsWith("/") ? written : rootedPath(written);
   const normalizedPath = normalizePath(path, keepTrailingSlash);
 
-  const match = matchRoute(normalizedPath, routes, keepTrailingSlash);
+  const match = matchSlashes(trimmed(path, keepTrailingSlash), (at) => matchRoute(at, routes, keepTrailingSlash));
 
   if (!match) {
     // No route matched -- return a state with the requested path and null component
@@ -288,7 +314,7 @@ function resolveServerRouteInternal(
       // Too many redirects, stop and return what we have
       return {
         route: {
-          path: normalizedPath,
+          path: match.path,
           params,
           query,
           hash,
@@ -311,7 +337,7 @@ function resolveServerRouteInternal(
   }
 
   const routeState: SSRRouteState = {
-    path: normalizedPath,
+    path: match.path,
     params,
     query,
     hash,
@@ -466,6 +492,10 @@ export function deserializeRouteState(): SSRRouteState | undefined {
  * component of the route the browser is actually on: the live URL wins over
  * the server's path, and a navigation committed before the hydration module
  * loads cancels it.
+ *
+ * Only the component of that route itself, as `renderRouteToString()` renders it on the
+ * server: its layouts are not built. For nested routes use `renderRoute()`, and mount
+ * `Route()` in the browser.
  */
 export function hydrateRouter(routes: SSRRouteDef[], options?: SSRRouteOptions & { container?: HTMLElement }): void {
   // The browser router and the resolver below compare paths the same way.
@@ -489,7 +519,7 @@ export function hydrateRouter(routes: SSRRouteDef[], options?: SSRRouteOptions &
   //    exactly what hydration must avoid. If the address bar and
   //    `serverState.path` ever diverge (e.g. a server-side normalization), the
   //    location-driven resolution reconciles to the live URL.
-  createRouter(routes as RouteDef[], routerOptions);
+  const router = createRouter(routes as RouteDef[], routerOptions);
 
   // 3. Hydrate the existing DOM — for the route the BROWSER is actually on.
   //
@@ -508,33 +538,108 @@ export function hydrateRouter(routes: SSRRouteDef[], options?: SSRRouteOptions &
   // The live URL selects WHICH route to render. The navigation generation
   // decides WHETHER this bootstrap is still allowed to commit. Those are two
   // different questions and must not be conflated — see RM-002.
-  const liveUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
-  const resolved = resolveServerRoute(liveUrl, routes, { trailingSlash });
-  const bootstrapEpoch = __getNavigationEpoch();
+  const bootstrapEpoch = router.navigationEpoch;
+  const served = [...container.childNodes];
 
   import("../platform/ssr")
     .then(async ({ hydrate }) => {
-      const { replaceChildrenSafely } = await import("../core/rendering/dispose");
-      // Final ownership check, immediately before the commit that replaces the
-      // container's DOM. Any navigation committed since bootstrap began has
-      // advanced the generation, so this bootstrap is permanently superseded —
-      // including the A→B→A case, where the URL is identical again but the
-      // generation is not. Router teardown advances it too.
-      if (__getNavigationEpoch() !== bootstrapEpoch) return;
+      const { dispose, replaceChildrenSafely } = await import("../core/rendering/dispose");
+      const { openRoot } = await import("../core/rendering/root");
+      // Not a page that its guards may still refuse, or lead away from.
+      await router.whenNavigated();
+      for (;;) {
+        // Final ownership check, immediately before the commit that replaces the
+        // container's DOM. Any navigation committed since bootstrap began has
+        // advanced the generation, so this bootstrap is permanently superseded —
+        // including the A→B→A case, where the URL is identical again but the
+        // generation is not. Router teardown advances it too.
+        // Unless nothing has rendered into the container: a guard may lead away with a
+        // navigation of its own, and the page it left must not stay on screen.
+        const { currentRoute, navigationEpoch: epoch } = router;
+        const { childNodes } = container;
+        const untouched = childNodes.length === served.length && served.every((node, i) => node === childNodes[i]);
+        if (router["destroyed"] || (epoch !== bootstrapEpoch && !untouched)) return;
 
-      if (resolved.component) {
-        hydrate(resolved.component, container);
-        return;
+        // The router's own route: a guard may have sent the reader to another address,
+        // or added the route for this one.
+        const { matched, path } = currentRoute;
+        const page = matched[matched.length - 1];
+        if (!page || !("component" in page) || typeof page.component !== "function") break;
+
+        // The reader does not have to wait for a page that they have left, nor for it to
+        // succeed: then the next one is looked at.
+        let stopWaiting = () => {};
+        const left = new Promise<undefined>((resolve) => {
+          stopWaiting = router.afterEach(() => resolve(undefined));
+        });
+        const isLeft = () => router.navigationEpoch !== epoch || router.currentRoute !== currentRoute;
+        try {
+          // As an outlet gets it: a `lazy` one is imported first.
+          const component = await Promise.race([router.loadFactory(page, path), left]);
+          if (isLeft()) continue;
+          const parts: OpenRoot[] = [];
+          const open = (component: () => unknown) => {
+            const part = openRoot(component);
+            parts.push(part);
+            return part.made;
+          };
+          const drop = () => {
+            for (const part of parts) part.drop();
+          };
+          let root = open(component as () => unknown) as HTMLElement;
+          if (!root?.nodeType && typeof (root as unknown as PromiseLike<unknown>)?.then === "function") {
+            const built = settledRoot(root, path, open, isLeft);
+            try {
+              root = (await Promise.race([built, left])) as HTMLElement;
+            } catch (error) {
+              drop();
+              if (isLeft()) continue;
+              throw error;
+            }
+            if (isLeft()) {
+              drop();
+              built.then((late) => {
+                drop();
+                dispose(late);
+              }, drop);
+              continue;
+            }
+          }
+          for (const part of parts) part.keep(root);
+          hydrate(() => root, container);
+          return;
+        } finally {
+          stopWaiting();
+        }
       }
-      // No route matched the live URL. Leaving the server's markup would show
-      // content for a route the user is not on, so clear it instead.
+      // A guard that failed has not refused the page: what the server sent stays.
+      // It has nothing to say about an address that the reader has gone to since.
+      const outcome = router.navigationEpoch === bootstrapEpoch ? router.initialOutcome?.result : undefined;
+      if (outcome?.success === false && outcome.reason === "error") throw outcome.failure.error ?? outcome.failure;
+      // No route matched the live URL, or a guard refused it. Leaving the server's
+      // markup would show content for a route the user is not on, so clear it instead.
       replaceChildrenSafely(container);
     })
     .catch((err) => {
       if (typeof console !== "undefined") {
-        console.error("[SibuJS routerSSR] failed to load hydrate:", err);
+        console.error("[SibuJS routerSSR] failed to hydrate the page:", err);
       }
     });
+}
+
+/** What an `async` component comes to: its element, or that of the module it has imported, as in an outlet. */
+async function settledRoot(
+  made: unknown,
+  path: string,
+  open: (component: () => unknown) => unknown,
+  isLeft: () => boolean,
+): Promise<HTMLElement> {
+  let value = await made;
+  const factory = typeof value === "function" ? value : (value as { default?: unknown } | null | undefined)?.default;
+  // Nor is the page of that module built for a reader who has gone on.
+  if (typeof factory === "function" && !isLeft()) value = await open(factory as () => unknown);
+  if ((value as Node | null | undefined)?.nodeType) return value as HTMLElement;
+  throw new Error(`Component for route "${path}" must return Element, got ${typeof value}`);
 }
 
 /**

@@ -1,4 +1,5 @@
 import { getRequestScopedCache } from "../core/ssr-context";
+import { encodePath } from "../plugins/routePattern";
 import { globalSingleton } from "../utils/globalSingleton";
 import { type Resource, type ResourceOptions, resource, withholdTransfer } from "./resource";
 
@@ -61,7 +62,8 @@ function currentScope(): LoaderScope {
  * give such loaders an explicit `options.key` to transfer them.
  */
 function automaticKey(loader: RouteLoaderFn<unknown>, context: { path: string }): string | undefined {
-  const key = `loader:${context.path}${loader.name ? `:${loader.name}` : ""}`;
+  // Encoded: the browser's path is, that of a pre-rendered route may not be.
+  const key = `loader:${encodePath(context.path)}${loader.name ? `:${loader.name}` : ""}`;
   const cache = getRequestScopedCache<Map<string, RouteLoaderFn<unknown>>>("routeLoader");
   if (!cache) return key;
   let owners = cache.get("owners");

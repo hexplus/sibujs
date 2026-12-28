@@ -15,11 +15,18 @@ type Fixture = {
   __lazy: {
     navigate(to: string): Promise<{ success: boolean }>;
     preloadRoute(to: string): Promise<void>;
+    replace(to: string): Promise<{ success: boolean }>;
+    /** Adds the route `&late=unknown` left out. */
+    addLate(): void;
     path(): string;
     painted: Painted[];
-    /** Holds the pages of `/outer/again` and `/outer/jumps` until `release()`. */
+    /** Holds the pages of `/again`, `/outer/again` and `/outer/jumps` until `release()`. */
     hold(): void;
     release(): void;
+    /** Refuses every navigation to `path` from now on. */
+    refuse(path: string): void;
+    /** How often the scroll hook was called. */
+    hooks: number;
     /** Forgets the pages loaded so far. */
     reset(): void;
   };
@@ -106,6 +113,26 @@ test.describe("the loading view", () => {
     await expect(page.locator('[data-page="late"]')).toBeVisible();
     await expect(page.locator(".custom-loading")).toHaveCount(0);
   });
+
+  test("the default view does not come and go while the target of a wait changes", async ({ page }) => {
+    await open(page, "default");
+    const release = await holdChunk(page);
+    await go(page, "/late");
+    const view = page.locator(".route-loading");
+    await expect(view).toBeVisible();
+    const top = await homeTop(page);
+    await view.evaluate((el) => {
+      (window as never as { __view: Element }).__view = el;
+    });
+    await page.evaluate(() => (window as never as Fixture).__lazy.replace("/late?tab=2"));
+    expect(await homeTop(page)).toBe(top);
+    expect(await view.evaluate((el) => el === (window as never as { __view: Element }).__view)).toBe(true);
+    // Back to the page still on screen: nothing to wait for.
+    await go(page, FIXTURE);
+    await expect(view).toHaveCount(0);
+    expect(await homeTop(page)).toBe(0);
+    release();
+  });
 });
 
 test.describe("scrolling to a page that is still loading", () => {
@@ -124,6 +151,18 @@ test.describe("scrolling to a page that is still loading", () => {
     const late = (await painted(page)).filter((frame) => frame.page === "late");
     expect(late.length).toBeGreaterThan(0);
     expect(late.every((frame) => frame.y === 0)).toBe(true);
+  });
+
+  test("a page that adjusts its URL while it loads still starts at the top", async ({ page }) => {
+    await open(page, "off", "none", "&samepath=1");
+    await page.evaluate(() => window.scrollTo(0, 1200));
+    const release = await holdChunk(page);
+    await go(page, "/late");
+    await page.evaluate(() => (window as never as Fixture).__lazy.replace("/late?tab=2"));
+    expect(await scrollY(page)).toBe(1200);
+    release();
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await expect.poll(() => scrollY(page)).toBe(0);
   });
 
   test("a new layout is never painted at the old position, and its inner page does not move it", async ({ page }) => {
@@ -214,20 +253,29 @@ test.describe("scrolling to a page that is still loading", () => {
     });
   }
 
-  test("the browser keeping the content in view in place is not taken for the reader", async ({ page }) => {
-    await open(page, "off", "none", "&tail=1&decline=1");
-    await page.evaluate(() => window.scrollTo(0, 1200));
-    const release = await holdChunk(page);
-    await go(page, "/outer/late#section");
-    await expect(page.locator('[data-page="layout"]')).toBeVisible();
-    await settled(page);
-    // The hook declined: the reader is among the lines below the inner page,
-    // which goes in above them.
-    expect(await scrollY(page)).toBe(1200);
-    release();
-    await expect(page.locator('[data-page="late"]')).toBeAttached();
-    await expect.poll(async () => (await scrollY(page)) - (await sectionTop(page))).toBe(0);
-  });
+  for (const cover of ["", ", behind a fixed dialog", ", behind a fixed overlay"]) {
+    test(`the browser keeping the content in view in place is not taken for the reader${cover}`, async ({ page }) => {
+      await open(page, "off", "none", "&tail=1&decline=1");
+      if (cover) {
+        await page.evaluate((inset) => {
+          const dialog = document.createElement("div");
+          dialog.style.cssText = `position:fixed;inset:${inset};z-index:1`;
+          document.body.append(dialog);
+        }, cover.endsWith("overlay") ? "0" : "35%");
+      }
+      await page.evaluate(() => window.scrollTo(0, 1200));
+      const release = await holdChunk(page);
+      await go(page, "/outer/late#section");
+      await expect(page.locator('[data-page="layout"]')).toBeVisible();
+      await settled(page);
+      // The hook declined: the reader is among the lines below the inner page,
+      // which goes in above them.
+      expect(await scrollY(page)).toBe(1200);
+      release();
+      await expect(page.locator('[data-page="late"]')).toBeAttached();
+      await expect.poll(async () => (await scrollY(page)) - (await sectionTop(page))).toBe(0);
+    });
+  }
 
   test("a smooth scroll to the layout is not taken for the reader's", async ({ page }) => {
     await open(page, "off", "none", "&smooth=1");
@@ -293,6 +341,346 @@ test.describe("scrolling to a page that is still loading", () => {
       await expect.poll(() => scrollY(page)).toBe(y);
     });
   });
+
+  test.describe("Back to a page that has to load again", () => {
+    /** `/again` was left at 500 for the home page, which is at 1800. */
+    async function goBack(page: Page, loading: string) {
+      await open(page, loading);
+      await go(page, "/again");
+      await expect(page.locator('[data-page="late"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 500));
+      await go(page, FIXTURE);
+      await expect(page.locator('[data-page="home"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => {
+        window.scrollTo(0, 1800);
+        (window as never as Fixture).__lazy.hold();
+        (window as never as Fixture).__lazy.reset();
+        history.back();
+      });
+      await expect.poll(() => page.evaluate(() => (window as never as Fixture).__lazy.path())).toBe("/again");
+      await settled(page);
+    }
+
+    test("leaves the page on screen where it is until then", async ({ page }) => {
+      await goBack(page, "off");
+      await page.waitForTimeout(150);
+      await expect(page.locator('[data-page="home"]')).toBeVisible();
+      expect(await scrollY(page)).toBe(1800);
+      await page.evaluate(() => (window as never as Fixture).__lazy.release());
+      await expect(page.locator('[data-page="late"]')).toBeVisible();
+      await expect.poll(() => scrollY(page)).toBe(500);
+    });
+
+    test("and Forward before it arrives finds that page as it was, loading view or not", async ({ page }) => {
+      await goBack(page, "default");
+      await expect(page.locator(".route-loading")).toBeVisible();
+      // What is under the reader's eyes, wherever the browser says that is.
+      const top = await homeTop(page);
+      await page.evaluate(() => history.forward());
+      await expect(page.locator(".route-loading")).toHaveCount(0);
+      await settled(page);
+      await settled(page);
+      expect(await scrollY(page)).toBe(1800);
+      expect(top === -1800 || (await homeTop(page)) === -1800).toBe(true);
+      await page.evaluate(() => (window as never as Fixture).__lazy.release());
+    });
+
+    test("and Forward keeps what the reader scrolled meanwhile", async ({ page }) => {
+      await goBack(page, "default");
+      await expect(page.locator(".route-loading")).toBeVisible();
+      await wheel(page, 300);
+      const top = (await homeTop(page)) as number;
+      await page.evaluate(() => history.forward());
+      await expect(page.locator(".route-loading")).toHaveCount(0);
+      await settled(page);
+      await settled(page);
+      expect(Math.abs(((await homeTop(page)) as number) - top)).toBeLessThanOrEqual(1);
+      await page.evaluate(() => (window as never as Fixture).__lazy.release());
+    });
+  });
+
+  test("a hook that returns nothing leaves Back to the position the browser would restore", async ({ page }) => {
+    await open(page, "off", "none", "&samepath=1");
+    await go(page, "/late");
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await settled(page);
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await go(page, "/late?tab=2");
+    await settled(page);
+    expect(await scrollY(page)).toBe(600);
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await page.evaluate(() => history.back());
+    await expect.poll(() => scrollY(page)).toBe(600);
+  });
+
+  test("a reload is still at the position the browser restores", async ({ page }) => {
+    await open(page, "off", "none", "&first=keep");
+    // An entry the router has pushed, and come back from.
+    await go(page, "/short");
+    await expect(page.locator('[data-page="short"]')).toBeVisible();
+    await page.evaluate(() => history.back());
+    await expect(page.locator('[data-page="home"]')).toBeVisible();
+    await settled(page);
+    await wheel(page, 1200);
+    const y = await scrollY(page);
+    await page.reload();
+    await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+    await expect.poll(() => scrollY(page)).toBe(y);
+  });
+
+  test("a page opened again by leaving another site is restored by a reload", async ({ page }) => {
+    await open(page, "off", "none", "&first=keep");
+    await go(page, "/short");
+    await expect(page.locator('[data-page="short"]')).toBeVisible();
+    await page.goto("about:blank");
+    // Past the entry the reader left from, whose mode was given back.
+    await page.evaluate(() => history.go(-2));
+    await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+    await expect(page.locator('[data-page="home"]')).toBeVisible();
+    await settled(page);
+    await wheel(page, 1200);
+    const y = await scrollY(page);
+    await page.reload();
+    await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+    await expect.poll(() => scrollY(page)).toBe(y);
+  });
+
+  for (const mode of ["history", "hash"]) {
+    test(`a Back that a guard refuses scrolls nothing (${mode} mode)`, async ({ page }) => {
+      await page.goto(`${FIXTURE}?loading=off&mode=${mode}${mode === "hash" ? "#/short" : ""}`);
+      await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+      await go(page, "/late");
+      await expect(page.locator('[data-page="late"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await settled(page);
+      const { url, hooks } = await page.evaluate((first) => {
+        (window as never as Fixture).__lazy.refuse(first);
+        const before = { url: location.href, hooks: (window as never as Fixture).__lazy.hooks };
+        history.back();
+        return before;
+      }, mode === "hash" ? "/short" : FIXTURE);
+      await page.waitForTimeout(300);
+      expect(page.url()).toBe(url);
+      expect(await page.evaluate(() => (window as never as Fixture).__lazy.hooks)).toBe(hooks);
+      expect(await scrollY(page)).toBe(900);
+    });
+
+    test(`entries the application pushes itself keep their own positions (${mode} mode)`, async ({ page }) => {
+      await page.goto(`${FIXTURE}?loading=off&samepath=1&mode=${mode}${mode === "hash" ? "#/short" : ""}`);
+      await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+      await go(page, "/late");
+      await expect(page.locator('[data-page="late"]')).toBeVisible();
+      await settled(page);
+      await wheel(page, 500);
+      const before = await scrollY(page);
+      await page.evaluate(() => history.pushState({ app: 1 }, "", `?filter=1${location.hash}`));
+      await wheel(page, 400);
+      const after = await scrollY(page);
+      await page.evaluate(() => history.back());
+      await expect.poll(() => scrollY(page)).toBe(before);
+      await page.evaluate(() => history.forward());
+      await expect.poll(() => scrollY(page)).toBe(after);
+    });
+  }
+
+  test("a reload is where the reader was, also when the page comes after the document", async ({ page }) => {
+    await page.goto(`${FIXTURE}?loading=off&mode=hash#/late`);
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await settled(page);
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await settled(page);
+    await page.route(CHUNK, async (route) => {
+      await new Promise((done) => setTimeout(done, 700));
+      await route.continue();
+    });
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await expect.poll(() => scrollY(page)).toBe(900);
+    await settled(page);
+    expect(await scrollY(page)).toBe(900);
+  });
+
+  test("a reload keeps the reader's place in the server's markup while a guard decides", async ({ page, browserName }) => {
+    test.skip(browserName === "webkit", "Playwright's WebKit does not restore a position by itself on a reload");
+    await page.goto(`${FIXTURE}?loading=off&first=lazy&guard=slow`);
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 600));
+    await settled(page);
+    await page.reload();
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await settled(page);
+    expect(await scrollY(page)).toBe(600);
+  });
+
+  for (const way of ["a reload", "leaving the site and coming back"]) {
+    test(`Back and Forward find their positions after ${way}`, async ({ page }) => {
+      const ready = () => page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+      await page.goto(`${FIXTURE}?loading=off&mode=hash#/late`);
+      await ready();
+      await expect(page.locator('[data-page="late"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 900));
+      await settled(page);
+      await go(page, "/again");
+      await expect.poll(() => scrollY(page)).toBe(0);
+      await page.evaluate(() => window.scrollTo(0, 400));
+      await settled(page);
+      if (way === "a reload") await page.reload();
+      else {
+        await page.goto("/examples/islands-lazy.html");
+        await page.goBack();
+      }
+      await ready();
+      await page.evaluate(() => history.back());
+      await expect.poll(() => scrollY(page)).toBe(900);
+      await page.evaluate(() => history.forward());
+      await expect.poll(() => scrollY(page)).not.toBe(900);
+    });
+  }
+
+  test("a reload is where the reader was when the page fills itself later", async ({ page }) => {
+    await page.route("**/held.png", async (route) => {
+      await new Promise((done) => setTimeout(done, 700));
+      await route.fulfill({ status: 404 });
+    });
+    await open(page, "off", "none", "&grow=1");
+    await page.waitForLoadState("load");
+    await page.evaluate(() => window.scrollTo(0, 1500));
+    await settled(page);
+    await page.reload();
+    await expect.poll(() => scrollY(page)).toBe(1500);
+  });
+
+  // WebKit keeps `history.state` for `location.replace("#hash")`, the others do not.
+  for (const api of ["with", "without"]) {
+    for (const how of ["replace", "link"]) {
+      test(`a fragment that a guard refuses leaves the reader in place (${how}, ${api} the Navigation API)`, async ({
+        page,
+      }) => {
+        if (api === "without") {
+          await page.addInitScript(() => {
+            Object.defineProperty(window, "navigation", { value: undefined, configurable: true });
+          });
+        }
+        await open(page, "off");
+        await page.evaluate(() => window.scrollTo(0, 700));
+        await settled(page);
+        const url = page.url();
+        await page.evaluate(
+          ([path, by]) => {
+            (window as never as Fixture).__lazy.refuse(path);
+            if (by === "replace") location.replace("#home-end");
+            else document.querySelector<HTMLElement>("#to-end")?.click();
+          },
+          [FIXTURE, how],
+        );
+        await page.waitForTimeout(300);
+        expect(page.url()).toBe(url);
+        expect(await scrollY(page)).toBe(700);
+      });
+    }
+  }
+
+  test.describe("a link to a fragment of the page, with a hook that returns nothing", () => {
+    const jump = async (page: Page) => {
+      await page.locator("#to-end").click();
+      await expect.poll(() => scrollY(page)).toBeGreaterThan(1900);
+      await settled(page);
+    };
+
+    test("goes there again when the reader has left", async ({ page }) => {
+      await open(page, "off", "none", "&hook=none");
+      await jump(page);
+      await page.evaluate(() => window.scrollTo(0, 560));
+      await settled(page);
+      await jump(page);
+      expect(await scrollY(page)).toBeGreaterThan(1900);
+    });
+
+    test("is left by Back to where the reader was", async ({ page }) => {
+      await open(page, "off", "none", "&hook=none");
+      await page.evaluate(() => window.scrollTo(0, 700));
+      await settled(page);
+      await jump(page);
+      await page.goBack();
+      await expect.poll(() => scrollY(page)).toBe(700);
+      await settled(page);
+      expect(await scrollY(page)).toBe(700);
+    });
+  });
+
+  test("an entry without a state is restored by the browser", async ({ page }) => {
+    await open(page, "off", "none", "&hook=none");
+    await page.evaluate(() => window.scrollTo(0, 800));
+    await settled(page);
+    await page.evaluate(() => history.pushState(null, "", `${location.pathname}${location.search}&own=1`));
+    await page.evaluate(() => window.scrollTo(0, 1600));
+    await settled(page);
+    await page.goBack();
+    await expect.poll(() => scrollY(page)).toBe(800);
+    await page.goForward();
+    await expect.poll(() => scrollY(page)).toBe(1600);
+    await settled(page);
+    expect(await scrollY(page)).toBe(1600);
+  });
+
+  // Firefox restores the position of the other entry about every second time.
+  test("coming back from another document finds the entry's own position", async ({ page }) => {
+    for (let round = 0; round < 5; round++) {
+      await open(page, "off");
+      await page.evaluate(() => window.scrollTo(0, 1500));
+      await settled(page);
+      await go(page, `${FIXTURE}?loading=off&second=1`);
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 800));
+      await settled(page);
+      await page.goto("/examples/router-lazy-pages/late.js");
+      await page.evaluate(() => void setTimeout(() => history.go(-2)));
+      await page.waitForURL("**/router-lazy-pages.html?loading=off&preload=none");
+      await expect(page.locator('[data-page="home"]')).toBeVisible();
+      await expect.poll(() => scrollY(page)).toBe(1500);
+      await settled(page);
+      expect(await scrollY(page)).toBe(1500);
+    }
+  });
+
+  test("an entry whose state the application replaces keeps its position", async ({ page }) => {
+    await open(page, "off");
+    await go(page, "/again");
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await wheel(page, 400);
+    const left = await scrollY(page);
+    expect(left).toBeGreaterThan(0);
+    await page.evaluate(() => history.replaceState({ filter: 1 }, "", "/again?filter=1"));
+    await page.goBack();
+    await expect(page.locator('[data-page="home"]')).toBeVisible();
+    await page.goForward();
+    await expect(page.locator('[data-page="late"]')).toBeVisible();
+    await expect.poll(() => scrollY(page)).toBe(left);
+    expect(await page.evaluate(() => history.state.filter)).toBe(1);
+  });
+
+  test("a hash in the address the application is opened with is reached", async ({ page }) => {
+    await page.goto(`${FIXTURE}?loading=off&mode=hash#${FIXTURE}#home-end`);
+    await expect.poll(() => scrollY(page)).toBeGreaterThan(1000);
+  });
+
+  for (const hash of ["", "#home-end"]) {
+    test(`a reload is where the reader was, whatever the hook returns for a new page ${hash}`, async ({ page }) => {
+      await page.goto(`${FIXTURE}?loading=off${hash}`);
+      await expect(page.locator('[data-page="home"]')).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => window.scrollTo(0, 300));
+      await settled(page);
+      await page.reload();
+      await page.waitForFunction(() => (window as never as { __ready?: boolean }).__ready === true);
+      await page.waitForTimeout(300);
+      expect(await scrollY(page)).toBe(300);
+    });
+  }
 
   test("the first page leaves a reader who scrolled the server's markup of it", async ({ page }) => {
     const release = await holdChunk(page);
@@ -392,6 +780,16 @@ test.describe("preloadStrategy", () => {
     await page.waitForTimeout(150);
     expect(requests()).toBe(0);
     await page.locator("#link-late").scrollIntoViewIfNeeded();
+    await expect.poll(requests).toBe(1);
+  });
+
+  test("visible: loads for a link in view when its route is added later", async ({ page }) => {
+    const requests = countRequests(page);
+    await open(page, "off", "visible", "&links=top&late=unknown");
+    await expect(page.locator("#link-late")).toBeInViewport();
+    await page.waitForTimeout(100);
+    expect(requests()).toBe(0);
+    await page.evaluate(() => (window as never as Fixture).__lazy.addLate());
     await expect.poll(requests).toBe(1);
   });
 

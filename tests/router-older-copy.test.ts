@@ -13,7 +13,7 @@ vi.resetModules();
 const older = await import("../src/plugins/router");
 
 /** What `SibuRouter` gained after 5.4.0 and code outside the class may call. */
-const ADDED = ["outletBusy", "outletIdle", "needsModule"];
+const ADDED = ["outletBusy", "outletIdle", "needsModule", "buildPath", "loadFactory"];
 
 const settle = (ms = 30) => new Promise((r) => setTimeout(r, ms));
 const page = (name: string) => () => div(name);
@@ -35,6 +35,8 @@ afterEach(async () => {
 function createOlder(routes: current.RouteDef[], options: current.RouterOptions = {}) {
   const router = older.createRouter(routes, { mode: "memory", url: "/", ...options });
   const proto = Object.getPrototypeOf(router) as Record<string, unknown>;
+  // It builds the path of a target in one method, not in two.
+  if (proto.buildPath) proto.resolvePath = proto.buildPath;
   for (const name of ADDED) delete proto[name];
   return router;
 }
@@ -67,6 +69,18 @@ describe("a router created by an older copy", () => {
       expect(console.error).not.toHaveBeenCalled();
     });
   }
+
+  it("buildURL() builds the URL, and a link has it", async () => {
+    const router = createOlder([
+      { path: "/", component: page("home") },
+      { path: "/user/:id", name: "user", component: page("user") },
+    ]);
+    await router.whenNavigated();
+    const to = { name: "user", params: { id: "7" }, hash: "x" };
+    expect(current.buildURL(to)).toBe("/user/7#x");
+    expect(current.buildURL("/user/8")).toBe("/user/8");
+    expect(current.RouterLink({ to }, "x").getAttribute("href")).toBe("/user/7#x");
+  });
 
   it("preloadRoute() loads the page and its layouts, and never rejects", async () => {
     const loaded: string[] = [];

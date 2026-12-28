@@ -453,7 +453,7 @@ Every one of these commits through the primitive:
 | `bindBoolAttr`, `bindData` | `src/performance/reactiveAttr.ts` |
 | `svgElement()` | `src/platform/customElement.ts` |
 | `enhance()`'s reactive `attr()` | `src/platform/enhance.ts` |
-| `RouterLink`'s pass-through attributes | `src/plugins/router.ts` |
+| `RouterLink`'s pass-through attributes | `src/plugins/router/routerLink.ts` |
 
 Function-valued `on*` props keep their existing meaning everywhere —
 `addEventListener`, never an attribute. Only *strings* in an `on*` slot are

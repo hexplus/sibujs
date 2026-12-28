@@ -157,6 +157,35 @@ describe("preloadRoute() that fails", () => {
     expect(failed()?.textContent).toContain("failed recently");
   });
 
+  it("loads nothing again for a navigation the reader has left", async () => {
+    const late = controlledImport(page("late"));
+    createRouter([
+      { path: "/", component: page("home") },
+      { path: "/late", lazy: late.load },
+      { path: "/other", component: page("other") },
+    ]);
+    host.appendChild(Route());
+    await wait();
+    void preloadRoute("/late");
+    await wait();
+    await navigate("/late");
+    await wait();
+    await navigate("/other");
+    await wait();
+    late.attempts[0].fail();
+    await wait();
+    expect(late.load).toHaveBeenCalledTimes(1);
+
+    // Back within `errorRetryDelay`: nothing of it is held against the route.
+    await navigate("/late");
+    await wait();
+    expect(late.load).toHaveBeenCalledTimes(2);
+    late.attempts[1].succeed();
+    await wait();
+    expect(failed()).toBeNull();
+    expect(shows("late")).toBe(true);
+  });
+
   it("starts one load for several navigations that joined it", async () => {
     const late = controlledImport(page("late"));
     const router = createRouter([

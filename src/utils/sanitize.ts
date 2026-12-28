@@ -66,12 +66,15 @@ export function sanitize(value: unknown): string {
 const SAFE_URL_PROTOCOLS = ["http:", "https:", "mailto:", "tel:", "ftp:"];
 
 /**
- * Leading/trailing C0-C1 control characters and ASCII whitespace. Browsers
- * discard these when parsing a URL, so removing them changes nothing
- * semantically — unlike the INTERIOR characters `stripControlChars` removes.
+ * A URL between leading/trailing C0-C1 control characters and ASCII whitespace.
+ * Browsers discard these when parsing a URL, so removing them changes nothing
+ * semantically, unlike the INTERIOR characters `stripControlChars` removes.
+ *
+ * Read from the end of the text to its last other character. `/[\x00-\x20]+$/` scans a
+ * long run of spaces inside the URL again from each of them: seconds for 100,000.
  */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional — these chars are ignored by browsers during parsing
-const OUTER_TRIM = /^[\x00-\x20\x7f-\x9f]+|[\x00-\x20\x7f-\x9f]+$/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: intentional: these chars are ignored by browsers during parsing
+const TRIMMED = /^[\x00-\x20\x7f-\x9f]*([\s\S]*[^\x00-\x20\x7f-\x9f])/;
 
 /**
  * Sanitizes a URL using a protocol allowlist. Accepts http:, https:,
@@ -104,7 +107,8 @@ export function sanitizeUrl(url: string): string {
   if (!probe) return "";
 
   // OUTPUT: the caller's value, minus only the outer padding.
-  const output = url.replace(OUTER_TRIM, "");
+  // The probe has a character that is none of those, so there is a match.
+  const output = (TRIMMED.exec(url) as RegExpExecArray)[1];
 
   // A leading slash pair that contains a BACKSLASH (`\\host`, `\/host`,
   // `/\host`). The WHATWG parser reads these as protocol-relative, but
@@ -204,7 +208,9 @@ export function sanitizeSrcset(value: string): string {
     const descriptors: string[] = [];
     if (url.endsWith(",")) {
       // A URL ending in commas ends the candidate: no descriptors.
-      url = url.replace(/,+$/, "");
+      // It starts with another character. Not `/,+$/`, which scans a run of commas
+      // inside the URL from each of them.
+      url = (/[\s\S]*[^,]/.exec(url) as RegExpExecArray)[0];
     } else {
       // Descriptor tokenizer: whitespace separates descriptors, a comma outside
       // parentheses ends the candidate, parentheses group.
@@ -884,7 +890,7 @@ export function sanitizeStyleAttribute(cssText: string, context?: StyleSanitizer
  * `>`) tags, which become a live XSS vector if the result is later assigned
  * to `innerHTML`. So we prefer a real HTML parser (browser/jsdom) — reading
  * `textContent` never executes scripts or loads resources and correctly
- * neutralizes malformed markup — and fall back to a hardened regex only where
+ * neutralizes malformed markup — and fall back to a scan of the text only where
  * no DOM exists (e.g. Node SSR, where the output is serialized as text anyway).
  *
  * @param html HTML string to strip
@@ -899,15 +905,9 @@ export function stripHtml(html: string): string {
       // fall through to the regex fallback
     }
   }
-  // No-DOM fallback. Loop until stable so nested constructs collapse, then drop
-  // any dangling unclosed tag start (`<img onerror=...` with no closing `>`).
-  let prev: string;
-  let out = input;
-  do {
-    prev = out;
-    out = out.replace(/<[^>]*>/g, "");
-  } while (out !== prev);
-  return out.replace(/<[^>]*$/, "");
+  // No-DOM fallback: a `<` goes with all up to the next `>`, or to the end if there is
+  // none (`<img onerror=...`), so one pass leaves no `<`, whatever was nested.
+  return input.replace(/<[^>]*>?/g, "");
 }
 
 // Default safe attributes that can be set without sanitization

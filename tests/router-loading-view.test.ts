@@ -4,9 +4,11 @@
  * the delay, then the app's own element or the default one, disposed as soon as
  * the wait is over, however it ends.
  */
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispose, registerDisposer } from "../src/core/rendering/dispose";
 import { div } from "../src/core/rendering/html";
+import { beginHydration, type HydrationSession, inHydration } from "../src/core/rendering/hydrationHooks";
 import { signal } from "../src/core/signals/signal";
 import { disableSSR, enableSSR } from "../src/core/ssr-context";
 import {
@@ -79,7 +81,7 @@ describe("RouterOptions.loading", () => {
   async function setup(options: RouterOptions = {}, more: RouteDef[] = []) {
     const late = deferred<{ default: Component }>();
     const other = deferred<{ default: Component }>();
-    createRouter(
+    const router = createRouter(
       [
         { path: "/", component: page("home") },
         { path: "/late", lazy: importing(late.promise) },
@@ -91,7 +93,7 @@ describe("RouterOptions.loading", () => {
     const outlet = Route();
     host.appendChild(outlet);
     await wait();
-    return { late, other, outlet };
+    return { late, other, outlet, router };
   }
 
   const view = () => host.querySelector(".route-loading, .custom-loading");
@@ -187,6 +189,62 @@ describe("RouterOptions.loading", () => {
     });
   });
 
+  describe("while a page of the server is being adopted", () => {
+    let session: HydrationSession;
+    beforeEach(() => {
+      session = beginHydration();
+    });
+    afterEach(() => session.end());
+
+    it("shows no view for the page the server has rendered", async () => {
+      createRouter([{ path: "/", lazy: () => new Promise(() => {}) }], { loading: { delay: 0 } });
+      inHydration(session, () => host.appendChild(Route()));
+      await wait();
+      expect(view()).toBeNull();
+    });
+
+    it("shows it for the pages after that one", async () => {
+      const { late } = await inHydration(session, () => setup({ loading: { delay: 0 } }));
+      expect(shows("home")).toBe(true);
+      await navigate("/late");
+      await wait();
+      expect(view()).not.toBeNull();
+      late.resolve({ default: page("late") });
+    });
+  });
+
+  it("shows the view while another part of the page is being adopted", async () => {
+    createRouter([{ path: "/", lazy: () => new Promise(() => {}) }], { loading: { delay: 0 } });
+    const outlet = Route();
+    const island = beginHydration();
+    host.appendChild(outlet);
+    await wait();
+    expect(view()).not.toBeNull();
+    island.end();
+  });
+
+  it("shows the view for an outlet that is put in place while its pass starts", async () => {
+    for (let steps = 0; steps < 10; steps++) {
+      createRouter([{ path: "/", lazy: () => new Promise(() => {}) }], { loading: { delay: 0 } });
+      await wait();
+      host.replaceChildren();
+      const outlet = Route();
+      for (let i = 0; i < steps; i++) await Promise.resolve();
+      host.append(outlet);
+      await wait();
+      expect(host.querySelectorAll(".route-loading"), `${steps} steps`).toHaveLength(1);
+      destroyRouter();
+    }
+  });
+
+  it.each([Number.POSITIVE_INFINITY, 2 ** 40])("a delay of %d never ends", async (delay) => {
+    const { late } = await setup({ loading: { delay } });
+    await navigate("/late");
+    await wait(30);
+    expect(host.querySelector(".route-loading")).toBeNull();
+    late.resolve({ default: page("late") });
+  });
+
   it("does not wait for the delay on a server, which has no later", async () => {
     await setup();
     enableSSR();
@@ -218,6 +276,58 @@ describe("RouterOptions.loading", () => {
     late.resolve({ default: page("late") });
     await wait();
     expect(shows("late")).toBe(true);
+  });
+
+  describe("an outlet that is out of the document", () => {
+    const moved = async (between?: () => void) => {
+      const chunk = deferred<{ default: Component }>();
+      createRouter([{ path: "/", lazy: () => chunk.promise }], { loading: { delay: 30 } });
+      const box = host.appendChild(document.createElement("div"));
+      box.appendChild(Route());
+      await wait();
+      const nodes = [...box.childNodes];
+      box.replaceChildren();
+      await wait(40);
+      between?.();
+      box.append(...nodes);
+      await wait();
+      return chunk;
+    };
+
+    it("when the delay ends shows the view once it is back", async () => {
+      const chunk = await moved();
+      expect(host.querySelectorAll(".route-loading")).toHaveLength(1);
+      chunk.resolve({ default: page("late") });
+      await wait();
+      expect(host.querySelector(".route-loading")).toBeNull();
+      expect(host.querySelector('[data-page="late"]')).not.toBeNull();
+    });
+
+    it("shows the page if that has come meanwhile, however long ago the delay ended", async () => {
+      const chunk = deferred<{ default: Component }>();
+      createRouter([{ path: "/", lazy: () => chunk.promise }], { loading: { delay: 30 } });
+      host.appendChild(Route());
+      await wait();
+      const nodes = [...host.childNodes];
+      host.replaceChildren();
+      chunk.resolve({ default: page("late") });
+      await wait(50);
+      host.append(...nodes);
+      await wait();
+      expect(host.querySelector('[data-page="late"]')).not.toBeNull();
+      expect(host.querySelector(".route-loading")).toBeNull();
+    });
+
+    it("shows none if the wait is over by then", async () => {
+      const disconnect = vi.spyOn(MutationObserver.prototype, "disconnect");
+      await moved(() => {
+        expect(disconnect).not.toHaveBeenCalled();
+        destroyRouter();
+        // Nothing looks for the outlet's return any more.
+        expect(disconnect).toHaveBeenCalledTimes(1);
+      });
+      expect(inserted).toHaveLength(0);
+    });
   });
 
   describe("components that are not lazy()", () => {
@@ -303,19 +413,70 @@ describe("RouterOptions.loading", () => {
       expect(counts).toEqual({ built: 1, disposed: 1 });
     });
 
-    it("is disposed when a newer navigation replaces this one", async () => {
-      const { counts, render } = custom();
-      const { late, other } = await setup({ loading: { delay: 0, render } });
+    for (const to of ["/other", "/late?tab=2"]) {
+      it(`stays when a newer navigation (${to}) has to wait as well`, async () => {
+        const { counts, render } = custom();
+        const { late, other } = await setup({ loading: { delay: 30, render } });
+        await navigate("/late");
+        await wait(60);
+        const shown = view();
+        expect(shown).not.toBeNull();
+        await navigate(to);
+        expect(view()).toBe(shown);
+        await wait(60);
+        expect(view()).toBe(shown);
+        expect(inserted).toEqual([shown]);
+        late.resolve({ default: page("late") });
+        other.resolve({ default: page("other") });
+        await wait();
+        expect(shows(to === "/other" ? "other" : "late")).toBe(true);
+        expect(view()).toBeNull();
+        expect(counts).toEqual({ built: 1, disposed: 1 });
+      });
+    }
+
+    it("follows the route being loaded when it stays", async () => {
+      await setup({ loading: { delay: 0, render: () => div({ class: "custom-loading" }, () => route().path) } });
       await navigate("/late");
       await navigate("/other");
-      expect(counts).toEqual({ built: 2, disposed: 1 });
-      expect(host.querySelectorAll(".custom-loading")).toHaveLength(1);
+      expect(view()?.textContent).toBe("/other");
+    });
+
+    it("is disposed when a newer navigation has nothing to wait for", async () => {
+      const { counts, render } = custom();
+      const { late } = await setup({ loading: { delay: 0, render } }, [{ path: "/ready", component: page("ready") }]);
+      await navigate("/late");
+      await navigate("/ready");
+      await wait();
+      expect(shows("ready")).toBe(true);
+      expect(counts).toEqual({ built: 1, disposed: 1 });
       late.resolve({ default: page("late") });
+      await wait();
+      expect(shows("ready")).toBe(true);
+    });
+
+    it("is disposed when a newer navigation matches no route", async () => {
+      const { counts, render } = custom();
+      await setup({ loading: { delay: 0, render } });
+      await navigate("/late");
+      await navigate("/nowhere");
+      await wait();
+      expect(view()).toBeNull();
+      expect(counts).toEqual({ built: 1, disposed: 1 });
+    });
+
+    it("that is not on screen yet waits for the whole delay of the newer navigation", async () => {
+      const { counts, render } = custom();
+      const { other } = await setup({ loading: { delay: 120, render } });
+      await navigate("/late");
+      await wait(80);
+      await navigate("/other");
+      await wait(80);
+      expect(counts.built).toBe(0);
       other.resolve({ default: page("other") });
       await wait();
       expect(shows("other")).toBe(true);
-      expect(shows("late")).toBe(false);
-      expect(counts).toEqual({ built: 2, disposed: 2 });
+      expect(inserted).toEqual([]);
     });
 
     it("is disposed when the reader goes back to the page still on screen", async () => {
@@ -331,6 +492,49 @@ describe("RouterOptions.loading", () => {
       late.resolve({ default: page("late") });
       await wait();
       expect(shows("home")).toBe(true);
+    });
+
+    it("stays when a guard refuses the newer navigation", async () => {
+      const { counts, render } = custom();
+      const { late, router } = await setup({ loading: { delay: 0, render } });
+      await navigate("/late");
+      const shown = view();
+      router.beforeEach((to, _from, next) => next(to.path !== "/other"));
+      await expect(navigate("/other")).resolves.toMatchObject({ reason: "guard" });
+      await wait();
+      expect(view()).toBe(shown);
+      late.resolve({ default: page("late") });
+      await wait();
+      expect(shows("late")).toBe(true);
+      expect(counts).toEqual({ built: 1, disposed: 1 });
+    });
+
+    it("may navigate as it is disposed on the way back", async () => {
+      let navigated = false;
+      await setup(
+        {
+          loading: {
+            delay: 0,
+            render: () => {
+              const el = div({ class: "custom-loading" }, "wait");
+              registerDisposer(el, () => {
+                if (navigated) return;
+                navigated = true;
+                void navigate("/ready");
+              });
+              return el;
+            },
+          },
+        },
+        [{ path: "/ready", component: page("ready") }],
+      );
+      await navigate("/late");
+      await navigate("/");
+      await wait();
+      expect(route().path).toBe("/ready");
+      expect(shows("ready")).toBe(true);
+      expect(shows("home")).toBe(false);
+      expect(view()).toBeNull();
     });
 
     it("is not built any more once the reader went back within the delay", async () => {

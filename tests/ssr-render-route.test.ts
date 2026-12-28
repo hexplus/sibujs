@@ -72,6 +72,54 @@ describe("renderRoute — the fixture app", () => {
     expect(r.location).toBe("/tienda/cotizar");
   });
 
+  it.each(["*", "/*"])("answers 404 for the page of %s", async (path) => {
+    const table = [
+      { path: "/", component: () => document.createElement("main") },
+      { path, component: () => document.createElement("p") },
+    ];
+    expect((await renderRoute(table, "/missing/page")).status).toBe(404);
+    expect((await renderRoute(table, "/")).status).toBe(200);
+  });
+
+  it("answers 200 for a page that takes the rest of its layout's path, 404 in one without a path", async () => {
+    const leaf = () => document.createElement("p");
+    const table = [
+      { path: "/docs", component: leaf, children: [{ path: "/*", component: leaf }] },
+      { path: "/flat/*", component: leaf },
+      { path: "/own", component: leaf, children: [{ path: "*", component: leaf }] },
+      { path: "", component: leaf, children: [{ path: "/*", component: leaf }] },
+    ];
+    const statuses = ["/docs/a/b", "/flat/a", "/own/a", "/missing"].map(
+      async (at) => (await renderRoute(table, at)).status,
+    );
+    expect(await Promise.all(statuses)).toEqual([200, 200, 404, 404]);
+  });
+
+  it("answers by the path that led to the page when it has several", async () => {
+    const leaf = () => document.createElement("p");
+    const table = [
+      { path: "/404", alias: "*", component: leaf },
+      { path: "/shop", component: leaf, children: [{ path: "none", alias: ["*", "/away"], component: leaf }] },
+      { path: "/docs", component: leaf, children: [{ path: "*", alias: "/index", component: leaf }] },
+      { path: "/files/:id", alias: "/files/*", component: leaf },
+    ];
+    for (const [at, status] of [
+      ["/missing", 404],
+      ["/404", 200],
+      ["/shop/a/b", 404],
+      ["/shop/none", 200],
+      ["/shop/away", 200],
+      ["/docs/a", 404],
+      ["/docs/index", 404],
+      ["/files/a/b", 200],
+    ] as const)
+      expect([at, (await renderRoute(table, at)).status]).toEqual([at, status]);
+    // The page for what is not there is that at each of its addresses: a static host asks for one.
+    const other = [{ path: "*", alias: "/404", component: leaf }];
+    expect((await renderRoute(other, "/404")).status).toBe(404);
+    expect((await renderRoute(other, "/none")).status).toBe(404);
+  });
+
   it("answers 404 for the * route, with its page and head", async () => {
     const r = await render("/no-existe");
     expect(r.status).toBe(404);

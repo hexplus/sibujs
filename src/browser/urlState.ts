@@ -1,18 +1,5 @@
 import { signal } from "../core/signals/signal";
-import { globalSingleton } from "../utils/globalSingleton";
-
-// Every live urlState() instance, keyed by its sync function. History API writes
-// do not fire `popstate`, so after a framework write every instance is told to
-// re-read the location — otherwise independently mounted instances disagree
-// about the URL until the next native navigation. Shared through
-// globalSingleton so duplicate copies of this module coordinate too.
-const _url = globalSingleton(Symbol.for("sibujs.urlState.v1"), () => ({
-  instances: new Set<() => void>(),
-}));
-
-function notifyUrlWrite(): void {
-  for (const sync of Array.from(_url.instances)) sync();
-}
+import { isElsewhere, notifyUrlWrite, onUrlWrite } from "./urlWrites";
 
 /**
  * urlState returns reactive getters for the current URL's search params and
@@ -110,9 +97,12 @@ export function urlState(): {
     }
   }
 
-  window.addEventListener("popstate", syncFromLocation);
-  window.addEventListener("hashchange", syncFromLocation);
-  _url.instances.add(syncFromLocation);
+  const onMove = () => {
+    if (!isElsewhere(syncFromLocation)) syncFromLocation();
+  };
+  window.addEventListener("popstate", onMove);
+  window.addEventListener("hashchange", onMove);
+  const stopSync = onUrlWrite(syncFromLocation);
 
   function writeHistory(newUrl: string, opts: UrlStateOptions) {
     // `in` rather than `!== undefined`: an explicit `state: undefined` is still
@@ -145,9 +135,9 @@ export function urlState(): {
   function dispose() {
     if (disposed) return;
     disposed = true;
-    window.removeEventListener("popstate", syncFromLocation);
-    window.removeEventListener("hashchange", syncFromLocation);
-    _url.instances.delete(syncFromLocation);
+    window.removeEventListener("popstate", onMove);
+    window.removeEventListener("hashchange", onMove);
+    stopSync();
   }
 
   return { params, hash, setParams, setHash, dispose };

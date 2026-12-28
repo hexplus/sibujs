@@ -9,6 +9,26 @@ clicking a different link, a `popstate`, or router teardown.
 The hard part is not matching. It is **ownership**: deciding which of several
 in-flight navigations is allowed to change anything.
 
+## Where the code is
+
+`src/plugins/router.ts` is the entry: it lists what is public and has no code of
+its own. The parts are in `src/plugins/router/`:
+
+| File | What is in it |
+|---|---|
+| `sibuRouter.ts` | the `SibuRouter` class: navigations, late pages, the route table, `destroy()` |
+| `routerLocation.ts`, `routerHistory.ts`, `routerScroll.ts` | the layers it extends, in that order: addresses and routes; history entries and the way back from a refused one; the scroll of a navigation |
+| `matcher.ts`, `normalizeRoutes.ts` | the route table (matching itself is in `../routePattern.ts`, shared with the server) |
+| `guards.ts`, `navigation.ts`, `loader.ts` | guards and hooks; options, cancellation and failure of one navigation; loading components |
+| `scroll.ts`, `historyEntry.ts`, `urls.ts`, `utils.ts` | functions without a router: stored positions, `history.state` keys, targets and queries |
+| `route.ts`, `keepAliveRoute.ts`, `outlet.ts` | the three outlets |
+| `scope.ts`, `gate.ts`, `attach.ts`, `bootstrap.ts`, `loading.ts`, `instanceKey.ts` | what they share: the scope of a page, paused branches, waiting for the document, empty outcomes, loading views, when a page is kept |
+| `instance.ts`, `create.ts`, `api.ts` | the current router, its creation and end, the functions applications call on it |
+| `routerLink.ts`, `suspense.ts`, `preload.ts`, `routerPlugin.ts`, `transition.ts`, `memory.ts` | one public feature each |
+
+A layer may use what is above it in that list of three, never below: what it needs
+from a later one is declared `abstract`. The files import each other without cycles.
+
 ## The navigation transaction model
 
 Each navigation is a transaction owning an `AbortController`. Starting a new
@@ -106,7 +126,9 @@ Waiting for a guard never outlives the navigation. `beforeEach`, `beforeEnter`
 and `beforeResolve` guards all stop being waited for when the navigation is
 replaced, when the router is destroyed, or when `guardTimeout` passes, so the
 caller of `push()` always gets its result. The guard's own work cannot be stopped;
-what it answers afterwards is ignored.
+what it answers afterwards is ignored. An error it ends with after `guardTimeout`
+is written to the console: the navigation had failed with "Guard timeout", which
+does not tell why.
 
 ### Post-commit side effects cannot revoke a navigation
 
@@ -146,7 +168,7 @@ scrolling primitives available?   (requestAnimationFrame AND window.scrollTo)
         ↓ no  → return without invoking the callback
         ↓ yes
 new page in place of the outgoing one?
-        ↓ no  → wait until it is; a newer navigation drops the scroll
+        ↓ no  → wait until it is; a newer navigation takes over
         ↓ yes
 invoke scrollBehavior, isolated    → throws? report, keep the navigation
         ↓
@@ -200,6 +222,20 @@ scroll (`pendingScroll`), and `settleScroll()` carries it out:
   may already be scrolling, or a reload whose position the browser is restoring.
   Until an outlet shows it, a navigation to another path treats that markup as
   the outgoing page (`openingPath`).
+- **Until then outlets are empty.** The route a router starts with has the path
+  `/`, but no guard has answered for it, so it matches no page (`matchShown()`),
+  also after the first navigation was refused.
+- **An outlet shows the records of the committed route**, whatever the table has by
+  now: those are the ones the guards were asked about. Where a guard changes the
+  table, `performNavigation()` starts over with the records that are there then.
+  Where it has none, one may be added later (`addRoute()`), for the address or inside
+  the layout. The router then navigates to the same address again (`askLate()`), which
+  asks the guards and leaves the scroll and the history alone. A page that is on
+  screen stays, whatever the table has. An outlet that is mounted after that, when no
+  other one shows the page, does not start with one that the table has no more for the
+  address (`isOutdated()`): it waits for the same navigation. Guards that refused a
+  page are asked again by a navigation of the application, not by every change of the
+  table (`wasAsked()`).
 - With nothing to wait for, all of it happens at the commit, as it always did.
 - **The hook is called at that point too, not at the commit.** It returns
   coordinates, and coordinates only mean something in the page they are for: a
@@ -207,12 +243,132 @@ scroll (`pendingScroll`), and `settleScroll()` carries it out:
   cost is that it can no longer read the outgoing page.
 - The position is applied in the next animation frame, which comes before the
   new page's first paint.
-- A newer navigation that commits clears the pending scroll, whether it was
-  waiting for its page or for its frame. One that is refused by a guard changes
-  nothing: the page being loaded is still the one the reader will see.
-- While a scroll is pending, the viewport's position belongs to the previous
-  page, or is as close as the layout allows, so it is not saved as the position
-  of the entry being left. Once the reader has moved, it is.
+- **A page that is on screen gets its scroll before it is left**
+  (`flushScroll()`). What a page looks like while the next one loads must not
+  depend on whether its frame came before the next navigation; in a hidden tab
+  that frame does not come at all. So a newer navigation only ever finds a scroll
+  that waits for a page. One that is refused by a guard changes nothing: the page
+  being loaded is still the one the reader will see.
+- **The newer navigation takes over a scroll whose page never came**
+  (`scrollRequest()`): the hook gets the `from` of the replaced navigation, the
+  route still on screen. Without that, a page that adds a query to its own
+  URL while it loads would be a navigation from itself to itself, and a hook that
+  skips those would leave it at the outgoing page's position. If it does so with
+  `replace`, the entry is the same one and keeps its saved position. Once a
+  layout has had its scroll, this holds for the same path only, and only while
+  the reader has not moved. Guards and `afterEach` always get the real `from`.
+- `tests/router-scroll-matrix.test.ts` runs every state of a pending scroll
+  against every navigation that can come next. A new state or a new kind of
+  navigation gets its line there.
+
+#### Which entry a position belongs to
+
+`savedPosition` is recorded per history entry, under a key in `history.state`.
+Three entries are mostly the same one, and must not be mistaken for each other:
+
+| Field | The entry of | Moves |
+|---|---|---|
+| `scrollEntryKey` | the browser | with `popstate`, before the guards answer |
+| `routeEntryKey` | the current route | at the commit |
+| `shownEntryKey` | the page on screen | when the route's page has arrived (`missingPart()`) |
+
+- **A position is always saved for the page on screen**, whatever the browser's
+  entry is: the reader can scroll that page while another one loads, or press
+  Back twice before a guard has answered.
+- **The application pushes entries too** (`history.pushState()`, `urlState()`),
+  and tells nobody. `recordScroll()` therefore keeps the position up to date with
+  every `scroll` event: at `popstate` the window already shows where the reader
+  left the unknown entry. That event is also where an entry without a key is
+  noticed and given one (`adoptEntry()`); in hash mode only if the hash is the one
+  last seen, because otherwise a `hashchange` may be on its way. Nothing is
+  recorded until the browser is on a known entry again (`strayed`). A state of
+  `null` is not touched.
+- In hash mode, Back between two entries with one hash fires `popstate` alone, so
+  the router listens to it as well, and ignores a `hashchange` that brings nothing
+  new (`isSeenEntry()`).
+- While a commit tells what follows the route (`committing`), the outgoing page is
+  still the one on screen: an effect or an `afterEach` hook may push an entry.
+- An entry has one page. A page whose entry was given to another route
+  (`replace`, a redirect on the way back) has nowhere to save to. An entry given
+  to another *path* loses the position it had.
+- Once a layout is there without its inner page, the viewport is only as close as
+  the layout allows. It is saved when the reader has moved; until then the entry
+  keeps the position still to be reached.
+- The loading view of `Route()` is in the flow above the outgoing page, and a
+  browser that keeps the content in view in place moves the window by its height.
+  `outgoingScroll()` takes that out again, by where the page itself is.
+- **The browser must not restore positions too.** It does so right at `popstate`,
+  to the page still on screen. The router holds `history.scrollRestoration` at
+  `"manual"` through the shared lease of `documentResources.ts`. Not before a task
+  after `pageshow`, because until then the browser may be restoring a reload
+  (Chromium goes to the hash instead if it is switched off earlier); released
+  at `pagehide`, so it can restore the next one. The mode belongs to each entry
+  and outlives the document, so the key of an entry says that the router switched
+  it off (`RESTORES_MARK`): otherwise a later document would take it for the
+  application's choice, which is respected. An entry that cannot carry a key
+  stays the browser's. A hook that returns nothing on
+  Back / Forward relied on the browser, so the router applies the saved position
+  for it.
+
+- **The first hold comes in a task after the constructor**, or with a navigation
+  before that. A mode of `"manual"` found then, on the entry the router started
+  on, is the application's: the router restores nothing (`restoresScroll`). On
+  another entry it is what an earlier document left, and set to `"auto"` first,
+  because the lease gives back what it finds. Later than that the two cannot be
+  told apart: both write the same value.
+- **After a reload the browser takes the reader back**, also in a document that
+  came by Back / Forward (`browserRestoresDocument()`). It gives that up when
+  anything else scrolls, so what the hook returns for that page is ignored: the
+  one at the path the document was opened with, for its first router only. A
+  document that is still too short for the position, or has no element for the
+  hash, is one the browser cannot scroll: the router then goes there itself when
+  the page has come, unless the reader has scrolled (`watchRestoring()` tells the
+  two apart from the start). Not while the document is loading
+  (`browserRestoring`): the browser tries again each time the page grows, and any
+  other scroll makes Firefox stop. And not because no outlet is busy: there may be
+  none yet, or no route (`arrived`). Whatever is committed first uses this up; a push or
+  Back / Forward before that drops it, because the entry is another one.
+- **A link to a fragment is the browser's**, `popstate` included. Firefox and
+  Safari have scrolled to it by then, so the position being left is saved at
+  `currententrychange`. A link to the fragment the reader is at stays on its
+  entry, which has no position to go back to then. An entry without a key is
+  switched off in a later task: Safari restores its position after the event.
+  Until the guards have answered, the window is at the fragment and not where the
+  reader left the page (`jumped`): it is recorded for the fragment's entry, and a
+  refusal takes the reader back (`undoJump()`).
+- **An application may replace the state of an entry**, and the router's key with
+  it. `currententrychange` tells at once, and the entry gets the same key back
+  (`keepEntryKey()`). An entry pushed with a copy of the state gets a key of its
+  own (`splitEntryKey()`). Without the Navigation API the next scroll finds out, by
+  the missing key or, for a copy, by the address (`keyedHref`), and the entry starts
+  over with a new key. In hash mode only if the hash leads to the same page: another
+  one may have a `hashchange` on its way.
+- **Firefox may restore the wrong entry.** Coming back to a document that had
+  several entries, it applies the position of another one about every second time,
+  without a router too. And a reload restores the position, then goes to the hash in
+  the address, where the entry was switched off. `watchMisplacing()` recognizes
+  exactly that: the window is at the stored position of another entry, or at the
+  hash, not at its own, and there was no input. Not if that position is the top:
+  an application may go there itself when it starts.
+  It is corrected in the task that takes restoration over, when the browser is
+  done; until then it does not count as the reader's.
+- **On the page the document was opened with, a window that is scrolled already
+  was scrolled by the reader** (the server's markup is there before the router),
+  so it stays (`openedWith`). Not with a hash that names something: then it was
+  the browser.
+- **A destroyed router leaves entries that are switched off**, and the browser can
+  only be switched on again on the entry it is at. `abandonedEntries` does that when
+  the reader comes to one, and applies its position, until another router takes over.
+- **Positions outlive the document** in `sessionStorage`, written at `pagehide`,
+  since entries that are switched off do so too. Also when the router is
+  destroyed, for the one that replaces it. A frame of the same origin
+  shares that storage, so a router writes only what it has recorded itself, and
+  reads the rest when it is asked for; an entry given to another page is `null`
+  in memory, to be taken out of it.
+- A pass that fails without an error view (`Outlet()`, `KeepAliveRoute()`) leaves
+  the earlier page on screen. For the router the route's page is then still
+  missing (`outletProgress().fail()`): the scroll stays pending until the next
+  navigation takes it over, and the entries do not change.
 
 Work a page does on its own after it is inserted (`Suspense`, a core `lazy()`
 component, a request) is not waited for.
@@ -253,6 +409,23 @@ The SSR router (`resolveServerRoute`) selects with the same code
 paths, tries an exact path first, then the same specificity order and the
 same matcher, wildcards and `pathMatch` included, so a URL selects the same
 route with the same params on the server and after hydration.
+
+A route path is written as text (`/café`), while a browser and a request give it
+percent-encoded (`/caf%C3%A9`). Both forms name one route: the exact map is keyed
+by the encoded form (`encodeRoutePath()`), and a pattern that does not match a path
+as it is written is compared again with both sides encoded. `route().path` has the
+literal text as the route has it (`matchRoutePath()`), however the reader came: a
+guard compares it with that. An alias or a redirect that only leads from one form to
+the other does not take the place of the page (`isOtherSpelling()`). An escape of a
+character that needs none (`/%61dmin`) names no route: a guard or a proxy may have
+looked at the path as it is written. For the same reason `renderRoute()` answers a
+request that leads to a page only by `..`, `\` or repeated slashes (`/x/../admin`,
+`//admin`) with a redirect (308) to the page's own address. `resolveServerRoute()` has
+no redirect to answer with: it takes `..` and `\` for text, and repeated slashes for one,
+as it always has, so a caller that relies on a check of the raw path compares that with
+`route.path`. `samePath()` is the same rule for two locations, and for two hashes:
+duplicate detection, the `KeepAliveRoute` cache key, active links and `base` use
+it.
 
 Each entry of the pattern list keeps its compiled regex, built on first use, so
 a pattern is compiled once per route table: a route mutation drops the list,
@@ -335,7 +508,8 @@ Every redirect target is a navigation target, and is validated by exactly the
 same policy as `navigate()` — see
 [Navigation target policy](#navigation-target-policy). Route `redirect`,
 `beforeEach`, `beforeEnter` and `beforeResolve` redirects are not special-cased:
-a target that one of them refuses is refused by all of them.
+a target that one of them refuses is refused by all of them. A guard may answer with a
+target object too, as `navigate()` takes it (`next({ name: "login" })`).
 
 ## Route tree ownership and the Outlet
 
@@ -390,7 +564,12 @@ a router that has been replaced follows the new one.
 ### Instance identity
 
 An outlet keeps its mounted instance only while **both** the matched record and
-that record's *instance key* are unchanged. Anything else is a replacement.
+that record's *instance key* are unchanged. Anything else is a replacement. A
+record is the same if it has the same path and component as one that is no longer
+in the table: `updateRoutes()` may be called with a table that is written again, and
+must not cost the reader what they have entered. The component of a `lazy` record is
+the function given there, so a table that writes `() => import("./Page")` again has
+another one; keep the function outside of the table for the page to stay.
 
 | Outlet | Record it renders | Params in the default key |
 |---|---|---|
@@ -553,8 +732,12 @@ its page. `Outlet()` and `KeepAliveRoute()` show none.
 Neither is read from the component's source. The view is built after the delay
 (200 ms by default) and only if the wait is still on. Its owner is nested under
 the outlet's, like a `Suspense` fallback's, and there is one way out: `stop()`,
-called at the start of every pass, before the page or the error view is
-inserted, and in the outlet's teardown. A server render ignores the delay: what
+called when the pass knows its outcome (before the page or the error view is
+inserted, and when it has nothing to load or to show) and in the outlet's
+teardown. A view on screen stays when a newer pass starts: removed, and shown
+again after another delay, it would move the page twice. It is not built again,
+so a view that shows the target reads `route()`. A view still in its delay does
+start over, with the delay of the newer pass. A server render ignores the delay: what
 is not there when it is serialized is not in the markup.
 
 The default element stays in the document flow, before the outgoing page, and
@@ -705,6 +888,7 @@ advanced, and both are checked at the commit boundary.
 | `replace(to)` | `history.replaceState` — no new entry |
 | `popstate` (back/forward) | navigates with history updates suppressed — **no new entry** |
 | `popstate`, refused or failed | the browser returns to the entry of the route that stays: that very entry with the Navigation API, otherwise the current URL is pushed again |
+| a navigation while the browser is still on that way back | waits for it (a second at most), then writes its own entry (`whenReturned()`) |
 | superseded navigation | nothing |
 | navigation after teardown | nothing |
 
@@ -714,6 +898,23 @@ navigation. A `history.replaceState()` the app made on that entry afterwards
 is not carried over: the browser has already left that entry, and a page
 cannot read the state of an entry it is not on. With the Navigation API the
 browser returns to the entry itself, so its state is kept as it was.
+The entry to return to is the one the first of several quick moves left. In hash mode
+the `hashchange` that tells of a move comes after it, so a second one may be there
+first. Firefox can forget the traversal when Back is pressed meanwhile, and answers
+`traverseTo()` with the same promise from then on; the router then uses
+`history.go()`.
+
+No event tells of an address that is written, so the router and every
+`urlState()` tell each other (`src/browser/urlWrites.ts`). A `urlState()` made
+by a page is of that page: while another route is the current one (the page is being
+left, or `KeepAliveRoute()` has it off the screen) it is not told, or an effect
+that writes a default into the query would write it to the next page's address.
+It is told again with the route that its outlet gives it. A `popstate` it
+notices by itself only for its own path, since the guards have not answered yet.
+What a page leaves behind undisposed is not told by the router any more. An event,
+and what another `urlState()` writes, still reach it: one that the whole application
+shares may have been created by the first page that needed it. So a page disposes its
+own, or its effect may write to the address that a Back leads to.
 
 Programmatic navigation, browser navigation, and history mutation are kept
 distinct so a `popstate` cannot feed back into a `pushState` and manufacture
@@ -855,9 +1056,17 @@ everything above applies.
 | `"hover"` | `pointerenter`, `focus`; `pointerdown`, because nothing hovers before a tap | three listeners per link |
 | `"visible"` | the link enters the viewport | one `IntersectionObserver` for all links |
 
-- **Once per target.** A link stops listening once its target is loaded, and two
-  links to one route share the import. After a failure the link keeps listening,
-  so the next trigger tries again.
+- **Once per route.** A link does nothing while no record its target matches
+  needs a module (`needsModule()`); two links to one route share the import.
+  After a failure, the next trigger tries again.
+- **Routes added or replaced later.** A link keeps listening for as long as it
+  exists: `addRoute()` and `updateRoutes()` can give its target a route, or
+  another one, at any time. They also try again for the `"visible"` links in view,
+  because the observer has nothing new to report about them. A loader may be what
+  changes the routes, so after three such attempts that left something to load
+  only the reader starts another one (`MAX_VAIN`): a chunk that is not there would
+  be requested for ever. `addRoute()` and `removeRoute()` keep the modules loaded
+  so far, which are cached by record; `updateRoutes()` drops them.
 - **What qualifies** is what a click would make the router load: an internal
   target, no `target` attribute, no `download`, not the current route. The last
   two are read at the trigger, because both can change.
@@ -901,8 +1110,8 @@ carries no scheme to vet and is the classic open-redirect obfuscation.
 | Target | `navigate()` | RouterLink click | Redirect (route / `beforeEach` / `beforeEnter` / `beforeResolve`) |
 |---|---|---|---|
 | `/internal` | navigates | intercepts → SPA navigation | followed |
-| `?q=x` | navigates | intercepts → SPA navigation | followed |
-| `#hash` | navigates | intercepts → SPA navigation | followed |
+| `?q=x` | navigates, on the current path | intercepts → SPA navigation | followed, to `/?q=x` |
+| `#hash` | navigates, on the current path and query | intercepts → SPA navigation | followed, to `/#hash` |
 | `https://external` | refused, `unsafe-target` | **not intercepted** — native browser navigation | refused, `unsafe-target` |
 | `//external` | refused, `unsafe-target` | `href="#"`, click swallowed | refused, `unsafe-target` |
 | `javascript:` | refused, `unsafe-target` | `href="#"`, click swallowed | refused, `unsafe-target` |
@@ -1191,5 +1400,47 @@ for the ordering and the reasoning. That was MEM-001.
   hydration-mismatch behaviour is unaudited.
 - **Singleton.** A module-level `_routerRef` holds the active router; multiple
   concurrent router instances are not supported.
-- Router internals remain a single 2 400-line module. The internal class
-  boundaries are clean; the file boundary has not been split.
+
+Edge cases that are known and left as they are:
+
+**Guards and the route table**
+
+- A guard that removes itself and registers a new function with the same source text is
+  taken for one that renews itself. The third in a row made by one helper waits for the
+  next navigation, with a warning in development: a chain of `once(guard)` steps should
+  be one guard.
+- A guard that adds a page and refuses it each time is asked again when the table has
+  changed, at growing intervals.
+- After a change of the table, the page on screen stays until the next navigation. The
+  children of a layout that was replaced keep the old layout and its guards. Two
+  layouts at one path are removed one at a time.
+- An alias of a layout does not cover its children.
+- A redirect that is a function, at another spelling of a page's path, is ignored with a
+  warning. Escapes of plain letters (`/%61dmin`) are not matched.
+
+**Loading and scrolling**
+
+- After ten pages added for the current address in a short time, the next one can wait
+  500 ms or more for its guards.
+- A `lazy()` arrow written again by `updateRoutes()` is another component: its page is
+  built again.
+- `scrollTo()` right after `await navigate()` is overruled by `scrollBehavior`, and so is an
+  application's `scrollIntoView()` at the start of a reload.
+- `history.scrollRestoration` set later than right after `createRouter()` is not noticed.
+- Without the Navigation API, a raw `history.replaceState()` is only noticed when the
+  reader scrolls.
+
+**`urlState()`**
+
+- One that a page left behind without `dispose()` still follows Back and Forward, since the
+  whole application may share it. An effect on it can write to the next page's address.
+
+**Server**
+
+- Under a layout, `/*` is a page that takes the rest of the path and answers 200; `*` is the
+  page for what is not there and answers 404. A page `/404` with the alias `*` answers 200
+  at `/404` itself.
+- `resolveServerRoute()` follows no redirect that is a function, and takes several slashes
+  for one without redirecting.
+- `hydrateRouter()` renders the route's own component only. For nested routes use
+  `renderRoute()` with `Route()`.

@@ -1,7 +1,7 @@
 /**
  * Router-plugin `Suspense()` async-ownership and lifecycle-disposal suite.
  *
- * This targets the `Suspense` exported from `src/plugins/router.ts` specifically.
+ * This targets the `Suspense` exported from `src/plugins/router/suspense.ts` specifically.
  * Other SibuJS Suspense implementations (SSR streaming, islands) have their own
  * lifecycle and are covered elsewhere — do not conflate them.
  *

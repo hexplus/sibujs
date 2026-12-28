@@ -130,8 +130,16 @@ describe("outcomes other than a cancellation", () => {
     await flush();
     expect(answers.has("/slow")).toBe(true);
     expect(enter).not.toHaveBeenCalled();
-    // The newer one is cancelled too: now no navigation is in flight.
-    answers.get("/slow")?.(false);
+    // The newer one is cancelled too: the location it took the place of is
+    // resolved after all.
+    const refuse = answers.get("/slow");
+    answers.clear();
+    refuse?.(false);
+    await flush();
+    expect([...answers.keys()]).toEqual(["/admin"]);
+    expect(enter).not.toHaveBeenCalled();
+    // And so is that: now no navigation is in flight.
+    answers.get("/admin")?.(false);
     await flush();
     expect(enter).toHaveBeenCalledTimes(1);
   });

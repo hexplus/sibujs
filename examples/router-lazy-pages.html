@@ -16,7 +16,14 @@
       // and &preload=none|hover|visible. &smooth=1 scrolls smoothly; &first=lazy
       // makes the first page a lazy one, with a stand-in for its server markup.
       // &tail=1 gives the layout a text below its inner page, and &decline=1 makes
-      // the scroll hook return nothing for a hash that is not there.
+      // the scroll hook return nothing for a hash that is not there. &samepath=1
+      // makes it leave navigations within one path alone. &links=top puts the link
+      // in view from the start, and &late=unknown leaves its route out until
+      // `addLate()`. &first=keep makes the hook leave the first page alone.
+      // &mode=hash puts the route in the fragment. &guard=slow lets every
+      // navigation wait, as for a session check. &hook=none makes the scroll hook
+      // return nothing at all. &grow=1 fills the home page 200 ms after it is shown,
+      // before the document has loaded (its image is held by the test).
       import { createRouter, navigate, Outlet, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
 
       const params = new URLSearchParams(location.search);
@@ -41,8 +48,19 @@
         const el = document.createElement("div");
         el.className = "page";
         el.dataset.page = "home";
-        el.style.height = "3000px";
         el.textContent = "home";
+        if (params.get("grow")) {
+          setTimeout(() => (el.style.height = "3000px"), 200);
+          el.appendChild(new Image()).src = "/held.png";
+        } else el.style.height = "3000px";
+        const link = el.appendChild(document.createElement("a"));
+        link.id = "to-end";
+        link.href = "#home-end";
+        link.style.cssText = "position:fixed;top:0;left:200px";
+        link.textContent = "End";
+        const end = el.appendChild(document.createElement("span"));
+        end.id = "home-end";
+        end.style.cssText = "display:block;margin-top:2000px";
         return el;
       };
       // Shorter than any position saved on the other pages.
@@ -90,7 +108,7 @@
           }
         },
       );
-      // Holds `/outer/again` and `/outer/jumps`, also once the browser has its module.
+      // Holds `/again`, `/outer/again` and `/outer/jumps`, also once the browser has its module.
       let gate = Promise.resolve();
       const hold = () => {
         gate = new Promise((release) => {
@@ -98,11 +116,13 @@
         });
       };
 
+      window.__lazy = { hooks: 0 };
       const router = createRouter(
         [
           lazyFirst ? { path: HOME, lazy: importLate } : { path: HOME, component: home },
           { path: "/short", component: short },
-          { path: "/late", lazy: importLate },
+          { path: "/again", lazy: () => gate.then(importLate) },
+          ...(params.get("late") === "unknown" ? [] : [{ path: "/late", lazy: importLate }]),
           {
             path: "/outer",
             component: layout,
@@ -114,9 +134,14 @@
           },
         ],
         {
+          mode: params.get("mode") ?? "history",
           loading,
           preloadStrategy: params.get("preload") ?? "none",
-          scrollBehavior: (to, _from, saved) => {
+          scrollBehavior: (to, from, saved) => {
+            window.__lazy.hooks++;
+            if (params.get("hook") === "none") return null;
+            if (params.get("first") === "keep" && from.matched.length === 0) return null;
+            if (params.get("samepath") && to.path === from.path) return null;
             if (saved) return saved;
             const target = to.hash ? document.getElementById(to.hash) : null;
             if (to.hash && !target && params.get("decline")) return null;
@@ -124,9 +149,12 @@
           },
         },
       );
+      if (params.get("guard") === "slow") router.beforeEach((_to, _from, next) => setTimeout(next, 500));
       document.getElementById("outlet").appendChild(Route());
       // Below the home page, so out of view until the reader scrolls to it.
-      document.getElementById("links").appendChild(RouterLink({ to: "/late", id: "link-late" }, "Late"));
+      const links = document.getElementById("links");
+      links.appendChild(RouterLink({ to: "/late", id: "link-late" }, "Late"));
+      if (params.get("links") === "top") links.style.cssText = "position:fixed;top:0;right:0";
 
       // What each frame painted. A ResizeObserver reports after every frame
       // callback and right before the paint, so it sees exactly what is painted;
@@ -146,7 +174,17 @@
       };
       requestAnimationFrame(frame);
 
-      window.__lazy = { navigate, preloadRoute, path: () => route().path, painted, hold, reset: () => router.clearCache() };
+      Object.assign(window.__lazy, {
+        refuse: (path) => router.beforeEach((to, _from, next) => next(to.path === path ? false : undefined)),
+        navigate,
+        preloadRoute,
+        replace: (to) => router.replace(to),
+        addLate: () => router.addRoute({ path: "/late", lazy: importLate }),
+        path: () => route().path,
+        painted,
+        hold,
+        reset: () => router.clearCache(),
+      });
       window.__ready = true;
     </script>
   </body>

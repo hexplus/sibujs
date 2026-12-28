@@ -6,7 +6,7 @@ This project follows [Semantic Versioning](https://semver.org/).
 
 ---
 
-## [Unreleased]
+## [5.5.0] - 2026-12-28
 
 ### Upgrade notes
 
@@ -19,6 +19,12 @@ This project follows [Semantic Versioning](https://semver.org/).
     hook that read the outgoing page (`window.scrollY`, an element of it) now
     sees the new one, and a navigation replaced while its page was loading no
     longer calls it.
+- Of the fixes, these can be visible to an app that relied on what was there: the
+  outlets are empty until the guards of the first page have answered; a target with a
+  name that no route has fails instead of leading to `/`; `navigate("?page=2")` stays
+  on the page; `route().path` has the text of the route (`/café`, not `/caf%C3%A9`); and
+  guards are asked again, for the same navigation, when one of them has changed the
+  route table or added a guard.
 
 ### Added
 
@@ -26,19 +32,20 @@ This project follows [Semantic Versioning](https://semver.org/).
   `false` shows nothing, `{ delay }` sets how long a wait may last without
   showing anything (200 ms by default, `0` for none) and `{ render }` builds your
   own element. The element is disposed when the page or its error view is shown,
-  when a newer navigation replaces this one, and with the outlet. New type:
-  `RouteLoadingOptions`.
+  when a newer navigation has nothing to wait for, and with the outlet; it stays
+  when that navigation waits as well. New type: `RouteLoadingOptions`.
 - Router option `preloadStrategy`, which was declared but did nothing.
   `"hover"` makes a `RouterLink` load the `lazy()` modules of its target, layouts
   included, when the reader points at it (`pointerenter`, `focus`, and
   `pointerdown` for touch); `"visible"` when the link comes into view, through
   one observer shared by all links. Nothing but modules is loaded: no guard,
   loader or component runs. A target is loaded once, and one that failed is tried
-  again on the next trigger. Skipped: external links, links with a `target` or
-  `download`, links to the current route, and server renders. `"visible"` also
-  waits while the browser reports `saveData` or a 2g connection; `"hover"` does
-  not, because it loads only the link about to be followed. `"none"` is still the
-  default. An app that already sets `"hover"` or `"visible"` starts preloading.
+  again on the next trigger. A route added or replaced later counts too:
+  `addRoute()` and `updateRoutes()` try again for the links in view. Skipped:
+  external links, links with a `target` or `download`, links to the current
+  route, and server renders. `"visible"` also waits while the browser reports
+  `saveData` or a 2g connection; `"hover"` does not, because it loads only the
+  link about to be followed. `"none"` is still the default. An app that already sets `"hover"` or `"visible"` starts preloading.
 
 ### Changed
 
@@ -57,8 +64,20 @@ This project follows [Semantic Versioning](https://semver.org/).
   page is too short for the saved position, the hook is called a second time when
   the nested page has arrived, unless the reader or the application has scrolled
   meanwhile. Under a layout that stays, the scroll waits for the nested page that
-  replaces the old one. The first page still scrolls at the commit, loaded or not: nothing is
-  replaced, and the reader may already be scrolling the server's markup.
+  replaces the old one. The first page still scrolls at the commit, loaded or not:
+  nothing is replaced, and the reader may already be scrolling the server's
+  markup. If the element the hash names is not there yet, the hook is called
+  again once the page is. When a navigation is replaced before its page was shown, the hook gets
+  the route still on screen as the `from` of the newer one.
+- With a `scrollBehavior`, the router sets `history.scrollRestoration` to
+  `"manual"` until it is destroyed: on Back and Forward the browser scrolled the
+  page still on screen to a position meant for the next one. A hook that returns
+  nothing on Back still gets the reader the saved position. A reload is restored
+  by the browser as before. The positions of the other entries outlive the page
+  in `sessionStorage` (`sibujs.router.scroll`: numbers only, the last 100
+  entries), so Back also finds them after a reload or a visit to another site. An
+  application that sets `"manual"` itself, before or right after
+  `createRouter()`, keeps the browser and the router from restoring anything.
 
 ### Fixed
 
@@ -67,6 +86,243 @@ This project follows [Semantic Versioning](https://semver.org/).
   loading, and Back could not restore a position the outgoing page was too short
   for. A navigation replaced while its page was loading no longer scrolls, and
   the entry it left behind no longer records the previous page's position.
+- `scrollBehavior` could get the `savedPosition` of another page: when an entry
+  was given to another path by `replace`, when a guard or a `redirect` sent Back
+  somewhere else, when the reader pressed Back twice before a guard answered, and
+  when the application had pushed an entry itself (`history.pushState()`,
+  `urlState()`). In hash mode, Back over such an entry was not noticed at all.
+- A route loader ran again in the browser on a pre-rendered page whose path has
+  characters a URL encodes, although its result had been transferred.
+- A route whose path has characters a URL encodes (`/café`, `/my page`) was found
+  when the application navigated to it, but not on Back, Forward, a reload or in
+  a request to the server, which say `/caf%C3%A9`. That also holds for nested
+  paths, aliases, literal text around params, and `base`. A `RouterLink` to such
+  a page, or to a hash with such characters, is active however it was reached,
+  and `KeepAliveRoute()` finds the instance it kept. `route().path` has the text of
+  the route as the route has it, so a guard that compares `to.path` with `"/café"`
+  sees every way there.
+- After a page failed to load, a click on its link did nothing. It tries again now, in
+  `Route()`, `Outlet()` and `KeepAliveRoute()`, without waiting for
+  `errorRetryDelay`, also when the page has written a query meanwhile (`urlState()`).
+- `Route()` kept the previous page for a record without a component.
+- On a route that ends in `*`, a link to the page already shown added a second
+  history entry when its path has such characters. `addRoute()` lost the parent
+  layout when the parent path was given encoded, as `route().path` is after a
+  reload.
+- When a page under an `Outlet()`, or in a `KeepAliveRoute()`, failed to load, the
+  page that stays on screen was scrolled to the position meant for the failed one,
+  and its own scroll position was recorded for the wrong history entry.
+- A reload lost the reader's position, in some browsers always, when
+  `scrollBehavior` returned one for the first page (`savedPosition ?? { x: 0, y:
+  0 }`): it overruled the browser, which restores the position by itself. When
+  the page comes after the document (a `lazy()` chunk), so that the browser has
+  nothing to scroll yet, the router does it once the page is there.
+- `Route()` did not show the children of a record that has both `redirect` and
+  `children`, with a `component` or without: it started the redirect again. `KeepAliveRoute()` did show them.
+- Two records whose paths are two ways to write one (`/café` and `/caf%C3%A9`)
+  were two routes, and which one was shown depended on how the reader got there.
+  The later one replaces the earlier, as with equal paths, except for a redirect or
+  an alias that only leads from one way to the other (a redirect that is a function
+  is taken to do that, with a warning in development). A page whose record has a `key` is not built again on Back
+  because its address is written another way: the key is compared for both.
+- A route param with a `%` of its own next to characters a URL encodes
+  (`/100% é`) stayed encoded as a whole. Each valid escape is decoded now.
+- `guardTimeout: Infinity` failed every navigation whose guard answered later than
+  at once. Such a timeout, and an endless `loading.delay`, never ends now.
+- A `RouterLink` to a name no route ever had was marked as the current page on `/`,
+  and a click went there. It leads nowhere now, and has no `href` until there is one.
+- `addRoute()` and `updateRoutes()` with a record whose component had changed could
+  keep the old one, if that was loading at the time.
+- `removeRoute()` left the routes that `addRoute()` had put under the removed one:
+  they were still shown, inside its layout.
+- A redirect from the server to a path with a `[`, a `]` or a `%` of its own led to
+  an address no route matched.
+- A page at `/` was built and shown before any guard had answered for it, and
+  stayed on screen when a guard refused it. `Route()` and `KeepAliveRoute()` are
+  empty until the first navigation is through, and no `RouterLink` is marked as
+  the current page: the one to `/` was, at any address.
+- An application that navigated before the router had resolved the address it was
+  opened with, and was refused, never showed the page of that address.
+- `navigate()` to the address the document was opened with, after a guard had refused it
+  (a login without leaving the page), added a second entry of it to the history.
+- `navigate()`, `push()` and `replace()` to a name no route has went to `/`. They
+  fail now, with the reason `"error"`; `preloadRoute()` does nothing, and `buildURL()`
+  warns in development.
+- An application that renders `route()` without an outlet was scrolled to the hash of
+  the page it left, if the element had come later than the navigation.
+- Back went to the top when the page changed its own query (`replace()`) while an inner
+  page was still loading.
+- In hash mode, an entry lost its scroll position for good after a click on a plain
+  link to the hash it was at.
+- `renderRoute()` answered 500 instead of 404 for `/` when no route has it, and 200 for
+  the page of `/*`, which is the same route as `*`. One with the alias `*`
+  (`{ path: "/404", alias: "*" }`) answered 200 for what is not there.
+- `hydrateRouter()` rendered the page of the address the document was opened with, also
+  when a guard sends the reader to another one. It waits for the guards now, and renders
+  the page they lead to, or none; if one fails, the server's markup stays. It renders the page of a route that a guard has added
+  too, and of a `lazy` one; the document was emptied for those. If the reader goes on
+  while that one is imported, it renders the page they are on.
+- With `trailingSlash: "ignore"`, a redirect from `/about/` to `/about` took the place of
+  the page, and led to itself.
+- A `beforeEach` or `beforeResolve` guard that removed itself while it ran hid the next
+  one, which was not asked, and an `afterEach` hook the next hook. One that is added
+  meanwhile is asked as well, for the same navigation. Only one that registers itself
+  again each time has to wait for the next.
+- `addRoute(route, "/admin/")` did not find the parent `/admin`: the route was there
+  without its layout and its guards. A parent that is not there at all is reported in
+  development.
+- `./docs`, `/x/../docs` and `/x/..\docs`, which a browser reads as `/docs`, led to the
+  `*` page, with `/docs` in the address bar.
+- A target of only a query or a hash (`navigate("?page=2")`, `RouterLink({ to: "#install" })`,
+  `{ query: {} }`) led to the home page. It is for the page the reader is on, as in a
+  browser, with the query that `urlState()` has written, and the `href` of such a link
+  follows them. In a redirect it is still for `/`.
+- `urlState()` did not see an address that the router wrote: `params()` was the last
+  page's after a navigation, a redirected Back or a refused one. And a target without the
+  query that it had written (`navigate("/list")` at `/list?page=2`) was refused as a
+  duplicate, so filters could not be cleared with a link.
+- The `urlState()` of a page that Back led away from, or that `KeepAliveRoute()` had off
+  the screen, took the address of the next page for its own, and an effect that puts a
+  default into the query (`?tab=1`) wrote it there. The same for a Back on the page
+  itself (`?page=2` to `?page=1`) before a guard refused it. It is told of an address again when
+  its page has the route. One created outside of any page is told of each, as before.
+- A `key` that threw, in the route of an `Outlet()` or a `KeepAliveRoute()`, was an
+  unhandled rejection. It is reported as an error of the page, as in `Route()`.
+- `hydrateRouter()` showed `[object Promise]` for a page with an `async` component. It
+  waits for it, as `Route()` does.
+- A tab or a line break in a target was dropped from the address bar, so a reload had
+  another param than the page (`navigate("/tags/a\nb")`). It is written as `%0A`. The
+  same for a space at the end, which is `%20`.
+- An address with several slashes in a row (`/docs//intro`) was `/docs/intro` for the
+  server and no page in the browser. It is that page for both now, and
+  `renderRoute()` answers a request for it with a redirect (308) to `/docs/intro`, as for
+  `/x/../docs`: a check in front of the application may not have known the page in it. A
+  param that takes several segments (`/proxy/:url*`) keeps its slashes on the server too.
+- A param in the query of a target (`/search?q=:q&page=1`) was only filled in at its end,
+  and was refused with an error for the value `.` or `..`, which only a path cannot have.
+- A target with a query in its `path` and in `query` had two `?` in its URL. Both are one
+  query now, where a value of `query` takes the place of the path's, and a hash comes last.
+- A target whose `hash` is written with its `#`, as `location.hash` has it, led to an
+  address with two of them, which matched no element.
+- A long run of one character in a value blocked the thread for seconds: spaces inside a
+  URL (`sanitizeUrl()`, so any `href` or `src`), commas in a `srcset`, and `<` in
+  `stripHtml()` without a DOM. All take time in proportion to the length now.
+- With a `scrollBehavior`, a second click on a link to `#install` did nothing after the
+  reader had scrolled away.
+- A top-level route written without the slash (`about`, or `""` with children) was found
+  by the server and not by the browser, and `*` next to `/*` were two routes there. A
+  target may be written so too: `RouterLink({ to: "about" })` leads to `/about` from any
+  page, also in a new tab. A layout at `""` leaves the address `/` to a page that has it,
+  on the server too, where the later one of them had it.
+- Two calls of `back()` in a row on a memory router (`createMemoryRouter()`) moved one
+  entry. They move two, as in a browser.
+- A link to a named route without a value for one of its params led to `/users/:id` or
+  `/users/undefined` without a word. It is reported in development.
+- A URL built from a route with a colon inside a segment (`/a:b`) had the param `b`
+  there, although it is literal text in matching.
+- With a layout that has an index route (`path: ""`), `addRoute(route, layoutPath)`
+  put the new route under the index route, where it was never shown, and
+  `removeRoute(layoutPath)` removed only the index route.
+- A navigation whose guard failed with an `AbortError` of its own (a request it gave
+  up on) reported success, and after Back the address stayed on the refused page.
+- When a guard added the routes for the page a navigation leads to, that page was not
+  shown inside its layout, and `route()` had no `matched`, `params` or `meta` for it,
+  until the next navigation. The guards are asked again now, about that page.
+- A page added for the address the router is at, where there was none (also the page
+  inside a layout), was not shown by an outlet that was there already, and was shown
+  without its guards being asked by one mounted after that. The router navigates to the
+  address again now, so the guards answer first, once for each page. A page that is on
+  screen, such as that of a `*` route, stays until the next navigation, as before, and
+  another outlet mounted meanwhile shows it too. With none on screen, an outlet that is
+  mounted after the page was replaced or removed shows the one that the table has, as
+  before, but the guards of that one are asked first.
+- A navigation right after a Back or Forward that a guard had refused (to `/sign-in`,
+  say) could be undone a moment later, in every browser with the Navigation API: the
+  browser was still on its way back to the page that stayed. The navigation waits for it
+  now, for a second at most, and the entry of that page stays in the history.
+- A `beforeEach` or `beforeResolve` guard that answered `next({ name: "login" })`, as
+  `navigate()` takes it, let the navigation through. It redirects now, and so does a
+  `beforeEnter` guard that returns such a target, which cancelled the navigation. A name that no
+  route has ends it.
+- Two quick Backs that a guard refused could leave the address bar at a refused page, with
+  the page that stays under it: in hash mode, and in Firefox in both modes.
+- Text like an optional param in the query or the hash of a target (`/list?next=/a/:id?`)
+  was removed from it.
+- Without the Navigation API, a Back that a guard refused left the address bar without
+  the query or hash that `urlState()` had written on the page.
+- The Retry button of `Route()` tried the component that had failed, also when the
+  application had replaced the route since.
+- An error in a `beforeEach` or `beforeResolve` guard after it had called `next()` was
+  lost, or, in an `async` one, an unhandled rejection, which ends a Node server. It is
+  written to the console, and so is one of any guard that comes after `guardTimeout`.
+- A `beforeEach` or `beforeResolve` guard that is `async` and failed was waited for
+  until `guardTimeout`. The navigation fails at once now, with the error of the guard.
+- The address bar, and the `href` of a `RouterLink`, had a `%` that is no escape for a
+  route like `/100%`, which many servers refuse on a reload. It is written `%25`.
+- An effect that called `navigate()`, `push()` or `replace()` ran again on every route
+  change, and for what the first guard read.
+- The address `/users/:id`, written like that, showed the page of the route without its
+  params. A `*` inside a segment (`/a*b/:id`) is literal text in the order of routes
+  too, as it is in matching.
+- `addRoute()` put a top-level route under a record with the path `""`, if there was
+  one, so that its page was never shown.
+- `removeRoute()` took the name of the route away from another one that has it too,
+  and the path from one it had an alias for. A route with an alias for the path of
+  the removed one was removed with it. An alias at the path of a layout with an index
+  route comes back when the layout goes, and goes with its own route when that does.
+- A route that `addRoute()` puts in the place of another one with its path has the
+  aliases and the name of that one now. They still showed the old page, and asked its
+  guards and not those of the new one. The children of the old one keep its layout and
+  its guards, as before.
+- A pattern whose segments may all be left out (`/:lang?`) did not match `/`, in the
+  browser and on the server.
+- A router that had been destroyed still navigated: one that was replaced right after
+  it was created asked its guards, and could change the address. A navigation fails with
+  the reason `"router-destroyed"` now, and `isReady` stays `false`.
+- A page that is on screen stays there when `updateRoutes()` is called with the same
+  routes written again, with the same components. It was built again by the next
+  navigation with another query. A `lazy` that is written again is another component.
+- A route written with `redirect: undefined` was taken for a redirect in the browser.
+- `removeRoute()` also removes the children of a route that `addRoute()` had
+  replaced at that path. With `trailingSlash: "ignore"`, `addRoute()` and
+  `removeRoute()` find a parent or a route written with a trailing slash.
+- An entry the application pushed with a copy of `history.state` shared its scroll
+  position with the entry it came from.
+- A `RouterLink` to a named route kept the path the name had when the link was
+  built: after `updateRoutes()`, `addRoute()` or `removeRoute()` its `href` and
+  its active class said one thing, and a click did another. While no route has
+  the name, the link keeps the last path it had, and a click goes there; it went
+  to `/`.
+- Firefox sometimes comes back from another site to an entry of the application
+  at the position of a different entry. With a `scrollBehavior`, the router
+  corrects that, unless the reader has touched the page or it is at the top, where
+  the application may have started it.
+- `addRoute()` and `removeRoute()` forgot every page loaded or preloaded so far,
+  so the next navigation to it ran its loader again.
+- A `Route()` or `Outlet()` that was taken out of the document while a `lazy()`
+  page loaded, and put back later, kept showing the page before. `Route()` shows
+  its loading view there too, if the delay ended meanwhile.
+- `Route()` showed no loading view at all while any part of the page was being
+  hydrated in place (an island, say). Only the page the server has rendered itself
+  is left without one.
+- When the route of the current page was replaced or removed, a navigation to it was
+  refused as a duplicate, and the old page stayed. The same when it was changed and
+  added again. `KeepAliveRoute()` went on showing the page it had cached for the old
+  route.
+- When a guard refused an address the application had put in place of the current one
+  (`location.replace("#/admin")`), the address bar went to the page before it. In
+  history mode (`location.replace("#admin")`) it can also have kept the refused one.
+- In Safari, `scrollBehavior` got the position of the page before as `savedPosition`
+  for an address that `location.replace()` had put in its place.
+- A router destroyed by an effect on its route still called `scrollBehavior` and
+  scrolled the window.
+- A reader who scrolled the server's markup before the application had started
+  was taken back to the top by a `scrollBehavior` that starts pages there.
+- An address with a hash that opens the application (`/docs#install`) was not
+  scrolled to its element: `scrollBehavior` ran before the page was in the
+  document, and not again.
+- A `scrollBehavior` that failed because the element of the hash was in a nested page
+  still loading was not called again when that page was there.
 - The loading view was inserted, and removed again, for a page that was already
   loaded or preloaded. It now depends on what has to be waited for (a `lazy()`
   module not imported yet, a component that returned a promise), not on how the
@@ -91,6 +347,16 @@ This project follows [Semantic Versioning](https://semver.org/).
 - An outlet whose owner had ended while a page was loading, but which was still
   in the document, reported "Cannot access 'cancel' before initialization" as a
   component error when the page arrived.
+
+### Documentation
+
+- The README is shorter and starts with working examples, for lists, data, the router,
+  server rendering and existing HTML. It named exports that do not exist, or not in the
+  entry point it gave (`persist`, `timeTravel`, `domRecycler`, `island` in the root). Its
+  examples, tables and links are tested now.
+- `beforeResolve()` runs as the last guard before the route commits. Its description said
+  that it waits for async components, which the outlets load after that.
+- The description of `beforeEach()` said that a guard returns its answer. It calls `next()`.
 
 ## [5.4.0] - 2026-12-26
 
