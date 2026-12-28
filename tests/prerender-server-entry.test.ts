@@ -13,7 +13,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CATALOG } from "../fixtures/ssr-app/src/api";
-import { buildSitemap, expandRoutes, injectIntoShell } from "../src/build/prerenderServer";
+import { assertPrerendered, buildSitemap, expandRoutes, injectIntoShell } from "../src/build/prerenderServer";
+import { renderRoute } from "../src/platform/renderRoute";
 
 const config = fileURLToPath(new URL("../fixtures/ssr-app/vite.config.ts", import.meta.url));
 let outDir: string;
@@ -278,6 +279,43 @@ describe("prerender helpers (server-entry mode)", () => {
   });
 
   it("refuses a getStaticPaths entry that leaves a param unset", async () => {
+    expect(
+      await expandRoutes([
+        { path: "/docs/v1:beta" },
+        { path: "/a*b" },
+        { path: "/v:id/:id", getStaticPaths: () => [{ id: "$&:x" }] },
+        { path: "/files/:rest*" },
+        { path: "/f/:p*", getStaticPaths: () => [{ p: "a/b c" }, { p: "" }] },
+        { path: "/:lang?", getStaticPaths: () => [{ lang: "es" }, { lang: "" }] },
+        { path: "/any/*", getStaticPaths: () => ["/any/x"] },
+        { path: "/all/*" },
+        { path: "/café" },
+        { path: "/caf%C3%A9", redirect: "/café" },
+        { path: "/old", redirect: "/café" },
+        { path: "/100%" },
+        { path: "about", children: [{ path: "team" }] },
+        { path: "", children: [{ path: "inside" }, { path: "" }] },
+        { path: "*" },
+      ]),
+    ).toEqual([
+      "/docs/v1:beta",
+      "/a*b",
+      "/v:id/%24%26%3Ax",
+      "/f/a/b%20c",
+      "/f",
+      "/es",
+      "/",
+      "/any/x",
+      "/café",
+      "/old",
+      "/100%25",
+      "/about/team",
+      "/inside",
+    ]);
+    // An index route has the path of its layout.
+    const index = [{ path: "" }, { path: "/x" }, { path: "*" }];
+    expect(await expandRoutes([{ path: "/blog", children: index }])).toEqual(["/blog", "/blog/x"]);
+    expect(await expandRoutes([{ path: "/" }, { path: "", children: [{ path: "about/" }] }])).toEqual(["/", "/about/"]);
     await expect(expandRoutes([{ path: "/p/:a/:b", getStaticPaths: () => [{ a: "1" }] }])).rejects.toThrow(
       /leaves a param unset/,
     );
@@ -293,6 +331,13 @@ describe("prerender helpers (server-entry mode)", () => {
     expect(() => injectIntoShell("<html><body></body></html>", { body: "x", head: "", state: "" })).toThrow(
       /no element with id="app"/,
     );
+  });
+
+  it("refuses a listed path that is another way to write that of a page", async () => {
+    const routes = [{ path: "/blog/:slug", component: () => document.createElement("p") }];
+    const checked = async (url: string) => assertPrerendered(url, await renderRoute(routes, url), [], 1000);
+    await expect(checked("/blog//hello")).rejects.toThrow(/"\/blog\/\/hello" is another way to write "\/blog\/hello"/);
+    await expect(checked("/blog/hello")).resolves.toBeUndefined();
   });
 
   it("escapes sitemap URLs", () => {

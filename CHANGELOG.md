@@ -347,6 +347,11 @@ This project follows [Semantic Versioning](https://semver.org/).
 - An outlet whose owner had ended while a page was loading, but which was still
   in the document, reported "Cannot access 'cancel' before initialization" as a
   component error when the page arrived.
+- Pre-rendering from a server entry did not list what the router has: a route written without
+  the slash (`about`), or in a layout at `""`, stopped the build, an index route was listed as
+  `/blog/`, and a path with a `:` or `*` of its own (`/v1:beta`) was left out.
+  `getStaticPaths()` fills in `:path*` and `:lang?` too. A listed path that is only another way
+  to write that of a page (`/blog//hello`) stops the build with an error that names it.
 
 ### Documentation
 
