@@ -116,7 +116,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case A — a bootstrap with no competing navigation hydrates normally", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     await settle();
 
     expect(route().path).toBe("/b");
@@ -129,7 +129,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("shows the page a guard leads to, not the one of the address it refused", async () => {
     const guarded = [{ path: "/b", component: trackedPage("b"), beforeEnter: () => "/a" }, ROUTES[0]];
     container = serverRendered("/b", "/b");
-    hydrateRouter(guarded as never, { container });
+    hydrateRouter(guarded, { container });
     await settle();
     expect([route().path, window.location.pathname, domPage(container)]).toEqual(["/a", "/a", "a"]);
   });
@@ -144,7 +144,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
       const later = () => new Promise<typeof answer>((resolve) => (reply = () => resolve(answer)));
       const guarded = [{ path: "/b", component: trackedPage("b"), beforeEnter: later }, ROUTES[0]];
       container = serverRendered("/b", "/b");
-      hydrateRouter(guarded as never, { container });
+      hydrateRouter(guarded, { container });
       await settle();
       // The server's, until the guard has answered.
       expect(container.textContent).toBe("server");
@@ -163,14 +163,14 @@ describe("bootstrap ownership: generation-based supersession", () => {
       return false;
     };
     container = serverRendered("/b", "/b");
-    hydrateRouter([{ path: "/b", component: trackedPage("b"), beforeEnter: leave }, ROUTES[0]] as never, { container });
+    hydrateRouter([{ path: "/b", component: trackedPage("b"), beforeEnter: leave }, ROUTES[0]], { container });
     await settle();
     expect([route().path, domPage(container), container.textContent]).toEqual(["/a", "a", "page:a"]);
   });
 
   it("leaves a container that an outlet has been put into, after any navigation", async () => {
     container = serverRendered("/a", "/b");
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     const outlet = container.appendChild(Route());
     await navigate("/c");
     await navigate("/b");
@@ -181,7 +181,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
 
   it("renders into one that has something new in it, without a navigation", async () => {
     container = serverRendered("/b", "/b");
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     container.appendChild(document.createElement("hr"));
     await settle();
     expect(container.innerHTML).toContain("page:b");
@@ -190,7 +190,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
 
   it("leaves the container to the router that took its place", async () => {
     container = serverRendered("/b", "/b");
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     createRouter(ROUTES as never);
     await settle();
     expect(container.textContent).toBe("server");
@@ -203,7 +203,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
       throw offline;
     };
     container = serverRendered("/b", "/b");
-    hydrateRouter([{ path: "/b", component: trackedPage("b"), beforeEnter: failing }] as never, { container });
+    hydrateRouter([{ path: "/b", component: trackedPage("b"), beforeEnter: failing }], { container });
     await settle();
     expect(container.textContent).toBe("server");
     expect(error.mock.calls.flat()).toContain(offline);
@@ -211,7 +211,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
 
   it("shows the page of an address with several slashes", async () => {
     container = serverRendered("/docs/intro", "/docs//intro");
-    hydrateRouter([{ path: "/docs/intro", component: trackedPage("intro") }] as never, { container });
+    hydrateRouter([{ path: "/docs/intro", component: trackedPage("intro") }], { container });
     await settle();
     expect(domPage(container)).toBe("intro");
   });
@@ -222,7 +222,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
       { path: "/late", lazy: async () => ({ default: trackedPage("late") }) },
     ]) {
       container = serverRendered("/late", "/late");
-      hydrateRouter(ROUTES as never, { container });
+      hydrateRouter(ROUTES, { container });
       let added = false;
       beforeEachGuard((_to, _from, next) => {
         if (!added) addRoute(extra as never);
@@ -246,13 +246,13 @@ describe("bootstrap ownership: generation-based supersession", () => {
       const late = {
         path: "/late",
         lazy: () =>
-          new Promise((resolve, reject) => {
+          new Promise<{ default: () => Element }>((resolve, reject) => {
             load = resolve;
             fail = reject;
           }),
       };
       container = serverRendered("/late", "/late");
-      hydrateRouter([...ROUTES, late] as never, { container });
+      hydrateRouter([...ROUTES, late], { container });
       await settle();
       expect(container.textContent).toBe("server");
       if (then === "fails") {
@@ -271,9 +271,9 @@ describe("bootstrap ownership: generation-based supersession", () => {
 
   it("leaves a container that an outlet has been put into while the page is imported", async () => {
     let load = (_module: { default: () => Element }) => {};
-    const late = { path: "/late", lazy: () => new Promise((resolve) => (load = resolve)) };
+    const late = { path: "/late", lazy: () => new Promise<{ default: () => Element }>((resolve) => (load = resolve)) };
     container = serverRendered("/late", "/late");
-    hydrateRouter([...ROUTES, late] as never, { container });
+    hydrateRouter([...ROUTES, late], { container });
     await settle();
     const outlet = Route();
     container.replaceChildren(outlet);
@@ -290,9 +290,12 @@ describe("bootstrap ownership: generation-based supersession", () => {
     for (let turns = 0; turns < 40; turns++) {
       const error = vi.spyOn(console, "error").mockImplementation(() => {});
       let fail = (_error: Error) => {};
-      const late = { path: "/late", lazy: () => new Promise((_resolve, reject) => (fail = reject)) };
+      const late = {
+        path: "/late",
+        lazy: () => new Promise<{ default: () => Element }>((_resolve, reject) => (fail = reject)),
+      };
       container = serverRendered("/late", "/late");
-      hydrateRouter([...ROUTES, late] as never, { container });
+      hydrateRouter([...ROUTES, late], { container });
       await settle();
       fail(new Error("offline"));
       for (let i = 0; i < turns; i++) await Promise.resolve();
@@ -310,9 +313,9 @@ describe("bootstrap ownership: generation-based supersession", () => {
   });
 
   it("shows the page of a route that is added below the first one while that is imported", async () => {
-    const late = { path: "/late", lazy: () => new Promise(() => {}) };
+    const late = { path: "/late", lazy: () => new Promise<{ default: () => Element }>(() => {}) };
     container = serverRendered("/late", "/late");
-    hydrateRouter([...ROUTES, late] as never, { container });
+    hydrateRouter([...ROUTES, late], { container });
     await settle();
     addRoute({ path: "", component: trackedPage("index") as never }, "/late");
     await settle();
@@ -325,9 +328,9 @@ describe("bootstrap ownership: generation-based supersession", () => {
     // How long after the import has arrived.
     for (let turns = 0; turns < 40; turns++) {
       let load = (_module: { default: () => Element }) => {};
-      const module = new Promise((resolve) => (load = resolve));
+      const module = new Promise<{ default: () => Element }>((resolve) => (load = resolve));
       container = serverRendered("/late", "/late");
-      hydrateRouter([...ROUTES, { path: "/late", lazy: () => module }] as never, { container });
+      hydrateRouter([...ROUTES, { path: "/late", lazy: () => module }], { container });
       await settle();
       load({ default: trackedPage("late") });
       for (let i = 0; i < turns; i++) await Promise.resolve();
@@ -475,10 +478,13 @@ describe("bootstrap ownership: generation-based supersession", () => {
     const loads: (() => void)[] = [];
     const late = {
       path: "/late",
-      lazy: () => new Promise((resolve) => loads.push(() => resolve({ default: trackedPage("late") }))),
+      lazy: () =>
+        new Promise<{ default: () => Element }>((resolve) =>
+          loads.push(() => resolve({ default: trackedPage("late") })),
+        ),
     };
     container = serverRendered("/late", "/late");
-    hydrateRouter([...ROUTES, late] as never, { container });
+    hydrateRouter([...ROUTES, late], { container });
     await settle();
     for (let i = 0; i < times; i++) {
       setRoutes([...ROUTES, late] as never);
@@ -495,7 +501,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
       throw new Error("offline");
     };
     container = serverRendered("/late", "/late");
-    hydrateRouter([...ROUTES, { path: "/late", component: trackedPage("late"), beforeEnter }] as never, { container });
+    hydrateRouter([...ROUTES, { path: "/late", component: trackedPage("late"), beforeEnter }], { container });
     // Before the module that hydrates is there.
     await drainMicrotasks();
     await navigate("/nowhere");
@@ -505,9 +511,9 @@ describe("bootstrap ownership: generation-based supersession", () => {
   });
 
   it("clears the container when the page is left for an address that has none", async () => {
-    const late = { path: "/late", lazy: () => new Promise(() => {}) };
+    const late = { path: "/late", lazy: () => new Promise<{ default: () => Element }>(() => {}) };
     container = serverRendered("/late", "/late");
-    hydrateRouter([...ROUTES, late] as never, { container });
+    hydrateRouter([...ROUTES, late], { container });
     await settle();
     await navigate("/nowhere");
     await settle();
@@ -516,7 +522,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
 
   it("shows the page that the guard of a route added meanwhile leads to", async () => {
     container = serverRendered("/b", "/b");
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     while (route().matched.length === 0) await Promise.resolve();
     expect(container.textContent).toBe("server");
     addRoute({ path: "", component: trackedPage("index") as never, beforeEnter: () => "/a" }, "/b");
@@ -527,7 +533,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case B — a simple supersession leaves the newer route the owner", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     // Navigate away before the bootstrap chunk resolves.
     const nav = navigate("/c");
     container.appendChild(Route());
@@ -542,7 +548,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case C — ABA: /b → /c → /b, the NEW /b instance keeps ownership", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     // Outlet so navigations actually render into the container.
     container.appendChild(Route());
 
@@ -572,7 +578,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case D — multiple ABA transitions: /b → /c → /b → /d → /b", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     container.appendChild(Route());
 
     await navigate("/c");
@@ -594,7 +600,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case E — query ABA: ?q=a → ?q=b → ?q=a rejects the stale bootstrap", async () => {
     container = serverRendered("/search", "/search?q=a");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     container.appendChild(Route());
 
     await navigate("/search?q=b");
@@ -614,7 +620,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("Case F — a destroyed router invalidates a pending bootstrap", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     destroyRouter();
     const markupAtDestroy = container.innerHTML;
 
@@ -628,7 +634,7 @@ describe("bootstrap ownership: generation-based supersession", () => {
   it("does not regress RM-001 — the live URL still beats the server route", async () => {
     container = serverRendered("/a", "/b");
 
-    hydrateRouter(ROUTES as never, { container });
+    hydrateRouter(ROUTES, { container });
     await settle();
 
     expect(window.location.pathname).toBe("/b");

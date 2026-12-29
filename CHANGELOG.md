@@ -190,6 +190,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   unhandled rejection. It is reported as an error of the page, as in `Route()`.
 - `hydrateRouter()` showed `[object Promise]` for a page with an `async` component. It
   waits for it, as `Route()` does.
+- `hydrateRouter()` only accepted the route table of `renderRouteToString()` in its types,
+  so a table with a `lazy` or an `async` page needed a cast. It takes a `RouteDef[]` too.
 - A tab or a line break in a target was dropped from the address bar, so a reload had
   another param than the page (`navigate("/tags/a\nb")`). It is written as `%0A`. The
   same for a space at the end, which is `%20`.

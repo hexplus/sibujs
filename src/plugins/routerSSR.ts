@@ -496,8 +496,14 @@ export function deserializeRouteState(): SSRRouteState | undefined {
  * Only the component of that route itself, as `renderRouteToString()` renders it on the
  * server: its layouts are not built. For nested routes use `renderRoute()`, and mount
  * `Route()` in the browser.
+ *
+ * @param routes The table of the browser router, whose pages may be `lazy` or `async` and have
+ *   guards, or the one that `renderRouteToString()` takes.
  */
-export function hydrateRouter(routes: SSRRouteDef[], options?: SSRRouteOptions & { container?: HTMLElement }): void {
+export function hydrateRouter(
+  routes: RouteDef[] | SSRRouteDef[],
+  options?: SSRRouteOptions & { container?: HTMLElement },
+): void {
   // The browser router and the resolver below compare paths the same way.
   const trailingSlash = options?.trailingSlash;
   const routerOptions = trailingSlash ? { trailingSlash } : undefined;

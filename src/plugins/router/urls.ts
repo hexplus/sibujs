@@ -122,11 +122,11 @@ export function stripBase(url: string, base: string | undefined): string {
 
 /**
  * Strip a trailing slash so `/users/` and `/users` compare equal; root stays `/`.
- * A target may be written without the one in front, or with several in a row.
- * Encoded, as the browser's own path is.
+ * A target may be written without the one in front. Encoded, as the browser's own path is.
+ * Several in a row stay: whether they are one is for the route table to say.
  */
 export function normalizePathname(path: string): string {
-  return encodePath(trimTrailingSlashes(rootedPath(path))).replace(/\/{2,}/g, "/") || "/";
+  return encodePath(trimTrailingSlashes(rootedPath(path))) || "/";
 }
 
 /**

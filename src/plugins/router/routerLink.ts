@@ -118,7 +118,9 @@ export function RouterLink(
     return {
       kind,
       href,
-      path: normalizePathname(path),
+      // As the route has it: `/docs//intro` is the page `/docs/intro`, but `/proxy/a//b` is not
+      // `/proxy/a/b` for a param that takes several segments.
+      path: normalizePathname(kind === "internal" ? owner["createRouteContext"](href).path : path),
       query: queryIdentity(query),
       hash,
       lost: hasUnknownName(owner, to),

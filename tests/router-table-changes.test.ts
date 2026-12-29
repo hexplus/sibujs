@@ -2108,4 +2108,68 @@ describe("a layout without a path is not the route `/`", () => {
     expect(await matched("/x")).toEqual([]);
     expect(await matched("/about")).toEqual(["", "/about"]);
   });
+
+  const table = (order: string, index: boolean) => {
+    const home = { path: "/", name: "home", alias: "/start", component: page("home") };
+    const beside = {
+      path: "",
+      name: "shell",
+      component: page("shell"),
+      children: [
+        ...(index ? [{ path: "", component: page("index") }] : []),
+        { path: "about", component: page("about") },
+      ],
+    };
+    return order === "first" ? [home, beside] : [beside, home];
+  };
+
+  it.each([
+    ["first", false],
+    ["first", true],
+    ["last", false],
+    ["last", true],
+  ])("removing the layout leaves the home page beside it (%s in the table, index route: %s)", async (order, index) => {
+    const router = createRouter(table(order, index), { mode: "memory", url: "/about" });
+    expect(await matched("/about")).toEqual(["", "about"]);
+    // Once more is once too often, and removes nothing else.
+    for (let i = 0; i < 2; i++) {
+      router.removeRoute("");
+      expect(await matched("/about")).toEqual([]);
+      expect(await matched("/")).toEqual(["/"]);
+      expect(await matched("/start")).toEqual(["/"]);
+      await router.navigate({ name: "home" });
+      expect(route().path).toBe("/");
+      expect((await router.navigate({ name: "shell" })).success).toBe(false);
+    }
+    router.removeRoute("/");
+    expect(await matched("/")).toEqual([]);
+  });
+
+  it.each(["first", "last"])("nor does removing the home page take the layout beside it (%s)", async (order) => {
+    const router = createRouter(table(order, false), { mode: "memory", url: "/about" });
+    router.removeRoute("/");
+    expect(await matched("/about")).toEqual(["", "about"]);
+    expect(await matched("/")).toEqual([""]);
+    router.removeRoute("");
+    expect(await matched("/about")).toEqual([]);
+    expect(await matched("/")).toEqual([]);
+  });
+
+  it('is what goes with `""`, not the layout at `/` that it is in', async () => {
+    const root = { path: "/", component: page("root"), children: [{ path: "x", component: page("x") }, shell()] };
+    const router = createRouter([root], { mode: "memory", url: "/about" });
+    expect(await matched("/about")).toEqual(["/", "", "/about"]);
+    for (let i = 0; i < 2; i++) {
+      router.removeRoute("");
+      expect(await matched("/about")).toEqual([]);
+      expect(await matched("/x")).toEqual(["/", "x"]);
+    }
+  });
+
+  it('and a page that is written `""` goes with it', async () => {
+    const router = createRouter([{ path: "", component: page("home") }], { mode: "memory", url: "/" });
+    expect(await matched("/")).toEqual([""]);
+    router.removeRoute("");
+    expect(await matched("/")).toEqual([]);
+  });
 });

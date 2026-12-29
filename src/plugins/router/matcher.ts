@@ -298,10 +298,13 @@ export class RouteMatcher {
     const key = encodeRoutePath(this.fullPathOf("", path));
     const entries = this.atPath.get(key) ?? [];
     const owns = entries.filter(({ alias }) => !alias);
-    const own = this.winnerOf(owns) ?? last(owns);
+    // `""` is the layout without a path, if there is one, also when a page beside it has the address.
+    const isMeant = (place: RoutePlace) => place.key === key && place.pathless === (path === "");
+    const shells = path === "" ? owns.filter(({ places }) => places.some(isMeant)) : [];
+    const from = shells.length > 0 ? shells : owns;
+    const own = this.winnerOf(from) ?? last(from);
     if (!own) return this.routeTrie.get(key);
-    // `""` is the layout without a path, if there is one.
-    const at = path === "" ? -1 : own.places.findIndex((place) => place.key === key && !place.pathless);
+    const at = own.places.findIndex(isMeant);
     const depth = at === -1 ? own.places.findIndex((place) => place.key === key) : at;
     const isOuter = ({ alias, places }: IndexedRoute) =>
       !alias && places.length === depth + 1 && places[depth] === own.places[depth];
@@ -320,6 +323,8 @@ export class RouteMatcher {
     if (!found) return;
     // A layout without a path is not what has the address: it goes with `""`, not with `/`.
     if (path !== "" && last(found.places)?.pathless) return;
+    // Nor does a page or a layout at `/` go with `""`: only what is written so.
+    if (path === "" && found.route.path !== "") return;
     // A redirect that only leads to the page goes alone, if it is the one with this path.
     const spells = (entry: IndexedRoute | undefined, other: IndexedRoute) =>
       isOtherSpelling(entry, other, !this.ignoreTrailingSlash);
@@ -331,9 +336,9 @@ export class RouteMatcher {
     const place = last((bridge || found).places) as RoutePlace;
     const goes = ({ places }: IndexedRoute): boolean => places.includes(place);
     // Another record of the same table with the path loses it too, and keeps its children.
-    // Not a layout without a path, which has the address again now.
+    // Not a layout without a path, which has the address again now, nor the page beside one that goes.
     const isOther = (entry: IndexedRoute, at: string) =>
-      at === key && !bridge && !entry.alias && !last(entry.places)?.pathless;
+      at === key && !bridge && !place.pathless && !entry.alias && !last(entry.places)?.pathless;
 
     for (const [at, entries] of [...this.atPath]) {
       if (at !== key && !entries.some(goes)) continue;

@@ -1014,6 +1014,40 @@ describe("an address with several slashes in a row", () => {
     expect(await navigate("//docs/intro")).toMatchObject({ success: false, reason: "unsafe-target" });
   });
 
+  it.each([
+    // Two addresses for a param that takes several segments, and for a wildcard.
+    ["/proxy/a/b", "/proxy/a//b", null],
+    ["/proxy/a//b", "/proxy/a/b", null],
+    ["/proxy/a//b", "/proxy/a//b", "page"],
+    ["/any/a/b", "/any/a//b", null],
+    ["/any/a//b", "/any/a//b", "page"],
+    // One for the others.
+    ["/docs/7", "/docs//7", "page"],
+    ["/docs//7", "/docs/7", "page"],
+    ["/docs/intro", "/docs//intro", "page"],
+  ])("at %s, whether a link to %s is one to the current page: %s", async (address, to, current) => {
+    const router = createRouter(table, { mode: "memory" });
+    const link = RouterLink({ to, activeClass: "on", exactActiveClass: "here" }, "x");
+    await navigate(address);
+    const seen = () => [link.getAttribute("aria-current"), link.className];
+    expect(seen()).toEqual([current, current ? "on here" : ""]);
+    // As a click on it sees it.
+    expect((await navigate(to)).success).toBe(current === null);
+    expect(seen()).toEqual(["page", "on here"]);
+    // The link follows the table: without the page, `*` has the address as it is.
+    router.updateRoutes([{ path: "*", component: page("none") }]);
+    await navigate("/");
+    await navigate(to);
+    expect(seen()).toEqual(["page", "on here"]);
+  });
+
+  it("is below another one with the same slashes only", async () => {
+    createRouter(table, { mode: "memory" });
+    await navigate("/proxy/a//b/c");
+    const classOf = (to: string) => RouterLink({ to, activeClass: "on" }, "x").className;
+    expect(["/proxy/a//b", "/proxy/a/b", "/proxy/a", "/proxy//a"].map(classOf)).toEqual(["on", "", "on", ""]);
+  });
+
   it("is the page that has no other where it leads to none", async () => {
     createRouter(table, { mode: "memory" });
     await navigate("/x//y");

@@ -44,7 +44,14 @@ import {
   tagFactory,
 } from "../../index";
 import { defineComponent, withDefaults, withProps, withWrapper } from "../../patterns";
-import type { Component as RouterComponent } from "../../plugins";
+import {
+  destroyRouter,
+  hydrateRouter,
+  type RouteDef,
+  type Component as RouterComponent,
+  renderRouteToString,
+  type SSRRouteDef,
+} from "../../plugins";
 import { dispose } from "../../src/core/rendering/dispose";
 import { defineRemoteComponent } from "../../ssr";
 
@@ -352,5 +359,34 @@ describe("regression: no private Component types (BUGS.md B3)", () => {
     expectTypeOf<RouterComponent>().toEqualTypeOf<Component<void, Element>>();
     const svgRoute: RouterComponent = () => svg();
     expect(svgRoute().tagName.toLowerCase()).toBe("svg");
+  });
+});
+
+describe("regression: hydrateRouter() takes the table of the browser router", () => {
+  afterEach(() => destroyRouter());
+
+  it("regression: with lazy and async pages, guards and redirects, and no cast", () => {
+    const page = () => div("page");
+    hydrateRouter([
+      { path: "/", component: page },
+      { path: "/late", lazy: async () => ({ default: page }) },
+      { path: "/async", component: async () => ({ default: page }) },
+      { path: "/old/:id", redirect: (to) => `/new/${to.params.id}` },
+      {
+        path: "/admin",
+        component: page,
+        beforeEnter: (to, from) => to.path !== from?.path,
+        children: [{ path: "users", lazy: () => Promise.resolve({ default: page }) }],
+      },
+    ]);
+    expectTypeOf<RouteDef[]>().toExtend<Parameters<typeof hydrateRouter>[0]>();
+  });
+
+  it("regression: and still that of renderRouteToString()", () => {
+    const routes: SSRRouteDef[] = [
+      { path: "/", component: () => div("server"), children: [{ path: "a", component: () => div("a") }] },
+    ];
+    hydrateRouter(routes);
+    expect(renderRouteToString("/a", routes).html).toContain("a");
   });
 });

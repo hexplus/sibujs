@@ -1177,6 +1177,7 @@ export class SibuRouter extends RouterScroll {
   /**
    * Remove a route by path, with everything nested in it. Another route that has
    * the path as an alias keeps it; it is removed itself if the path is no route's own.
+   * `""` is a layout without a path, `"/"` the page beside or in it.
    */
   removeRoute(path: string): void {
     this.matcher.removeRoute(path);
