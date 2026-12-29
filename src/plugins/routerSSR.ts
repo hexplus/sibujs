@@ -33,8 +33,11 @@ import {
   rootedPath,
   trimTrailingSlashes,
 } from "./routePattern";
-import type { RouteDef } from "./router";
+import type { RouteContext, RouteDef } from "./router";
 import { createRouter } from "./router";
+import type { SibuRouter } from "./router/sibuRouter";
+import { paramsIdentity, samePath } from "./router/urls";
+import { last } from "./router/utils";
 
 // ============================================================================
 // TYPES & INTERFACES
@@ -551,6 +554,14 @@ export function hydrateRouter(
     .then(async ({ hydrate }) => {
       const { dispose, replaceChildrenSafely } = await import("../core/rendering/dispose");
       const { openRoot } = await import("../core/rendering/root");
+      /** Takes away what the server sent, and nothing that has come into the container since. */
+      const removeServed = () => {
+        for (const node of served) {
+          if (node.parentNode !== container) continue;
+          dispose(node);
+          node.remove();
+        }
+      };
       // Not a page that its guards may still refuse, or lead away from.
       await router.whenNavigated();
       for (;;) {
@@ -572,36 +583,39 @@ export function hydrateRouter(
         const page = matched[matched.length - 1];
         if (!page || !("component" in page) || typeof page.component !== "function") break;
 
+        const parts: OpenRoot[] = [];
+        const drop = () => {
+          for (const part of parts) part.drop();
+        };
         // The reader does not have to wait for a page that they have left, nor for it to
         // succeed: then the next one is looked at.
         let stopWaiting = () => {};
         const left = new Promise<undefined>((resolve) => {
-          stopWaiting = router.afterEach(() => resolve(undefined));
+          const stopNavigated = router.afterEach(() => resolve(undefined));
+          // The page may never come, so what it has started ends here, not after a wait.
+          const stopDestroyed = router.onDestroy(() => {
+            drop();
+            resolve(undefined);
+          });
+          stopWaiting = () => {
+            stopNavigated();
+            stopDestroyed();
+          };
         });
         const isLeft = () => router.navigationEpoch !== epoch || router.currentRoute !== currentRoute;
         try {
           // As an outlet gets it: a `lazy` one is imported first.
           const component = await Promise.race([router.loadFactory(page, path), left]);
           if (isLeft()) continue;
-          const parts: OpenRoot[] = [];
           const open = (component: () => unknown) => {
             const part = openRoot(component);
             parts.push(part);
             return part.made;
           };
-          const drop = () => {
-            for (const part of parts) part.drop();
-          };
           let root = open(component as () => unknown) as HTMLElement;
           if (!root?.nodeType && typeof (root as unknown as PromiseLike<unknown>)?.then === "function") {
             const built = settledRoot(root, path, open, isLeft);
-            try {
-              root = (await Promise.race([built, left])) as HTMLElement;
-            } catch (error) {
-              drop();
-              if (isLeft()) continue;
-              throw error;
-            }
+            root = (await Promise.race([built, left])) as HTMLElement;
             if (isLeft()) {
               drop();
               built.then((late) => {
@@ -611,9 +625,16 @@ export function hydrateRouter(
               continue;
             }
           }
-          for (const part of parts) part.keep(root);
+          // From here on it is the container's, not the router's.
+          stopWaiting();
+          for (const part of parts.splice(0)) part.keep(root);
           hydrate(() => root, container);
           return;
+        } catch (error) {
+          drop();
+          if (isLeft()) continue;
+          if (!isServedPage(router, serverState, currentRoute)) removeServed();
+          throw error;
         } finally {
           stopWaiting();
         }
@@ -621,7 +642,12 @@ export function hydrateRouter(
       // A guard that failed has not refused the page: what the server sent stays.
       // It has nothing to say about an address that the reader has gone to since.
       const outcome = router.navigationEpoch === bootstrapEpoch ? router.initialOutcome?.result : undefined;
-      if (outcome?.success === false && outcome.reason === "error") throw outcome.failure.error ?? outcome.failure;
+      if (outcome?.success === false && outcome.reason === "error") {
+        const { failure } = outcome;
+        // Unless it is asked for another page than the server has rendered.
+        if (!isServedPage(router, serverState, failure.to)) removeServed();
+        throw failure.error ?? failure;
+      }
       // No route matched the live URL, or a guard refused it. Leaving the server's
       // markup would show content for a route the user is not on, so clear it instead.
       replaceChildrenSafely(container);
@@ -631,6 +657,20 @@ export function hydrateRouter(
         console.error("[SibuJS routerSSR] failed to hydrate the page:", err);
       }
     });
+}
+
+/**
+ * Whether the page that the server rendered is the one of `to`: then its markup is worth
+ * keeping when that page fails. A query is not another page, nor is an alias of the route.
+ */
+function isServedPage(router: SibuRouter, { path }: SSRRouteState, to: RouteContext): boolean {
+  if (samePath(path, to.path)) return true;
+  const served = router["matchPath"](path);
+  return (
+    served !== null &&
+    last(served.matched) === last(to.matched) &&
+    paramsIdentity(served.params) === paramsIdentity(to.params)
+  );
 }
 
 /** What an `async` component comes to: its element, or that of the module it has imported, as in an outlet. */

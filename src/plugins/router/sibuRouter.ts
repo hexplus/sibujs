@@ -1084,6 +1084,17 @@ export class SibuRouter extends RouterScroll {
     return this.navigator.isNavigating;
   }
 
+  /**
+   * @internal `hook` runs once, when this router is destroyed. For work that waits for
+   * something which may never come: `afterEach` hooks are dropped then, not called.
+   */
+  onDestroy(hook: () => void): () => void {
+    this.cleanup.push(hook);
+    return () => {
+      this.cleanup = this.cleanup.filter((fn) => fn !== hook);
+    };
+  }
+
   // Cleanup
   destroy(): void {
     this.destroyed = true;

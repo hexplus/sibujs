@@ -1444,3 +1444,7 @@ Edge cases that are known and left as they are:
   for one without redirecting.
 - `hydrateRouter()` renders the route's own component only. For nested routes use
   `renderRoute()` with `Route()`.
+- With `hydrateRouter()`, the server's markup stays on screen while the page that a guard has
+  led to is loading. It also stays when a guard of that page fails: the navigation has not
+  gone through then, and the address is still the old one. Content that is not for everyone
+  has to be kept back on the server.

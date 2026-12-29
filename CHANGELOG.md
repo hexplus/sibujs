@@ -162,6 +162,8 @@ This project follows [Semantic Versioning](https://semver.org/).
   the page they lead to, or none; if one fails, the server's markup stays. It renders the page of a route that a guard has added
   too, and of a `lazy` one; the document was emptied for those. If the reader goes on
   while that one is imported, it renders the page they are on.
+  When the page fails, the markup stays only if it is of that page, and is removed after a
+  redirect to another one.
 - With `trailingSlash: "ignore"`, a redirect from `/about/` to `/about` took the place of
   the page, and led to itself.
 - A `beforeEach` or `beforeResolve` guard that removed itself while it ran hid the next

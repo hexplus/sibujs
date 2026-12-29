@@ -642,6 +642,431 @@ describe("bootstrap ownership: generation-based supersession", () => {
     expect(domPage(container)).toBe("b");
     expect(domPage(container)).not.toBe("a");
   });
+
+  /** A promise that a test settles when it wants to. */
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  /** What a page starts before its first `await`: an effect, and what ends it. */
+  function startedPage() {
+    const [n, setN] = signal(0);
+    const seen = { runs: 0, ended: 0 };
+    const start = () => {
+      lifecycleScope().effect((onCleanup) => {
+        n();
+        seen.runs++;
+        onCleanup(() => seen.ended++);
+      });
+    };
+    let value = 0;
+    /** Whether the effect is still there: a write runs it once. */
+    const isAlive = () => {
+      const { runs } = seen;
+      setN(++value);
+      return seen.runs > runs;
+    };
+    return { start, isAlive, seen };
+  }
+
+  type PageModule = { default: () => Element };
+
+  describe("a page that is left while it is awaited", () => {
+    let unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    let error: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      unhandled = [];
+      process.on("unhandledRejection", onUnhandled);
+      error = vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(async () => {
+      await settle();
+      process.off("unhandledRejection", onUnhandled);
+      expect(unhandled).toEqual([]);
+    });
+
+    /** An async page that has started its effect, and waits. */
+    async function hydrateAsync() {
+      const page = startedPage();
+      const made = deferred<Element>();
+      const component = () => {
+        page.start();
+        return made.promise;
+      };
+      container = serverRendered("/late", "/late");
+      hydrateRouter([...ROUTES, { path: "/late", component }], { container });
+      await settle();
+      expect([container.textContent, page.seen.runs]).toEqual(["server", 1]);
+      return { ...page, ...made };
+    }
+
+    it("ends what it has started when the router is destroyed, at once and once", async () => {
+      const page = await hydrateAsync();
+      destroyRouter();
+      // It never comes: nothing that is waited for ends this.
+      expect(page.isAlive()).toBe(false);
+      expect(page.seen.ended).toBe(1);
+      destroyRouter();
+      await settle();
+      expect(page.isAlive()).toBe(false);
+      expect(page.seen).toEqual({ runs: 1, ended: 1 });
+      expect(container.textContent).toBe("server");
+    });
+
+    it("is not built when its import arrives after the router was destroyed", async () => {
+      const page = startedPage();
+      const module = deferred<PageModule>();
+      container = serverRendered("/late", "/late");
+      hydrateRouter([...ROUTES, { path: "/late", lazy: () => module.promise }], { container });
+      await settle();
+      destroyRouter();
+      const built = vi.fn(() => {
+        page.start();
+        return trackedPage("late")();
+      });
+      module.resolve({ default: built });
+      await settle();
+      expect(built).not.toHaveBeenCalled();
+      expect(page.seen.runs).toBe(0);
+      expect(container.textContent).toBe("server");
+    });
+
+    it("does not come into the container after the router was destroyed", async () => {
+      const page = await hydrateAsync();
+      destroyRouter();
+      page.resolve(trackedPage("late")());
+      await settle();
+      expect(container.textContent).toBe("server");
+      // Nor is what it came to kept.
+      expect(cleanupsByInstance.get(instanceCounter)).toBe(1);
+      expect(page.isAlive()).toBe(false);
+      expect(page.seen.ended).toBe(1);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it.each(["async", "lazy"])("fails for nobody after the router was destroyed (%s)", async (kind) => {
+      const page = deferred<never>();
+      const late =
+        kind === "lazy"
+          ? { path: "/late", lazy: () => page.promise }
+          : { path: "/late", component: () => page.promise };
+      container = serverRendered("/a", "/late");
+      hydrateRouter([...ROUTES, late], { container });
+      await settle();
+      destroyRouter();
+      page.reject(new Error("offline"));
+      await settle();
+      expect(container.textContent).toBe("server");
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it.each(["arrives", "fails"])("leaves the router that took its place alone, when it %s", async (then) => {
+      const page = await hydrateAsync();
+      const next = startedPage();
+      const home = () => {
+        next.start();
+        return trackedPage("home")();
+      };
+      window.history.replaceState({}, "", "/home");
+      createRouter([{ path: "/home", component: home }]);
+      // The old one is destroyed with it.
+      expect(page.isAlive()).toBe(false);
+      container.replaceChildren(Route());
+      await settle();
+      const owner = domInstance(container);
+      if (then === "arrives") page.resolve(trackedPage("late")());
+      else page.reject(new Error("offline"));
+      await settle();
+      expect([domPage(container), domInstance(container)]).toEqual(["home", owner]);
+      expect(cleanupsByInstance.get(Number(owner))).toBe(0);
+      expect(next.isAlive()).toBe(true);
+      expect(page.seen.ended).toBe(1);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it("is ended once by a navigation and the router's end after it", async () => {
+      const page = await hydrateAsync();
+      await navigate("/a");
+      await settle();
+      expect(page.isAlive()).toBe(false);
+      expect([page.seen.ended, domPage(container)]).toEqual([1, "a"]);
+      const owner = Number(domInstance(container));
+      destroyRouter();
+      page.resolve(trackedPage("late")());
+      await settle();
+      expect(page.seen.ended).toBe(1);
+      // The page that was put on screen is the container's.
+      expect([domInstance(container), cleanupsByInstance.get(owner)]).toEqual([String(owner), 0]);
+    });
+
+    it("keeps what it has started once it is on screen, until the container is disposed", async () => {
+      const page = await hydrateAsync();
+      page.resolve(trackedPage("late")());
+      await settle();
+      expect(domPage(container)).toBe("late");
+      expect(page.isAlive()).toBe(true);
+      const { ended } = page.seen;
+      // One render, as without a router: it outlives that.
+      destroyRouter();
+      expect([page.isAlive(), domPage(container)]).toEqual([true, "late"]);
+      dispose(container);
+      expect(page.isAlive()).toBe(false);
+      expect(page.seen.ended).toBe(ended + 2);
+    });
+
+    it("ends with the router also when what it does then throws", async () => {
+      const component = () => {
+        lifecycleScope().effect((onCleanup) => {
+          onCleanup(() => {
+            throw new Error("teardown");
+          });
+        });
+        return new Promise<Element>(() => {});
+      };
+      container = serverRendered("/late", "/late");
+      hydrateRouter([...ROUTES, { path: "/late", component }], { container });
+      await settle();
+      expect(() => destroyRouter()).not.toThrow();
+      createRouter(ROUTES);
+      await navigate("/a");
+      expect(route().path).toBe("/a");
+    });
+  });
+
+  describe("a page that fails, and the server's markup", () => {
+    let error: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      error = vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    const offline = new Error("offline");
+    /** `/login`, that fails now or when the test wants it. */
+    const failing = (kind: string, page: Promise<never> = Promise.reject(offline)) => {
+      page.catch(() => {});
+      if (kind === "lazy") return { path: "/login", lazy: () => page };
+      if (kind === "async") return { path: "/login", component: () => page };
+      const component = (): Element => {
+        throw offline;
+      };
+      return { path: "/login", component };
+    };
+    const guarded = (to: string) => ({ path: "/private", component: trackedPage("private"), beforeEnter: () => to });
+    const kinds = ["lazy", "async", "sync"];
+
+    it.each(kinds)("is taken away when a guard has led to the page that fails (%s)", async (kind) => {
+      container = serverRendered("/private", "/private");
+      hydrateRouter([guarded("/login"), failing(kind)], { container });
+      await settle();
+      expect([route().path, window.location.pathname]).toEqual(["/login", "/login"]);
+      expect(container.childNodes).toHaveLength(0);
+      expect(error.mock.calls.flat()).toContain(offline);
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["beforeEach", "a chain", "a navigation"])("is taken away after %s, too", async (how) => {
+      const start = { path: "/private", component: trackedPage("private") };
+      const steps = how === "a chain" ? [guarded("/step"), { path: "/step", redirect: "/login" }] : [start];
+      container = serverRendered("/private", "/private");
+      hydrateRouter([...steps, failing("lazy")], { container });
+      if (how === "beforeEach") beforeEachGuard((to, _from, next) => next(to.path === "/private" ? "/login" : true));
+      if (how === "a navigation") await navigate("/login");
+      await settle();
+      expect([route().path, container.childNodes.length]).toEqual(["/login", 0]);
+      expect(error.mock.calls.flat()).toContain(offline);
+    });
+
+    it("is taken away when it was of another address from the start", async () => {
+      container = serverRendered("/private", "/login");
+      hydrateRouter([failing("lazy")], { container });
+      await settle();
+      expect(container.childNodes).toHaveLength(0);
+    });
+
+    it("is taken away when it was of the same route, for another param", async () => {
+      const record = { path: "/records/:id", lazy: () => Promise.reject(offline) };
+      container = serverRendered("/records/1", "/records/2");
+      (window as unknown as Record<string, { params: object }>)[SSR_ROUTE_STATE_KEY].params = { id: "1" };
+      hydrateRouter([record], { container });
+      await settle();
+      expect(container.childNodes).toHaveLength(0);
+    });
+
+    it.each([
+      ["/login", "server"],
+      ["/private", ""],
+    ])("when a guard fails, stays only at the address that it was of (%s)", async (served, left) => {
+      const beforeEnter = () => {
+        throw offline;
+      };
+      container = serverRendered(served, "/login");
+      hydrateRouter(
+        [
+          { path: "/private", component: trackedPage("private") },
+          { path: "/login", component: trackedPage("login"), beforeEnter },
+        ],
+        { container },
+      );
+      await settle();
+      expect(container.textContent).toBe(left);
+      expect(error.mock.calls.flat()).toContain(offline);
+    });
+
+    it.each(kinds)("stays when its own page fails (%s)", async (kind) => {
+      container = serverRendered("/login", "/login");
+      const served = container.firstChild;
+      hydrateRouter([failing(kind)], { container });
+      await settle();
+      expect([container.childNodes.length, container.firstChild]).toEqual([1, served]);
+      expect(error.mock.calls.flat()).toContain(offline);
+      expect(error).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      // The address the server had, and the one the reader opened.
+      ["another query and a hash", "/caf%C3%A9", "/caf%C3%A9?utm=1#top"],
+      ["another way to write the path", "/caf%C3%A9", "/café"],
+      ["the decoded path", "/café", "/caf%C3%A9"],
+      ["several slashes", "/café", "//café"],
+      ["an alias", "/café", "/coffee"],
+    ])("stays when its own page fails at %s", async (_name, served, opened) => {
+      container = serverRendered(served, `http://localhost:3000${opened}`);
+      hydrateRouter([{ path: "/café", alias: "/coffee", lazy: () => Promise.reject(offline) }], { container });
+      await settle();
+      expect(route().matched).toHaveLength(1);
+      expect(container.textContent).toBe("server");
+    });
+
+    it("stays when a page inside a layout fails at its address, and not for the one next to it", async () => {
+      for (const [at, left] of [
+        ["/admin/users", "server"],
+        ["/admin", ""],
+      ]) {
+        const children = [
+          { path: "", lazy: () => Promise.reject(offline) },
+          { path: "users", lazy: () => Promise.reject(offline) },
+        ];
+        container = serverRendered("/admin/users", at);
+        hydrateRouter([{ path: "/admin", component: trackedPage("admin"), children }], { container });
+        await settle();
+        expect(container.textContent).toBe(left);
+        destroyRouter();
+        container.remove();
+      }
+    });
+
+    it.each(["lazy", "async"])("leaves the page of a navigation made since alone (%s)", async (kind) => {
+      const login = deferred<never>();
+      const home = startedPage();
+      const component = () => {
+        home.start();
+        return trackedPage("home")();
+      };
+      container = serverRendered("/private", "/private");
+      hydrateRouter([guarded("/login"), failing(kind, login.promise), { path: "/home", component }], { container });
+      await settle();
+      expect(route().path).toBe("/login");
+      await navigate("/home");
+      await settle();
+      const owner = domInstance(container);
+      login.reject(offline);
+      await settle();
+      expect([domPage(container), domInstance(container)]).toEqual(["home", owner]);
+      expect(cleanupsByInstance.get(Number(owner))).toBe(0);
+      expect(home.isAlive()).toBe(true);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it("leaves the page alone that a second visit of the address has built (A, B, A)", async () => {
+      const visits = [deferred<Element>(), deferred<Element>()];
+      let visit = 0;
+      const never = new Promise<Element>(() => {});
+      container = serverRendered("/late", "/late");
+      hydrateRouter(
+        [
+          { path: "/late", component: () => visits[visit++].promise },
+          // Not on screen before the reader is back.
+          { path: "/between", component: () => never },
+        ],
+        { container },
+      );
+      await settle();
+      await navigate("/between");
+      await settle();
+      await navigate("/late");
+      await settle();
+      expect(visit).toBe(2);
+      visits[1].resolve(trackedPage("late")());
+      await settle();
+      const owner = domInstance(container);
+      expect(domPage(container)).toBe("late");
+      visits[0].reject(offline);
+      await settle();
+      expect(domInstance(container)).toBe(owner);
+      expect(cleanupsByInstance.get(Number(owner))).toBe(0);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it("leaves the page of the router that took its place alone", async () => {
+      const login = deferred<never>();
+      container = serverRendered("/private", "/private");
+      hydrateRouter([guarded("/login"), failing("lazy", login.promise)], { container });
+      await settle();
+      createRouter(ROUTES);
+      container.replaceChildren(Route());
+      await navigate("/a");
+      await settle();
+      const owner = domInstance(container);
+      login.reject(offline);
+      await settle();
+      expect([domPage(container), domInstance(container)]).toEqual(["a", owner]);
+      expect(cleanupsByInstance.get(Number(owner))).toBe(0);
+    });
+
+    it("leaves what something else has rendered in its place alone, and takes away the rest", async () => {
+      for (const keepsServed of [false, true]) {
+        const login = deferred<never>();
+        container = serverRendered("/private", "/private");
+        hydrateRouter([guarded("/login"), failing("lazy", login.promise)], { container });
+        await settle();
+        const other = document.createElement("aside");
+        if (keepsServed) container.append(other);
+        else container.replaceChildren(other);
+        login.reject(offline);
+        await settle();
+        expect([...container.childNodes]).toEqual([other]);
+        destroyRouter();
+        container.remove();
+      }
+    });
+
+    it.each(["lazy", "async"])("gives way to the page a guard has led to, when that arrives (%s)", async (kind) => {
+      const login = startedPage();
+      const page = () => {
+        login.start();
+        return trackedPage("login")();
+      };
+      const record =
+        kind === "lazy"
+          ? { path: "/login", lazy: async () => ({ default: page }) }
+          : { path: "/login", component: async () => page() };
+      container = serverRendered("/private", "/private");
+      hydrateRouter([guarded("/login"), record], { container });
+      await settle();
+      expect([route().path, domPage(container), container.childNodes.length]).toEqual(["/login", "login", 1]);
+      expect(container.querySelector(".server-markup")).toBeNull();
+      expect(login.isAlive()).toBe(true);
+      dispose(container);
+      expect(login.isAlive()).toBe(false);
+      expect(error).not.toHaveBeenCalled();
+    });
+  });
 });
 
 /**

@@ -366,7 +366,7 @@ detection therefore tests the `name` property rather than the constructor.
 | `Route()` outlet | the update pass | superseded, or anchor disposed | `navSeq` + `routeTorn` |
 | `Outlet()` (nested) | the update pass | superseded, or outlet disposed | `navSeq` + `outletTorn` |
 | `KeepAliveRoute()` outlet | the update pass | superseded, or outlet disposed | `updateSeq` + `kaTorn` |
-| `hydrateRouter` bootstrap | the bootstrap | — | captured `navEpoch` |
+| `hydrateRouter` bootstrap | the bootstrap | its page is left, or router destroyed | captured `navEpoch` |
 | `query()` fetch | the **cache entry** | entry cleared or GC'd | `entry.generation` |
 | `infiniteQuery()` page | the run | superseded run | `runId` |
 | `mutation()` | the call | superseded call | run id |
