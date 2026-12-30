@@ -1,5 +1,5 @@
 import { structuralBinding } from "../../reactivity/track";
-import { registerDisposer, withDisposerRollback } from "./dispose";
+import { openDisposerTransaction, registerDisposer, withDisposerRollback } from "./dispose";
 
 const NOOP = (): void => {};
 
@@ -22,17 +22,57 @@ export function renderRoot<T extends Node>(component: () => T, commit?: (root: T
   try {
     return withDisposerRollback(() => {
       const root = own.run(component);
-      // Anything that is not a node is the caller's to reject, as before.
-      if (root?.nodeType) {
-        const carrier =
-          root.nodeType === 11
-            ? root.firstChild || root.appendChild((root.ownerDocument as Document).createComment(""))
-            : root;
-        registerDisposer(carrier, own.stop);
-      }
+      endWith(root, own.stop);
       commit?.(root);
       return root;
     });
+  } catch (err) {
+    own.stop();
+    throw err;
+  }
+}
+
+/** The lifecycle that `stop` ends goes with `root`. Anything that is not a node is the caller's to reject. */
+function endWith(root: Node, stop: () => void): void {
+  if (!root?.nodeType) return;
+  const carrier =
+    root.nodeType === 11
+      ? root.firstChild || root.appendChild((root.ownerDocument as Document).createComment(""))
+      : root;
+  registerDisposer(carrier, stop);
+}
+
+/** A root whose node may come later (see `openRoot`). */
+export interface OpenRoot {
+  /** What the component returned: a node, or the promise of an `async` one. */
+  readonly made: unknown;
+  /** `node` is what the component came to: its lifecycle is the node's from now on. */
+  keep(node: Node): void;
+  /** It comes to nothing, or nobody waits for it: what it has registered so far ends now. */
+  drop(): void;
+}
+
+/**
+ * `renderRoot()` for a component that may be `async`: its lifecycle and what it registers
+ * are left open until the caller knows the node.
+ *
+ * @internal
+ */
+export function openRoot(component: () => unknown): OpenRoot {
+  const own = structuralBinding(NOOP);
+  try {
+    const [made, end] = own.run(() => openDisposerTransaction(component));
+    return {
+      made,
+      keep(node) {
+        end(true);
+        endWith(node, own.stop);
+      },
+      drop() {
+        end(false);
+        own.stop();
+      },
+    };
   } catch (err) {
     own.stop();
     throw err;

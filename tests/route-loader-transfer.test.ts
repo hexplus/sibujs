@@ -170,6 +170,20 @@ describe("automatic route-loader transfer keys", () => {
     expect(transferred(single.state)).toEqual({ "loader:/parent/child:loader": { kind: "child" } });
   });
 
+  it("transfers for a path the server has as text and the browser percent-encoded", async () => {
+    let calls = 0;
+    const menu: RouteLoaderFn<{ n: number }> = async () => ({ n: ++calls });
+    await renderToStringAsync(() => {
+      const a = executeLoader(menu, { path: "/café", params: {} });
+      return p(() => `${a.data()?.n}`);
+    }).then(({ state }) => transferred(state));
+    calls = 0;
+    const a = executeLoader(menu, { path: "/caf%C3%A9", params: {} });
+    await tick();
+    expect(a.data()?.n).toBe(1);
+    expect(calls).toBe(0);
+  });
+
   it("still transfers loaders with distinct names for one path", async () => {
     async function listUsers() {
       return ["ada"];

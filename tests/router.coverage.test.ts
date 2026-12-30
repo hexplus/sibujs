@@ -130,6 +130,15 @@ describe("RouteMatcher", () => {
     expect(route().params.slug).toBe("%E0%A4%A");
   });
 
+  it("decodes the valid escapes beside a `%` of its own, as a browser writes it", async () => {
+    createRouter([{ path: "/café/:slug", component: makeComp("P") }]);
+    for (const path of ["/café/100% é", "/caf%C3%A9/100% é", "/caf%C3%A9/100%%20%C3%A9"]) {
+      await navigate("/");
+      await navigate(path);
+      expect(route().params.slug).toBe("100% é");
+    }
+  });
+
   it("decodes valid percent-encoded params", async () => {
     createRouter([{ path: "/p/:slug", component: makeComp("P") }]);
     await navigate("/p/hello%20world");
@@ -348,6 +357,16 @@ describe("Navigation guards", () => {
     });
     const result = await navigate("/slow");
     expect(result.success).toBe(false);
+    off();
+  });
+
+  it("a guard timeout of Infinity waits for the guard", async () => {
+    createRouter([{ path: "/", component: makeComp("Home") }], { guardTimeout: Number.POSITIVE_INFINITY });
+    const off = routerBeforeEach((_to, _from, next) => {
+      setTimeout(next, 20);
+    });
+    const result = await navigate("/?slow=1");
+    expect(result.success).toBe(true);
     off();
   });
 

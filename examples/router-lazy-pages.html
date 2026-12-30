@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>SibuJS Router: lazy pages (browser test fixture)</title>
+    <style>
+      body { margin: 0; font-family: system-ui, sans-serif; }
+      .custom-loading { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: #2a6fdb; }
+    </style>
+  </head>
+  <body>
+    <main id="outlet"></main>
+    <footer id="links"></footer>
+    <script type="module">
+      // The query configures the router: ?loading=default|patient|off|custom
+      // and &preload=none|hover|visible. &smooth=1 scrolls smoothly; &first=lazy
+      // makes the first page a lazy one, with a stand-in for its server markup.
+      // &tail=1 gives the layout a text below its inner page, and &decline=1 makes
+      // the scroll hook return nothing for a hash that is not there. &samepath=1
+      // makes it leave navigations within one path alone. &links=top puts the link
+      // in view from the start, and &late=unknown leaves its route out until
+      // `addLate()`. &first=keep makes the hook leave the first page alone.
+      // &mode=hash puts the route in the fragment. &guard=slow lets every
+      // navigation wait, as for a session check. &hook=none makes the scroll hook
+      // return nothing at all. &grow=1 fills the home page 200 ms after it is shown,
+      // before the document has loaded (its image is held by the test).
+      import { createRouter, navigate, Outlet, preloadRoute, Route, RouterLink, route } from "../dist/plugins.js";
+
+      const params = new URLSearchParams(location.search);
+      const HOME = "/examples/router-lazy-pages.html";
+      const loading = {
+        default: undefined,
+        patient: { delay: 60_000 },
+        off: false,
+        custom: {
+          delay: 0,
+          render: () => {
+            const el = document.createElement("div");
+            el.className = "custom-loading";
+            el.setAttribute("role", "status");
+            el.setAttribute("aria-label", "Loading page");
+            return el;
+          },
+        },
+      }[params.get("loading") ?? "default"];
+
+      const home = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "home";
+        el.textContent = "home";
+        if (params.get("grow")) {
+          setTimeout(() => (el.style.height = "3000px"), 200);
+          el.appendChild(new Image()).src = "/held.png";
+        } else el.style.height = "3000px";
+        const link = el.appendChild(document.createElement("a"));
+        link.id = "to-end";
+        link.href = "#home-end";
+        link.style.cssText = "position:fixed;top:0;left:200px";
+        link.textContent = "End";
+        const end = el.appendChild(document.createElement("span"));
+        end.id = "home-end";
+        end.style.cssText = "display:block;margin-top:2000px";
+        return el;
+      };
+      // Shorter than any position saved on the other pages.
+      const short = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "short";
+        el.textContent = "short";
+        return el;
+      };
+
+      // A layout taller than the window, around a page that loads on its own.
+      const layout = () => {
+        const el = document.createElement("div");
+        el.className = "page";
+        el.dataset.page = "layout";
+        el.style.minHeight = "2000px";
+        // Keeps the margins of the inner page inside: they would move the layout.
+        el.style.display = "flow-root";
+        el.appendChild(Outlet());
+        for (let i = 0; params.get("tail") && i < 100; i++) {
+          const p = document.createElement("p");
+          p.textContent = `Below the inner page, line ${i}`;
+          el.appendChild(p);
+        }
+        return el;
+      };
+
+      if (params.get("smooth")) document.documentElement.style.scrollBehavior = "smooth";
+      const lazyFirst = params.get("first") === "lazy";
+      if (lazyFirst) {
+        const markup = home();
+        markup.dataset.page = "server";
+        document.getElementById("outlet").appendChild(markup);
+      }
+      const importLate = () => import("./router-lazy-pages/late.js");
+      // Decides where it is shown, as soon as it is in the document.
+      customElements.define(
+        "jumping-page",
+        class extends HTMLElement {
+          connectedCallback() {
+            this.style.cssText = "display:block;height:4000px";
+            this.innerHTML = '<h2 id="section" style="padding-top:1500px">Section</h2>';
+            window.scrollTo(0, 700);
+          }
+        },
+      );
+      // Holds `/again`, `/outer/again` and `/outer/jumps`, also once the browser has its module.
+      let gate = Promise.resolve();
+      const hold = () => {
+        gate = new Promise((release) => {
+          window.__lazy.release = release;
+        });
+      };
+
+      window.__lazy = { hooks: 0 };
+      const router = createRouter(
+        [
+          lazyFirst ? { path: HOME, lazy: importLate } : { path: HOME, component: home },
+          { path: "/short", component: short },
+          { path: "/again", lazy: () => gate.then(importLate) },
+          ...(params.get("late") === "unknown" ? [] : [{ path: "/late", lazy: importLate }]),
+          {
+            path: "/outer",
+            component: layout,
+            children: [
+              { path: "late", lazy: importLate },
+              { path: "again", lazy: () => gate.then(importLate) },
+              { path: "jumps", lazy: () => gate.then(() => ({ default: () => document.createElement("jumping-page") })) },
+            ],
+          },
+        ],
+        {
+          mode: params.get("mode") ?? "history",
+          loading,
+          preloadStrategy: params.get("preload") ?? "none",
+          scrollBehavior: (to, from, saved) => {
+            window.__lazy.hooks++;
+            if (params.get("hook") === "none") return null;
+            if (params.get("first") === "keep" && from.matched.length === 0) return null;
+            if (params.get("samepath") && to.path === from.path) return null;
+            if (saved) return saved;
+            const target = to.hash ? document.getElementById(to.hash) : null;
+            if (to.hash && !target && params.get("decline")) return null;
+            return { x: 0, y: target ? Math.round(target.getBoundingClientRect().top + scrollY) : 0 };
+          },
+        },
+      );
+      if (params.get("guard") === "slow") router.beforeEach((_to, _from, next) => setTimeout(next, 500));
+      document.getElementById("outlet").appendChild(Route());
+      // Below the home page, so out of view until the reader scrolls to it.
+      const links = document.getElementById("links");
+      links.appendChild(RouterLink({ to: "/late", id: "link-late" }, "Late"));
+      if (params.get("links") === "top") links.style.cssText = "position:fixed;top:0;right:0";
+
+      // What each frame painted. A ResizeObserver reports after every frame
+      // callback and right before the paint, so it sees exactly what is painted;
+      // resizing the probe in each frame makes it report in each frame.
+      const painted = [];
+      const probe = document.createElement("i");
+      probe.style.cssText = "position:fixed;visibility:hidden;height:1px";
+      document.body.appendChild(probe);
+      new ResizeObserver(() => {
+        painted.push({ page: document.querySelector(".page")?.dataset.page, y: Math.round(scrollY) });
+      }).observe(probe);
+      let width = 1;
+      const frame = () => {
+        width = 3 - width;
+        probe.style.width = `${width}px`;
+        requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+
+      Object.assign(window.__lazy, {
+        refuse: (path) => router.beforeEach((to, _from, next) => next(to.path === path ? false : undefined)),
+        navigate,
+        preloadRoute,
+        replace: (to) => router.replace(to),
+        addLate: () => router.addRoute({ path: "/late", lazy: importLate }),
+        path: () => route().path,
+        painted,
+        hold,
+        reset: () => router.clearCache(),
+      });
+      window.__ready = true;
+    </script>
+  </body>
+</html>

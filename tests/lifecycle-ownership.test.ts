@@ -487,6 +487,34 @@ describe("3. every gated wait re-checks after a resume notification", () => {
     expect(host.textContent).toBe("");
   });
 
+  it("an outlet whose owner ended while its page was loading lets go without an error", async () => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const chunk = deferred<{ default: () => HTMLElement }>();
+      const o = owner();
+      const factory = vi.fn(() => div("page"));
+      window.history.replaceState({}, "", "/a");
+      createRouter([{ path: "/a", component: lazy(() => chunk.promise) }], { loading: { delay: 300 } });
+      host.appendChild(o.run(() => Route()));
+      await flush();
+      // Ended, with the outlet still in the document: both the loading view's
+      // delay and the module now find a branch that is neither active nor paused.
+      o.end();
+      await new Promise((r) => setTimeout(r, 350));
+      chunk.resolve({ default: factory });
+      await flush();
+      expect(unhandled).toEqual([]);
+      expect(error).not.toHaveBeenCalled();
+      expect(factory).not.toHaveBeenCalled();
+      expect(host.textContent).toBe("");
+    } finally {
+      process.off("unhandledRejection", note);
+    }
+  });
+
   it("an active outlet still invokes synchronously after its plan resolves", async () => {
     const { states, factory } = await mount(() => div("page"));
     expect(states).toEqual(["active"]);

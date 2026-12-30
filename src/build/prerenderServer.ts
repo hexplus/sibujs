@@ -21,6 +21,7 @@
  *  4. `sitemap.xml` (and `robots.txt` on request) are written.
  */
 
+import { encodePath, encodeRoutePath, isPatternRoutePath, joinRoutePath } from "../plugins/routePattern";
 import type { PrerenderBuildContext, PrerenderOptions, PrerenderResult, PrerenderRoute } from "./prerender";
 
 /** What the server entry module exports. */
@@ -49,7 +50,7 @@ interface RouteResultLike {
   render: string;
   noindex: boolean;
   failure: string | null;
-  redirectBy?: "route" | "guard" | null;
+  redirectBy?: "route" | "guard" | "address" | null;
   diagnostics: { timedOut: boolean; pending: string[]; browserApis: string[] };
 }
 
@@ -64,34 +65,34 @@ interface RouteRecordLike {
 const DRIVER_ID = "virtual:sibu-prerender-driver";
 const DRIVER_RESOLVED = `\0${DRIVER_ID}`;
 
-function joinPath(parent: string, child: string): string {
-  if (child === "*" || child.startsWith("/*")) return child;
-  const p = parent.replace(/\/+$/, "");
-  const c = child.startsWith("/") ? child : `/${child}`;
-  return (p + c).replace(/\/{2,}/g, "/") || "/";
-}
-
 /**
  * The URLs to render for a route table: every path without params, plus the
  * paths each dynamic record's `getStaticPaths()` lists. Redirects, `*` and
  * param paths without `getStaticPaths` are skipped (a dynamic route with no
- * list cannot be rendered statically).
+ * list cannot be rendered statically). So is a redirect from another way to write
+ * the path of a page (`/caf%C3%A9` for `/café`): a file has one name for both.
  * @internal
  */
 export async function expandRoutes(routes: readonly unknown[]): Promise<string[]> {
   const out: string[] = [];
+  const redirects = new Set<string>();
   const visit = async (records: readonly RouteRecordLike[], parent: string) => {
     for (const record of records) {
       if (!record || typeof record.path !== "string") continue;
-      const full = parent ? joinPath(parent, record.path) : record.path;
+      // As the router has it: an index route has the path of its layout.
+      const full = joinRoutePath(parent, record.path, true);
       if (record.children?.length) await visit(record.children, full);
-      if (full.includes("*")) continue;
+      // Whole segments, as the router reads them: `/v1:beta` is literal text.
+      const dynamic = isPatternRoutePath(full);
       // A redirect is listed (it lands in redirects.json) unless it has params.
       if ("redirect" in record && record.redirect !== undefined) {
-        if (!/:/.test(full)) out.push(full);
+        if (!dynamic) {
+          out.push(full);
+          redirects.add(full);
+        }
         continue;
       }
-      if (/:/.test(full)) {
+      if (dynamic) {
         if (typeof record.getStaticPaths !== "function") continue;
         let entries: Iterable<Record<string, string> | string>;
         try {
@@ -110,14 +111,18 @@ export async function expandRoutes(routes: readonly unknown[]): Promise<string[]
           }
           let path = full;
           for (const [key, value] of Object.entries(entry)) {
-            path = path.replace(new RegExp(`:${key}(?=[/?#]|$)`, "g"), encodeURIComponent(String(value)));
+            // A rest param (`:path*`) keeps the slashes of its value; one that may be left out may be empty.
+            path = path.replace(new RegExp(`/:${key}([?*])?(?=[/?#]|$)`, "g"), (_token, modifier?: string) => {
+              const parts = modifier === "*" ? String(value).split("/") : [String(value)];
+              return modifier && String(value) === "" ? "" : `/${parts.map(encodeURIComponent).join("/")}`;
+            });
           }
-          if (/:[A-Za-z_]/.test(path)) {
+          if (isPatternRoutePath(path)) {
             throw new Error(
               `[sibu prerender] getStaticPaths() of "${full}" returned ${JSON.stringify(entry)}, which leaves a param unset`,
             );
           }
-          out.push(path);
+          out.push(path || "/");
         }
         continue;
       }
@@ -127,7 +132,13 @@ export async function expandRoutes(routes: readonly unknown[]): Promise<string[]
     }
   };
   await visit(routes as RouteRecordLike[], "");
-  return Array.from(new Set(out));
+  const pages = new Set(out.filter((path) => !redirects.has(path)).map(encodePath));
+  return (
+    Array.from(new Set(out))
+      .filter((path) => !redirects.has(path) || !pages.has(encodeRoutePath(path)))
+      // A `%` of its own is `%25` in a URL, as the router writes it.
+      .map((path) => path.replace(/%(?![\da-f]{2})/gi, "%25"))
+  );
 }
 
 function escapeAttr(value: string): string {
@@ -209,6 +220,8 @@ export function assertPrerendered(
   url: string,
   result: {
     failure: string | null;
+    location?: string | null;
+    redirectBy?: RouteResultLike["redirectBy"];
     diagnostics: { timedOut: boolean; pending: string[] };
   },
   failures: readonly string[],
@@ -218,6 +231,11 @@ export function assertPrerendered(
     throw new Error(
       `[sibu prerender] ${url}: ${failures[0]}. The page needs data from an API that is not reachable ` +
         "at build time — start it and point `prerender.fetch` at it, or skip the request with isPrerendering().",
+    );
+  }
+  if (result.redirectBy === "address") {
+    throw new Error(
+      `[sibu prerender] "${url}" is another way to write "${result.location}"; list the page by its own path.`,
     );
   }
   const pending = result.diagnostics.pending.join(", ");

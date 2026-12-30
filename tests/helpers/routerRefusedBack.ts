@@ -6,6 +6,7 @@
  * covers the engines that have it.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { urlState } from "../../src/browser/urlState";
 import {
   createRouter,
   destroyRouter,
@@ -60,6 +61,56 @@ export function defineRefusedBackCases(env: string): void {
         expect(bar()).toBe("/a");
       });
     }
+
+    it.each([
+      ["history", true],
+      ["history", false],
+      ["hash", true],
+      ["hash", false],
+    ] as const)("%s mode: keeps what urlState() has written (replace: %j)", async (mode, replace) => {
+      await start({ mode });
+      await navigate("/a");
+      await navigate("/b?tab=2");
+      const url = urlState();
+      url.setParams({ z: "6" }, { replace, state: { mine: 1 } });
+      const { href } = location;
+      expect(href).toContain("z=6");
+      const stop = routerBeforeEach((_to, _from, next) => next(false));
+      history.go(replace ? -1 : -2);
+      await settle();
+      expect(route().path).toBe("/b");
+      expect(location.href).toBe(href);
+      expect(history.state).toMatchObject({ mine: 1 });
+      expect(url.params().get("z")).toBe("6");
+      stop();
+      url.dispose();
+      // Not on another page.
+      await navigate("/c");
+      expect(location.href).toContain("/c");
+      routerBeforeEach((_to, _from, next) => next(false));
+      history.back();
+      await settle();
+      expect(location.href).toContain("/c");
+    });
+
+    it("does not take what urlState() writes on the entry that is refused", async () => {
+      await start();
+      await navigate("/a");
+      await navigate("/b", { state: { mine: 1 } } as never);
+      let refuse = () => {};
+      routerBeforeEach((_to, _from, next) => {
+        refuse = () => next(false);
+      });
+      history.back();
+      await settle();
+      const url = urlState();
+      url.setParams({ z: "6" }, { replace: true, state: { mine: 2 } });
+      url.dispose();
+      refuse();
+      await settle();
+      expect(location.pathname + location.search).toBe("/b");
+      expect(history.state).toMatchObject({ mine: 1 });
+    });
 
     it("under a base", async () => {
       history.replaceState(null, "", "/app/a");

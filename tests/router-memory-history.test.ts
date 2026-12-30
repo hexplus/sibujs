@@ -153,3 +153,49 @@ describe("memory router history stack", () => {
     expect(window.location.href).toBe(before);
   });
 });
+
+it("back() and forward() count from where the ones before lead, as in a browser", async () => {
+  const router = createRouter(
+    ["/", "/1", "/2", "/3"].map((path) => ({ path, component: () => document.createElement("div") })),
+    { mode: "memory", url: "/" },
+  );
+  for (const to of ["/1", "/2", "/3"]) await router.push(to);
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
+  router.back();
+  router.back();
+  await settled();
+  expect(router.currentRoute.path).toBe("/1");
+  router.forward();
+  router.forward();
+  router.back();
+  await settled();
+  expect(router.currentRoute.path).toBe("/2");
+  // No further than the ends of the stack.
+  for (let i = 0; i < 9; i++) router.back();
+  await settled();
+  expect(router.currentRoute.path).toBe("/");
+  // One that is refused leads nowhere.
+  const stop = router.beforeEach((_to, _from, next) => next(false));
+  router.forward();
+  await settled();
+  stop();
+  router.forward();
+  await settled();
+  expect(router.currentRoute.path).toBe("/1");
+  // One that a push has taken the place of is over.
+  router.back();
+  await router.push("/3");
+  router.back();
+  await settled();
+  expect(router.currentRoute.path).toBe("/1");
+  // While the guards take their time.
+  for (const to of ["/2", "/3"]) await router.push(to);
+  router.beforeEach((_to, _from, next) => void setTimeout(() => next(), 30));
+  for (let i = 0; i < 3; i++) {
+    router.back();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(router.currentRoute.path).toBe("/");
+  destroyRouter();
+});

@@ -28,6 +28,7 @@
 import { DEV } from "../core/dev";
 import { assertRequestIsolation, getRequestStore, runInSSRContext } from "../core/ssr-context";
 import { destroyOutlets } from "../plugins/outletRegistry";
+import { encodePath, isNotFoundRoute, pathUnderBase, rootedPath, trimTrailingSlashes } from "../plugins/routePattern";
 import { createRouter, route as currentRoute, Route, type RouteDef, type RouterOptions } from "../plugins/router";
 import { normalizeRouterBase } from "../plugins/routerBase";
 import { collectServerHead } from "./serverHead";
@@ -99,8 +100,10 @@ export interface RouteRenderResult extends RenderResult {
   /**
    * Who answered with the redirect: a `redirect` record (`"route"`, the same
    * for every visitor) or a guard (`"guard"`, it depends on the visitor).
+   * `"address"`: nobody, the URL is another way to write that of the page
+   * (`/x/../docs`, `/docs//intro`).
    */
-  redirectBy: "route" | "guard" | null;
+  redirectBy: "route" | "guard" | "address" | null;
 }
 
 function deepest<K extends "status" | "render">(matched: readonly RouteDef[], key: K): RouteDef[K] | undefined {
@@ -125,6 +128,23 @@ function encodeUrlPart(part: string): string {
       return "%EF%BF%BD";
     }
   });
+}
+
+/**
+ * Whether the path of the request `url` is another way to write that of the page it leads
+ * to, `path`: with `..`, `\` or several slashes, which the router reads as a browser does.
+ * What is in front of the application (a proxy, a login check on `/admin`) may have
+ * looked at `/x/../admin` or `//admin` as it is.
+ */
+function isRespelled(url: string, base: string, path: string, ignoreTrailingSlash: boolean): boolean {
+  const written = url.slice(0, url.search(/[?#]|$/));
+  if (!written.startsWith("/")) return false;
+  if (rootedPath(written) !== written) return true;
+  if (!written.includes("//")) return false;
+  // With `trailingSlash: "ignore"` those at the end are no other address.
+  const plain = (at: string) => encodePath(ignoreTrailingSlash ? trimTrailingSlashes(at) : at);
+  // `path` is without the base, and so may the request be.
+  return plain(written) !== plain((pathUnderBase(written, base) === null ? "" : base) + path);
 }
 
 /**
@@ -159,7 +179,8 @@ function emptyDiagnostics(): RenderResult["diagnostics"] {
  * Render one URL through the router, in its own request scope.
  *
  * @param routes The app's route table (the same one the browser uses).
- * @param url The request URL path with query and hash (`"/cotizar?servicio=dtf"`).
+ * @param url The request URL path with query and hash (`"/cotizar?servicio=dtf"`). One that
+ * writes the path of a page another way (`/x/../docs`, `//docs`) is answered with a redirect (308) to it.
  * @param options App shell, router options, settle timeout, state transfer, document.
  * @returns HTML, head, transfer state, HTTP status, redirect location, route, diagnostics.
  *
@@ -226,13 +247,23 @@ export function renderRoute(
       // for a response with a body, further down — a redirect, a failed
       // navigation or a head-only page never imports them.
       if (!(await before(router.whenNavigated(), deadline))) return timedOut("route:navigation");
-      const { result, redirectStatus, redirectBy } = router.initialOutcome;
+      const { result } = router.initialOutcome;
+      let { redirectStatus, redirectBy }: Pick<RouteRenderResult, "redirectBy"> & { redirectStatus: number | null } =
+        router.initialOutcome;
       const committed = currentRoute();
       const matched = committed.matched;
       // Normalized as the router normalizes it: prepended as configured, a base
       // of "/" made the redirect `Location: //next`, which leaves for the host
       // `next`.
       const base = normalizeRouterBase(options.router?.base);
+      const status =
+        deepest(matched, "status") ??
+        (matched.length === 0 || isNotFoundRoute(matched, router["matchPath"](committed.path)?.pattern) ? 404 : 200);
+      const ignoreTrailingSlash = options.router?.trailingSlash === "ignore";
+      if (redirectStatus === null && status !== 404 && isRespelled(url, base, committed.path, ignoreTrailingSlash)) {
+        redirectStatus = 308;
+        redirectBy = "address";
+      }
       const head = () => collectServerHead();
 
       if (result && !result.success) {
@@ -291,8 +322,6 @@ export function renderRoute(
         };
       }
 
-      const leaf = matched[matched.length - 1];
-      const status = deepest(matched, "status") ?? (!leaf || leaf.path === "*" ? 404 : 200);
       const render: RouteRenderMode = deepest(matched, "render") ?? "default";
 
       if (render === "client" || options.headOnly?.includes(render)) {

@@ -628,7 +628,7 @@ export function untracked<T>(fn: () => T): T {
 // component creates, including those created later by its directives.
 //
 // The core never interprets the value. The router uses it to give each route
-// instance its own committed route (see `route()` in plugins/router.ts): an
+// instance its own committed route (see `route()` in plugins/router/api.ts): an
 // outgoing page keeps reading the route it was created for until it is
 // disposed, instead of observing the next page's params.
 //

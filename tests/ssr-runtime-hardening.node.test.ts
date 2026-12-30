@@ -9,6 +9,7 @@ import { div } from "../src/core/rendering/html";
 import { renderRoute } from "../src/platform/renderRoute";
 import { renderToStringAsync } from "../src/platform/ssrAsync";
 import type { RouteDef } from "../src/plugins/router";
+import { resolveServerRoute, type SSRRouteDef } from "../src/plugins/routerSSR";
 
 const SSR_KEY = Symbol.for("sibujs.ssr.v1");
 
@@ -60,6 +61,20 @@ describe("request-controlled strings stay linear", () => {
     // Quadratic backtracking took over a second here; linear is ~1 ms.
     expect(performance.now() - started).toBeLessThan(500);
     expect(r.html).toContain("color: blue !important");
+  });
+
+  it("looks a long encoded path up among many routes quickly", async () => {
+    const routes: RouteDef[] = Array.from({ length: 300 }, (_, i) => ({
+      path: `/section${i}/:id`,
+      component: () => div("section"),
+    }));
+    const path = `/${"%C3%A9".repeat(30_000)}`;
+    const started = performance.now();
+    const r = await renderRoute(routes, path);
+    resolveServerRoute(path, routes as unknown as SSRRouteDef[]);
+    // Encoded once for each route, it took over a second here.
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(r.status).toBe(404);
   });
 
   it("trims a long run of slashes with trailingSlash: ignore quickly", async () => {

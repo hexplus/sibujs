@@ -6,7 +6,15 @@
  * `reason` discriminator that separates them.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRouter, destroyRouter, navigate, route, setRoutes } from "../src/plugins/router";
+import {
+  createRouter,
+  destroyRouter,
+  type NavigationTarget,
+  navigate,
+  route,
+  routerPlugin,
+  setRoutes,
+} from "../src/plugins/router";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -189,6 +197,39 @@ describe("router hardening: navigation failure reasons are distinguishable", () 
     if (result.success) throw new Error("unreachable");
     expect(result.type).toBe("duplicated");
     expect(result.reason).toBe("duplicate");
+  });
+
+  it("reports the page that failed as `to`, also when a redirect has led to it", async () => {
+    const offline = new Error("offline");
+    const refuse = () => {
+      throw offline;
+    };
+    setRoutes([
+      { path: "/", component: el("home") },
+      { path: "/fails", component: el("fails"), beforeEnter: refuse },
+      { path: "/refuses", component: el("refuses"), beforeEnter: () => false },
+      { path: "/to-fails", redirect: "/step?q=1" },
+      { path: "/step", component: el("step"), beforeEnter: () => "/fails?q=2" },
+      { path: "/to-refuses", redirect: "/refuses" },
+    ]);
+    const heard: string[] = [];
+    const remove = routerPlugin({ name: "log", onError: (_error, to) => heard.push(to.path) });
+
+    const failureOf = async (to: NavigationTarget) => {
+      const result = await navigate(to);
+      if (result.success) throw new Error("unreachable");
+      return result.failure;
+    };
+    // The same for a guard that fails as for one that refuses.
+    expect(await failureOf("/to-refuses")).toMatchObject({ reason: "guard", to: { path: "/refuses" } });
+    for (const from of ["/fails", "/to-fails"]) {
+      expect(await failureOf(from)).toMatchObject({ reason: "error", error: offline, to: { path: "/fails" } });
+    }
+    expect((await failureOf("/to-fails")).to.query).toEqual({ q: "2" });
+    // Nowhere yet: it is what was asked for.
+    expect(await failureOf({ name: "nobody" })).toMatchObject({ reason: "error", from: { path: "/" } });
+    expect(heard.slice(0, 3)).toEqual(["/fails", "/fails", "/fails"]);
+    remove();
   });
 
   it("keeps the legacy `type` field stable for existing callers", async () => {

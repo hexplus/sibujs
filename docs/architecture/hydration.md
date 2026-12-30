@@ -151,6 +151,17 @@ overtaken by a real user navigation bails rather than overwriting it.
 does not install a reactive outlet. Ongoing route rendering is the application's
 job, via `Route()`.
 
+It ends with its router. When that is destroyed, or replaced by another one, while a
+page is awaited, what the page has started (`lifecycleScope()` effects, cleanups) ends at
+once, also if the page never arrives, and nothing is put into the container. The same for
+a page that ends the router itself while it is built.
+
+When the page fails, the error is reported, and the server's markup stays if it is of that
+page: the same path, or the same route with the same params (an alias, another query).
+Otherwise, after a redirect to a page that fails for instance, or to one with a guard that
+fails, the nodes the server sent are removed, and nothing that has come into the container
+since. There is no error view: that is `Route()`'s.
+
 ## Islands
 
 Islands hydrate independently. `hydrateIslands(container, registry)` activates
