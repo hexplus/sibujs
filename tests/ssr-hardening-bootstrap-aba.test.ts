@@ -18,6 +18,7 @@ import {
   __getNavigationEpoch,
   addRoute,
   beforeEach as beforeEachGuard,
+  beforeResolve,
   createRouter,
   destroyRouter,
   navigate,
@@ -839,6 +840,65 @@ describe("bootstrap ownership: generation-based supersession", () => {
       await navigate("/a");
       expect(route().path).toBe("/a");
     });
+
+    /** What takes the page's place while that is being built: `how` its router ends. */
+    const takeOver = (how: string) => {
+      if (how === "destroyed") destroyRouter();
+      else createRouter(ROUTES);
+      const owner = document.createElement("p");
+      owner.textContent = "new owner";
+      container.replaceChildren(owner);
+      return owner;
+    };
+
+    it.each([
+      ["a component", "destroyed"],
+      ["a component", "replaced"],
+      ["a lazy component", "destroyed"],
+      ["a lazy component", "replaced"],
+      ["an async component", "destroyed"],
+      ["the module of an async component", "destroyed"],
+    ])("does not come into the container when %s has its router %s while it is built", async (kind, how) => {
+      const page = startedPage();
+      const late = trackedPage("late");
+      let owner: Element | undefined;
+      const build = () => {
+        page.start();
+        const root = late();
+        owner = takeOver(how);
+        return root;
+      };
+      const records = {
+        "a component": { path: "/late", component: build },
+        "a lazy component": { path: "/late", lazy: async () => ({ default: build }) },
+        "an async component": { path: "/late", component: async () => build() },
+        "the module of an async component": { path: "/late", component: async () => ({ default: build }) },
+      };
+      container = serverRendered("/late", "/late");
+      hydrateRouter([...ROUTES, records[kind as keyof typeof records]], { container });
+      await settle();
+      expect(owner).toBeDefined();
+      expect([...container.childNodes]).toEqual([owner]);
+      expect(container.hasAttribute("data-sibu-hydrated")).toBe(false);
+      // Nor is what it has started kept.
+      expect(page.isAlive()).toBe(false);
+      expect(page.seen).toEqual({ runs: 1, ended: 1 });
+      expect(cleanupsByInstance.get(instanceCounter)).toBe(1);
+      expect(error).not.toHaveBeenCalled();
+    });
+
+    it("leaves the server's markup when it only ends its router while it is built", async () => {
+      const component = () => {
+        destroyRouter();
+        return trackedPage("late")();
+      };
+      container = serverRendered("/late", "/late");
+      const served = container.firstChild;
+      hydrateRouter([{ path: "/late", component }], { container });
+      await settle();
+      expect([...container.childNodes]).toEqual([served]);
+      expect(cleanupsByInstance.get(instanceCounter)).toBe(1);
+    });
   });
 
   describe("a page that fails, and the server's markup", () => {
@@ -915,6 +975,77 @@ describe("bootstrap ownership: generation-based supersession", () => {
       );
       await settle();
       expect(container.textContent).toBe(left);
+      expect(error.mock.calls.flat()).toContain(offline);
+    });
+
+    const refuse = () => {
+      throw offline;
+    };
+    const login = { path: "/login", component: trackedPage("login") };
+
+    it.each(["beforeEnter", "an async beforeEnter", "beforeEach", "beforeResolve", "a redirect", "a chain"])(
+      "is taken away when the page a guard has led to fails before it is there (%s)",
+      async (how) => {
+        const records = {
+          beforeEnter: [guarded("/login"), { ...login, beforeEnter: refuse }],
+          "an async beforeEnter": [guarded("/login"), { ...login, beforeEnter: async () => refuse() }],
+          beforeEach: [guarded("/login"), login],
+          beforeResolve: [guarded("/login"), login],
+          "a redirect": [guarded("/login"), { path: "/login", redirect: refuse }],
+          "a chain": [
+            guarded("/step"),
+            { path: "/step", redirect: "/next" },
+            { path: "/next", component: trackedPage("next"), beforeEnter: () => "/login" },
+            { ...login, beforeEnter: refuse },
+          ],
+        };
+        container = serverRendered("/private", "/private");
+        hydrateRouter(records[how as keyof typeof records], { container });
+        const failsAtLogin: Parameters<typeof beforeEachGuard>[0] = (to, _from, next) =>
+          next(to.path === "/login" ? offline : true);
+        if (how === "beforeEach") beforeEachGuard(failsAtLogin);
+        if (how === "beforeResolve") beforeResolve(failsAtLogin);
+        await settle();
+        // The navigation has not gone through.
+        expect(window.location.pathname).toBe("/private");
+        expect(container.childNodes).toHaveLength(0);
+        expect(error.mock.calls.flat()).toContain(offline);
+        expect(error).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("is taken away when a guard of the page that another has led to never answers", async () => {
+      vi.useFakeTimers();
+      try {
+        container = serverRendered("/private", "/private");
+        const beforeEnter = () => new Promise<boolean>(() => {});
+        hydrateRouter([guarded("/login"), { ...login, beforeEnter }], { container });
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(container.textContent).toBe("server");
+        await vi.advanceTimersByTimeAsync(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      await settle();
+      expect(container.childNodes).toHaveLength(0);
+      expect(error.mock.calls.flat()).toContainEqual(new Error("Guard timeout"));
+    });
+
+    it("stays when it is of the page a guard has led to, and a guard of that one fails", async () => {
+      container = serverRendered("/login", "/private");
+      const served = container.firstChild;
+      hydrateRouter([guarded("/login?from=private"), { ...login, beforeEnter: refuse }], { container });
+      await settle();
+      expect([...container.childNodes]).toEqual([served]);
+      expect(error.mock.calls.flat()).toContain(offline);
+    });
+
+    it("stays when its own guard fails before it has led anywhere", async () => {
+      container = serverRendered("/private", "/private");
+      const served = container.firstChild;
+      hydrateRouter([{ ...guarded("/login"), beforeEnter: refuse }, login], { container });
+      await settle();
+      expect([...container.childNodes]).toEqual([served]);
       expect(error.mock.calls.flat()).toContain(offline);
     });
 

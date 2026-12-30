@@ -624,6 +624,10 @@ export function hydrateRouter(
               }, drop);
               continue;
             }
+          } else if (isLeft()) {
+            // It has ended the router while it was built: the container may be another's by now.
+            drop();
+            continue;
           }
           // From here on it is the container's, not the router's.
           stopWaiting();
@@ -644,7 +648,7 @@ export function hydrateRouter(
       const outcome = router.navigationEpoch === bootstrapEpoch ? router.initialOutcome?.result : undefined;
       if (outcome?.success === false && outcome.reason === "error") {
         const { failure } = outcome;
-        // Unless it is asked for another page than the server has rendered.
+        // Unless it is of another page than the server has rendered: a redirect may have led there.
         if (!isServedPage(router, serverState, failure.to)) removeServed();
         throw failure.error ?? failure;
       }

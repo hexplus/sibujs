@@ -159,11 +159,14 @@ This project follows [Semantic Versioning](https://semver.org/).
   (`{ path: "/404", alias: "*" }`) answered 200 for what is not there.
 - `hydrateRouter()` rendered the page of the address the document was opened with, also
   when a guard sends the reader to another one. It waits for the guards now, and renders
-  the page they lead to, or none; if one fails, the server's markup stays. It renders the page of a route that a guard has added
+  the page they lead to, or none. It renders the page of a route that a guard has added
   too, and of a `lazy` one; the document was emptied for those. If the reader goes on
   while that one is imported, it renders the page they are on.
-  When the page fails, the markup stays only if it is of that page, and is removed after a
-  redirect to another one.
+  When the page or a guard of it fails, the markup stays only if it is of that page, and is
+  removed after a redirect to another one.
+- When a redirect led to a page with a guard that throws or takes too long, the failure had
+  the page the navigation was for as `to`, also in the `onError` of a `routerPlugin()`. It
+  is the page that failed, as it already was for a guard that refuses.
 - With `trailingSlash: "ignore"`, a redirect from `/about/` to `/about` took the place of
   the page, and led to itself.
 - A `beforeEach` or `beforeResolve` guard that removed itself while it ran hid the next

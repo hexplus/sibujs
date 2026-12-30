@@ -651,7 +651,8 @@ export class SibuRouter extends RouterScroll {
         type: "aborted",
         reason,
         from: this.currentRouteGetter(),
-        to: this.createRouteContext(this.failedTargetPath(to)),
+        // The page that failed, as when a guard refuses: a redirect may have led to it.
+        to: options.reached ?? this.createRouteContext(this.failedTargetPath(to)),
         error: error instanceof Error ? error : new Error(String(error)),
       };
 
@@ -683,6 +684,7 @@ export class SibuRouter extends RouterScroll {
     restarts = 0,
   ): Promise<void> {
     const chain = depth === 0 ? [to.path] : redirectChain;
+    options.reached = to;
     if (this.isSameAddress(from, to)) options.asked = to.matched;
 
     if (depth >= SibuRouter.MAX_REDIRECT_DEPTH) {

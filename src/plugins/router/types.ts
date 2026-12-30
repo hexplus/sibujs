@@ -432,6 +432,7 @@ export interface NavigationFailure {
    */
   readonly reason?: NavigationFailureReason;
   readonly from: RouteContext;
+  /** The page that failed or was refused: where the redirects had led by then. */
   readonly to: RouteContext;
   readonly error?: Error;
 }

@@ -40,6 +40,8 @@ export interface NavigateOptions {
   traverseTo?: number;
   /** @internal Written by a navigation to the current address: the records whose guards it asked. */
   asked?: readonly RouteDef[];
+  /** @internal Written by the navigation: the page whose guards it asks, which a redirect may have led to. */
+  reached?: RouteContext;
 }
 
 /**
